@@ -310,6 +310,31 @@ class LocalStore extends ChangeNotifier {
     }
   }
 
+  /// 发现页顶部「分类分栏」要展示哪些分类（0.8.38）。
+  ///
+  /// 存的是**分类展示名**（如「真人剧」「都市」），不是上游 id：同一个名字
+  /// 在不同站源下 id 不一样，而首页分栏本来就是按名字跨源聚合的。
+  /// 空列表 = 用户没配过，交给界面自动随机挑几个。
+  List<String> get discoverSections {
+    if (locked) return const [];
+    try {
+      return (jsonDecode(_string(_key('discoverSections')) ?? '[]') as List)
+          .whereType<String>()
+          .map((name) => name.trim())
+          .where((name) => name.isNotEmpty)
+          .toSet()
+          .take(12)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> setDiscoverSections(List<String> value) => _setting(
+    _key('discoverSections'),
+    jsonEncode(value.map((name) => name.trim()).where((n) => n.isNotEmpty).toSet().toList()),
+  );
+
   List<String> get recentSearches {
     if (locked) return const [];
     try {
@@ -893,6 +918,9 @@ class LocalStore extends ChangeNotifier {
             'recentSearches': jsonDecode(
               _string(_key('recentSearches', profile.id)) ?? '[]',
             ),
+            'discoverSections': jsonDecode(
+              _string(_key('discoverSections', profile.id)) ?? '[]',
+            ),
           },
       },
     });
@@ -1016,6 +1044,9 @@ class LocalStore extends ChangeNotifier {
         ),
         _key('recentSearches', profile.id): jsonEncode(
           library['recentSearches'] ?? [],
+        ),
+        _key('discoverSections', profile.id): jsonEncode(
+          library['discoverSections'] ?? [],
         ),
       });
     }

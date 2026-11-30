@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -15,6 +16,7 @@ import 'catalog_browser.dart';
 import 'catalog_auto_updater.dart';
 import 'catalog_sort.dart';
 import 'catalog_sort_sheet.dart';
+import 'discover_stage.dart';
 import 'display_mode.dart';
 import 'recommendations_screen.dart';
 import 'tv_home.dart';
@@ -38,7 +40,6 @@ import 'batch_download_screen.dart';
 import 'batch_downloads.dart';
 import 'drama_actions.dart';
 import 'library_updater.dart';
-import 'windows_hero.dart';
 import 'windows_pip.dart';
 import 'saved_library.dart';
 
@@ -89,12 +90,57 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _loading = true;
   bool _loadingMore = false;
   bool _hasMore = true;
-  String? _error;
   int _generation = 0;
   int _tab = 0;
   bool _downloadVisited = false;
   String _submittedQuery = '';
-  bool _failedMore = false;
+
+  /// 静默重试：加载失败时不再往发现页抛错误，改为后台按退避重试。
+  /// 次数用完就停，真正的原因留在「站源管理」页给用户看。
+  Timer? _retryTimer;
+  int _retryAttempt = 0;
+  Timer? _startupTimer;
+
+  /// 发现页顶部的「舞台」（0.8.38）：热榜轮播 / 分类入口 / 图文混排。
+  ///
+  /// 用户三次否掉「一排排横滑小卡」之后给的方向："按热榜找几个放上简介做轮播
+  /// 滚动 / 展示多个分类页，点击进去后就是这个分类的所有剧集 / 可以有图文
+  /// 混排"。三块数据全部来自本地剧库缓存，**一次网络请求都不发**——为首页装饰
+  /// 多发四条目录请求，正是"刚进 App 就超时"最容易复现的路径。
+  List<Drama> _billboard = const [];
+
+  /// 轮播角标的文案（`热榜` / `新上线` / `推荐`），跟着 [_rankedBillboard] 一起算。
+  String _billboardLabel = '推荐';
+
+  /// 轮播的完整候选池与当前窗口起点：点「换一批」就往后挪 5 部。
+  List<Drama> _billboardPool = const [];
+  int _billboardOffset = 0;
+
+  /// 角标编号的起点（1 基）。窗口挪到第 2 批就是 6。
+  int _billboardStartRank = 1;
+  List<DiscoverCategory> _categoryCards = const [];
+  List<Drama> _featured = const [];
+  bool _stageBuilt = false;
+
+  /// 上一次挑中的分类名。VIP 过滤开关变化时按这份清单重算，不重新随机——
+  /// 换个开关就换一批分类会显得页面在乱跳。
+  List<String> _stageNames = const [];
+
+  /// 一个分类至少要这么多部剧才做成入口卡片：只有一两部的分类点进去是空页。
+  static const _minSectionItems = 4;
+
+  /// 分类入口最多几个：手机 2 列、桌面 3 列，6 个正好两整行。
+  static const _maxCategoryCards = 6;
+
+  /// 轮播一批几部：一屏一部，5 部正好够看、又不至于让人等太久。
+  static const _billboardSize = 5;
+  final _random = Random();
+  static const _retryDelays = [
+    Duration(seconds: 4),
+    Duration(seconds: 12),
+    Duration(seconds: 30),
+    Duration(seconds: 90),
+  ];
   final _categorySelections = <String, String>{};
   late final CatalogBrowser _browser;
   bool _searchVisible = false;
@@ -289,6 +335,247 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         !_categories.any((entry) => entry.id == _category)) {
       _changeCategory('');
     }
+    // 分类菜单落地了，这时才建分栏（`category:` id 才是对的）。
+    _ensureStage(allowLocal: true);
+  }
+
+  /// 舞台是否展示：只在"全部"分类、非搜索、非推荐页时出现。
+  ///
+  /// 选了具体分类就说明用户想看那一类的完整列表，这时候再在顶上堆轮播和
+  /// 分类入口是干扰。
+  ///
+  /// 注意这里判的是"**有没有在搜索**"，不是 `_onlineSearch`——后者表示
+  /// "当前站源支持在线搜索"这个**能力**，恒为真，拿它当开关会让舞台永远不出现
+  /// （0.8.38 第一版就踩了这个坑，回归用例直接抓到）。
+  bool get _stageVisible =>
+      !_showRecommendations &&
+      _submittedQuery.isEmpty &&
+      _search.text.trim().isEmpty &&
+      _category.isEmpty &&
+      _categoryCards.isNotEmpty;
+
+  /// 组装发现页舞台（0.8.38）：热榜轮播 + 分类入口 + 图文混排。
+  ///
+  /// 数据全部来自 [CatalogBrowser.sectionItems] / [CatalogBrowser.categoryCounts]
+  /// 读的本地剧库缓存，**一次网络请求都不发**，所以这里是同步的：算完直接
+  /// `setState`，进首页就看得见。
+  ///
+  /// [allowLocal] 控制能不能用"仅存在于本地缓存"的分类（`local:`）。正常情况下
+  /// 只认上游分类（`category:`）——那样点分类入口进的是站源自己的分类页，
+  /// 左侧筛选条上对应的 chip 也会跟着点亮。只有分类菜单彻底没拿到（离线首启）
+  /// 时才退而用本地分类兜底。
+  void _ensureStage({bool allowLocal = false}) {
+    if (_stageBuilt || !mounted) return;
+    final counts = _browser.categoryCounts(_group);
+    final entries = [
+      for (final entry in _displayCategories)
+        if (entry.id.isNotEmpty &&
+            !entry.id.startsWith('app:') &&
+            (counts[entry.name] ?? 0) >= _minSectionItems)
+          entry,
+    ];
+    var available = [
+      for (final entry in entries)
+        if (entry.id.startsWith('category:')) entry,
+    ];
+    if (available.isEmpty) {
+      if (!allowLocal) return; // 等分类菜单回来再建，别先钉成本地分类。
+      available = entries;
+    }
+    if (available.isEmpty) return;
+    _stageBuilt = true;
+
+    final byName = {for (final entry in available) entry.name: entry};
+    // 优先沿用上次挑中的分类（VIP 开关重算时走这条路），否则用用户勾选，
+    // 再否则随机挑——本次会话内固定，别每帧都换。
+    var names = [
+      for (final name in _stageNames)
+        if (byName.containsKey(name)) name,
+    ];
+    if (names.isEmpty) {
+      names = [
+        for (final name in widget.store.discoverSections)
+          if (byName.containsKey(name)) name,
+      ];
+    }
+    if (names.isEmpty) {
+      final pool = [...available]..shuffle(_random);
+      names = [for (final entry in pool.take(_maxCategoryCards)) entry.name];
+    }
+    _stageNames = names.take(_maxCategoryCards).toList();
+
+    final cards = <DiscoverCategory>[];
+    for (final name in _stageNames) {
+      final items = _browser.sectionItems(
+        _group,
+        name,
+        limit: _minSectionItems,
+        where: _dramaVisible,
+      );
+      // 少于 4 部的分类整张卡片不做：点进去是空页，比不出现更糟。
+      if (items.length < _minSectionItems) continue;
+      cards.add(
+        DiscoverCategory(
+          id: byName[name]!.id,
+          name: name,
+          count: counts[name] ?? items.length,
+          items: items,
+        ),
+      );
+    }
+
+    final billboard = _rankedBillboard();
+
+    // 轮播窗口：点「换一批」往后挪 5 部；装不下 5 部时回到第 1 批，
+    // 这样角标编号永远是真实存在的名次（不会出现「热榜 19」）。
+    final start = _billboardOffset + _billboardSize <= billboard.pool.length
+        ? _billboardOffset
+        : 0;
+    final window = billboard.pool.length <= _billboardSize
+        ? billboard.pool
+        : [
+            for (var index = 0; index < _billboardSize; index++)
+              billboard.pool[(start + index) % billboard.pool.length],
+          ];
+
+    // 图文混排：每张分类卡片各出第一部（第一轮），不够再出第二轮。
+    // 这样混排里的剧覆盖多个分类，不会五条全是同一类。
+    //
+    // 去重只针对**轮播当前这一屏**的 5 部——早先拿整个候选池去重，站源剧库
+    // 不大时候选池就等于全库，分类卡里的剧全被当成"已经在轮播里了"，
+    // 图文混排整块消失（0.8.38 回归用例抓到）。
+    final taken = {
+      for (final drama in window) '${drama.source}/${drama.id}',
+    };
+    final featured = <Drama>[];
+    for (var round = 0; round < 3 && featured.length < 3; round++) {
+      for (final card in cards) {
+        if (round >= card.items.length) continue;
+        final drama = card.items[round];
+        if (!taken.add('${drama.source}/${drama.id}')) continue;
+        featured.add(drama);
+        if (featured.length >= 3) break;
+      }
+    }
+
+    setState(() {
+      _billboardPool = billboard.pool;
+      _billboardOffset = start;
+      _billboardStartRank = start + 1;
+      _billboard = window;
+      _billboardLabel = billboard.label;
+      _categoryCards = cards;
+      _featured = featured;
+    });
+  }
+
+  /// 热榜：本地剧库按热度（没有热度就看播放量、集数）排前 5。
+  ///
+  /// 为什么不直接打榜单接口：榜单是一次真实网络请求，而舞台是首屏第一屏的
+  /// 内容——0.8.38 之前"刚进 App 就超时"就是首屏请求叠在一起造成的。热度
+  /// 字段在剧库里本来就有，本地排序零成本，断网也有内容。
+  ///
+  /// **没有榜单数据的站源要有兜底**（用户 0.8.38 反馈）：不少站源根本没有
+  /// 热度字段，全零时按热度排等于"随便排"，角标却还写着"热榜"，明显不对。
+  /// 所以按数据情况分三档，文案也跟着换：
+  /// - 有 ≥3 部带热度 → 按热度排，角标「热榜」；
+  /// - 没有热度但有 ≥3 部带上线时间 → 按上线时间倒序，角标「新上线」；
+  /// - 什么都没有 → 保持剧库原始顺序（快照本身就是新到旧），角标「推荐」。
+  ({List<Drama> pool, String label}) _rankedBillboard() {
+    final library = _browser
+        .cachedLibrary([for (final source in _group.sources) source.id])
+        .where(_dramaVisible)
+        .toList();
+    double heat(Drama drama) =>
+        catalogMetric(drama.heat) ?? catalogMetric(drama.views) ?? 0;
+    final hot = [
+      for (final drama in library)
+        if (heat(drama) > 0) drama,
+    ];
+    final dated = [
+      for (final drama in library)
+        if (DateTime.tryParse(drama.onlineDate) != null) drama,
+    ];
+
+    final ranked = [...library];
+    var label = '推荐';
+    if (hot.length >= 3) {
+      label = '热榜';
+      ranked.sort((a, b) {
+        final byHeat = heat(b).compareTo(heat(a));
+        if (byHeat != 0) return byHeat;
+        return b.episodes.compareTo(a.episodes);
+      });
+    } else if (dated.length >= 3) {
+      label = '新上线';
+      ranked.sort((a, b) {
+        final left = DateTime.tryParse(a.onlineDate);
+        final right = DateTime.tryParse(b.onlineDate);
+        if (left != null && right != null && left != right) {
+          return right.compareTo(left);
+        }
+        if (left == null && right != null) return 1;
+        if (left != null && right == null) return -1;
+        return b.episodes.compareTo(a.episodes);
+      });
+    }
+
+    // 轮播要放简介：优先挑有简介又有封面的，够 3 部才用这个池子。
+    final rich = [
+      for (final drama in ranked)
+        if (drama.cover.isNotEmpty && drama.description.trim().isNotEmpty)
+          drama,
+    ];
+    return (pool: rich.length >= 3 ? rich : ranked, label: label);
+  }
+
+  /// VIP 过滤开关 / 更新落地后重算舞台（0.8.38）。
+  ///
+  /// [rotate] 为真表示用户按了「换一批」：轮播窗口往后挪一批，其余不变。
+  void _refreshStage({bool rotate = false}) {
+    if (_categoryCards.isEmpty && _billboard.isEmpty) return;
+    if (rotate) _billboardOffset += _billboardSize;
+    _stageBuilt = false;
+    _ensureStage(allowLocal: true);
+  }
+
+  /// 「首页展示分类」多选面板（0.8.38）。
+  Future<void> _editStage() async {
+    final available = _displayCategories
+        .where((entry) => entry.id.isNotEmpty && !entry.id.startsWith('app:'))
+        .toList();
+    if (available.isEmpty) return;
+    final initial = {for (final card in _categoryCards) card.name};
+    final result = await showModalBottomSheet<Set<String>>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (_) => SectionPickerSheet(
+        categories: available,
+        initial: initial.isEmpty
+            ? {for (final entry in available.take(4)) entry.name}
+            : initial,
+      ),
+    );
+    if (result == null || !mounted) return;
+    await saveUserChange(
+      context,
+      () => widget.store.setDiscoverSections(result.toList()),
+    );
+    if (!mounted) return;
+    setState(() {
+      _stageBuilt = false;
+      _stageNames = const [];
+      _billboard = const [];
+      _billboardPool = const [];
+      _billboardOffset = 0;
+      _billboardStartRank = 1;
+      _categoryCards = const [];
+      _featured = const [];
+    });
+    _ensureStage(allowLocal: true);
+    if (_scroll.hasClients) _scroll.jumpTo(0);
   }
 
   Future<void> _refreshCatalog() async {
@@ -300,10 +587,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (_group.sources.any((source) => _updater.busy(source.id))) return;
       _pauseCatalog();
       await _updater.update(_group.sources);
+      // 0.8.38：刷新完把舞台也重建一遍，否则轮播和分类入口还挂着旧数据，
+      // 用户点完刷新会觉得"什么都没发生"。
+      if (mounted) _refreshStage();
       return;
     }
     await _loadCategories(force: true);
-    if (mounted) await _load(force: true);
+    if (!mounted) return;
+    await _load(force: true);
+    if (mounted) _refreshStage();
   }
 
   void _updateChanged() {
@@ -388,6 +680,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             await _load(cacheOnly: true, silent: true);
           }
         }
+        // 后台更新落地后舞台也要跟着换新（0.8.38）：轮播热度、分类入口的
+        // 存量都是缓存里算的，不重算就一直挂着更新前的数据。
+        if (mounted) _refreshStage();
       }
     } finally {
       _refreshingUpdatedCache = false;
@@ -533,7 +828,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _loadCategories();
   }
 
+  /// 把"想进的分类"落到一个当前真实存在的 id 上（0.8.38）。
+  ///
+  /// 分类入口的 id 是建舞台时算出来的；中途换了站源、或重新拉了分类菜单，
+  /// 那个 `category:xxx` 可能已经不在菜单里。这时候直接拿它去 `_load`，
+  /// `_choice` 会返回 null，请求退化成"整库第一页"——用户看到的就是"点了
+  /// 分类却没进分类页"。所以这里兜一层：菜单里没有就退回同名的本地分类
+  /// （`local:xxx`），至少列表会被真正筛住、筛选条上的 chip 也能点亮。
+  String _resolveCategory(String id) {
+    if (id.isEmpty) return '';
+    final categories = _displayCategories;
+    if (categories.any((entry) => entry.id == id)) return id;
+    if (id.startsWith('category:')) {
+      final local = 'local:${id.substring('category:'.length)}';
+      if (categories.any((entry) => entry.id == local)) return local;
+    }
+    return id;
+  }
+
   void _changeCategory(String category) {
+    // 先落成一个当前有效的 id，再走后面的比较与加载（见 `_resolveCategory`）。
+    category = _resolveCategory(category);
     if (category == _recommendationCategory && _group.id == 'hongguo') {
       if (_showRecommendations) return;
       _pauseCatalog();
@@ -560,7 +875,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       _items = [];
       _hasMore = true;
-      _error = null;
     });
     if (_scroll.hasClients) _scroll.jumpTo(0);
     _load(useCache: true);
@@ -814,13 +1128,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ..addListener(_autoUpdateChanged)
       ..start();
     widget.repository.catalogUpdates.addListener(_metadataChanged);
+    // 0.8.38：无限下拉。滚到接近底部就自动续一页，不再需要点「加载更多」。
+    _scroll.addListener(_maybeLoadMore);
     if (widget.store.sources.isNotEmpty) {
       // 剧集快照（0.8.20）：**不再自动同步**。用户明确要求"后续全改为手动
       // 同步"，入口在「设置 → 站源管理 → 同步远程数据源」，那里会显示远端
       // 数据的同步时间。首页只在手动同步成功后（markSnapshotSynced）重读缓存，
       // 进首页本身不再发任何快照请求。
       _load(useCache: true);
-      _loadCategories();
+      // 0.8.38：分类请求错开 240ms 再发。
+      //
+      // 原生核心是单进程一把锁，`Isolate.run` 只是把调用丢到别的 isolate 里
+      // 排队。之前 `_load` 和 `_loadCategories` 在同一帧里并发发起，冷启动
+      // 时两个请求互相排队，后发的那条白等前一条的时间，弱网下很容易吃满
+      // 70 秒上限。错开一拍让首屏那条先拿到锁，分类晚 0.24 秒完全不影响观感。
+      //
+      // 注意这只是"别自己撞自己"，不是万能药：单锁排队导致的超时根子在原生
+      // 侧的计时起点，所以这里同时做了两件事——发现页不再展示任何错误
+      // （见 `_catalog` 里的静默重试），以及 `core_bridge` 里超时会打出
+      // `[core] action=… 超时：等待 Xms` 便于定位。
+      _startupTimer = Timer(const Duration(milliseconds: 240), () {
+        if (mounted) _loadCategories();
+      });
     } else {
       _loading = false;
     }
@@ -849,6 +1178,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _autoUpdater.dispose();
     _feedRefresh.dispose();
     _cacheRefreshTimer?.cancel();
+    _retryTimer?.cancel();
+    _startupTimer?.cancel();
     _exitTimer?.cancel();
     widget.repository.catalogUpdates.removeListener(_metadataChanged);
     _generation++;
@@ -857,6 +1188,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     unawaited(widget.repository.cancelSuggestions());
     _debounce?.cancel();
     _search.dispose();
+    _scroll.removeListener(_maybeLoadMore);
     _scroll.dispose();
     for (final node in _navFocusNodes.values) {
       node.dispose();
@@ -886,6 +1218,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     unawaited(saveUserChange(context, () => widget.store.refreshDrama(drama)));
   }
 
+  /// 无限下拉：滚到距底部 600 逻辑像素以内就自动续一页（0.8.38）。
+  ///
+  /// 用户原话是"最底下是当前剧集列表支持无限下拉"。原来的「加载更多」按钮
+  /// 保留着当兜底（电视遥控器 / 无障碍），但手机和 Windows 上正常滑动根本
+  /// 不会停下来点它——滚到底自动续页才符合刷海报墙的直觉。
+  void _maybeLoadMore() {
+    if (!mounted || _showRecommendations) return;
+    if (_loading || _loadingMore || !_hasMore) return;
+    // 正在退避重试：别再叠一条请求，否则弱网下会越重试越堵。
+    if (_retryTimer != null) return;
+    if (!_scroll.hasClients) return;
+    final position = _scroll.position;
+    if (!position.hasContentDimensions) return;
+    // 内容还没铺满一屏（maxScrollExtent == 0）时不动：那种情况下任何一次
+    // 下拉手势（包括顶部下拉刷新）都会落进"距底 600px 以内"，容易和刷新
+    // 撞在一起。这时候用页尾的「加载更多」按钮更稳。
+    if (position.maxScrollExtent <= 0) return;
+    if (position.maxScrollExtent - position.pixels > 600) return;
+    unawaited(_load(more: true));
+  }
+
   Future<void> _load({
     bool more = false,
     bool useCache = false,
@@ -909,9 +1262,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ? const []
         : _browser.cachedLibrary(group.sources.map((site) => site.id));
     setState(() {
-      _error = null;
       if (query.isNotEmpty) _categorySelections[group.id] = '';
-      _failedMore = false;
       if (more) {
         _loadingMore = true;
       } else {
@@ -923,6 +1274,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
     void accept(CatalogPage result) {
       if (!mounted || generation != _generation) return;
+      _retryAttempt = 0;
+      _retryTimer?.cancel();
+      _retryTimer = null;
       setState(() {
         _items = result.items;
         _hasMore = result.hasMore;
@@ -933,11 +1287,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         // 新鲜度由后台刷新负责，不再阻塞界面。
         _loading = false;
         _loadingMore = false;
-        _error = result.warning.isEmpty ? null : result.warning;
       });
+      // 部分站源失败（`result.warning`）也不再往发现页抛横幅：0.8.38 起
+      // 发现页不承载任何站源健康信息，统一由「站源管理」展示。
+      if (result.warning.isNotEmpty) {
+        debugPrint('部分站源未返回（发现页静默）：${result.warning}');
+      }
       unawaited(
         saveUserChange(context, () => widget.store.refreshDramas(result.items)),
       );
+      // 首次安装时剧库缓存是空的，舞台会算不出来；第一页网络数据落地后
+      // 缓存里有货了，这里再补算一次（`_ensureStage` 内部有 built 门闩，
+      // 已经有舞台时是空操作）。
+      if (_categoryCards.isEmpty && query.isEmpty) {
+        _stageBuilt = false;
+        _ensureStage();
+      }
     }
 
     try {
@@ -954,13 +1319,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       accept(result);
     } catch (error) {
       if (!mounted || generation != _generation) return;
+      // 0.8.38：加载失败**不再往发现页抛任何错误 UI**（用户明确要求"让用户
+      // 无感，错误展示在站源管理"）。这里只落日志 + 排一次静默重试，
+      // 界面上继续显示骨架屏/已有内容，用户不会看到"超时，请重试"。
+      debugPrint('剧库加载失败（静默重试中）：$error');
       setState(() {
         _loading = false;
         _loadingMore = false;
-        _error = error.toString();
-        _failedMore = more;
       });
+      _scheduleSilentRetry(more: more);
     }
+  }
+
+  /// 排一次静默重试：指数退避，用完就停（真正的病因留给站源管理页）。
+  ///
+  /// 只在"手上没有内容"时才把界面留在加载态，让用户看到的是"还在加载"
+  /// 而不是"空页面"；已经有内容时完全静默，不闪任何东西。
+  void _scheduleSilentRetry({required bool more}) {
+    if (_retryTimer != null) return;
+    if (!mounted) return;
+    if (_retryAttempt >= _retryDelays.length) return;
+    final delay = _retryDelays[_retryAttempt++];
+    _retryTimer = Timer(delay, () {
+      _retryTimer = null;
+      if (!mounted) return;
+      // 没内容 → 继续显示骨架屏（用户看到"还在加载"）；有内容 → 完全静默。
+      unawaited(_load(more: more, force: true, silent: _items.isNotEmpty));
+    });
   }
 
   void _changeSource(
@@ -992,7 +1377,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _submittedQuery = '';
       _pinyinQuery = '';
       _pinyinPool = const [];
-      _error = null;
+      // 换站源 = 换了一套分类，舞台必须重建（0.8.38）。
+      _stageBuilt = false;
+      _stageNames = const [];
+      _billboard = const [];
+      _billboardPool = const [];
+      _billboardOffset = 0;
+      _billboardStartRank = 1;
+      _categoryCards = const [];
+      _featured = const [];
     });
     unawaited(
       saveUserChange(context, () async {
@@ -1303,16 +1696,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _group.sources.any((source) => source.id == 'huangdou');
   bool get _hideVip => _supportsVipFilter && widget.store.hideVip;
 
+  /// 一部剧在当前设置下该不该露出来：站源可见 + VIP 过滤（0.8.38）。
+  ///
+  /// 从 `_visible.allowed` 里抽出来的，因为发现页顶部的分类分栏也要守同样的
+  /// 规矩——否则关了 VIP 过滤，主列表干净了，分栏里还挂着一部会员剧。
+  /// 分类那一条不在这里判：分栏本身就是一个分类。
+  bool _dramaVisible(Drama drama) {
+    if (!widget.store.allowsSource(drama.source)) return false;
+    if (_hideVip && drama.source == 'huangdou' && drama.vip) return false;
+    return true;
+  }
+
   List<Drama> get _visible {
     final query = _search.text.trim().toLowerCase();
 
     bool allowed(Drama drama) {
-      if (!widget.store.allowsSource(drama.source)) return false;
+      if (!_dramaVisible(drama)) return false;
       if (_category.startsWith('local:') &&
           categoryName(drama.category) != _category.substring(6)) {
         return false;
       }
-      if (_hideVip && drama.source == 'huangdou' && drama.vip) return false;
       return true;
     }
 
@@ -1446,7 +1849,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Widget> _appBarActions(
     BuildContext context,
     BoxConstraints constraints,
-  ) => [
+  ) {
+    // 0.8.38：窄屏顶栏只留「榜单 / 搜索 / 更多」三个动作，排序和多选收进
+    // 溢出菜单。之前手机上顶栏一次摆 5~6 个图标，配合左边两个胶囊挤成一片，
+    // 用户评价"像一坨"。宽屏（平板 / 桌面）仍有足够空间，保持全展开。
+    final narrow = constraints.maxWidth < 480;
+    return [
     if (_selectionMode) ...[
       TextButton(
         key: const ValueKey('clear-catalog-selection'),
@@ -1483,7 +1891,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           icon: const Icon(Icons.sync_rounded),
         ),
       if (_tab == _discoverIndex) ...[
-        if (!_showRecommendations && constraints.maxWidth >= 360)
+        if (!_showRecommendations && constraints.maxWidth >= 360 && !narrow)
           IconButton(
             tooltip: '排序与筛选 · ${widget.store.catalogView.sort.label}',
             onPressed: _chooseCatalogView,
@@ -1530,6 +1938,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ],
       if (_tab == _discoverIndex &&
           !_showRecommendations &&
+          // 0.8.38：试过把门槛从 400 降到 320 让手机也显示，结果 320/390 的
+          // 顶栏直接溢出（多选下载图标一出来就挤爆）。刷新按钮改放到轮播卡里
+          // （`discover-refresh`），顶栏这条保持原样。
           constraints.maxWidth >= 400)
         RefreshAction(
           key: const ValueKey('catalog-refresh'),
@@ -1636,17 +2047,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
               child: const Text('更新剧库'),
             ),
-          if (_tab == _discoverIndex &&
-              !_showRecommendations &&
-              constraints.maxWidth < 360) ...[
-            const PopupMenuItem(value: 'sort', child: Text('排序与筛选')),
-            const PopupMenuItem(value: 'rankings', child: Text('榜单')),
-            if (widget.store.canDownload &&
-                widget.repository.supportsDownloads)
-              const PopupMenuItem(
-                value: 'select',
-                child: Text('多选下载'),
-              ),
+          // 0.8.38：窄屏把「排序与筛选」从顶栏图标挪到这里，顶栏只留
+          // 榜单 / 多选 / 搜索 / 更多。超窄屏（<360）本来就放不下榜单和多选，
+          // 它们也一起收进来——保持原有兜底行为。
+          if (_tab == _discoverIndex && !_showRecommendations) ...[
+            if (narrow)
+              const PopupMenuItem(value: 'sort', child: Text('排序与筛选')),
+            if (constraints.maxWidth < 360) ...[
+              const PopupMenuItem(value: 'rankings', child: Text('榜单')),
+              if (widget.store.canDownload &&
+                  widget.repository.supportsDownloads)
+                const PopupMenuItem(
+                  value: 'select',
+                  child: Text('多选下载'),
+                ),
+            ],
           ],
           if (widget.repository.supportsSourceManagement)
             const PopupMenuItem(
@@ -1673,7 +2088,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     ],
     const SizedBox(width: 8),
-  ];
+    ];
+  }
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
@@ -1708,7 +2124,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         )
-                      : tab == _feedIndex || tab == _discoverIndex
+                      : tab == _discoverIndex
+                      ? _discoverHeader()
+                      : tab == _feedIndex
                       ? _sourceMenu()
                       : const Text(appName),
                   actions: _appBarActions(context, constraints),
@@ -1893,22 +2311,64 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ),
   );
 
-  /// 发现页筛选条左侧的「刷剧」紧凑入口（0.8.37）。
+  /// 发现页标题区（0.8.38）：站源切换 + 「刷剧」主行动，合成一个视觉组。
   ///
-  /// 竖滑流从底部导航移到这里：不抢主页、不自动播放，想刷才点进去。
-  /// 点按走 [_startFeed] 独立路由，返回键直接回到发现页，不会在底层
-  /// 留下一个正播放的竖滑页（那正是 PiP 双声音的成因）。
-  Widget _feedEntryChip() => SizedBox(
+  /// 之前「刷剧」孤零零挂在内容区顶部，左边一个红胶囊、右边一句「分类 · 54 个」，
+  /// 用户原话是"单调一个按钮上面，给人看的吗"。现在把它提到顶栏，紧挨站源胶囊，
+  /// 做成品牌渐变的胶囊按钮——顶栏就两组东西：看什么（站源）、去刷剧（主行动），
+  /// 内容区从分类条直接开始。
+  Widget _discoverHeader() => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Flexible(child: _sourceMenu()),
+      if (widget.store.sources.isNotEmpty) ...[
+        const SizedBox(width: 8),
+        _feedEntryChip(),
+      ],
+    ],
+  );
+
+  /// 「刷剧」主行动按钮（0.8.38）：品牌渐变胶囊，顶栏里唯一的强调色元素。
+  ///
+  /// 点按走 [_startFeed] 独立路由，返回键直接回发现页，不会在底层留下一个
+  /// 正在播放的竖滑页（那正是 PiP 双声音的成因）。
+  Widget _feedEntryChip() => Material(
     key: const ValueKey('discover-feed-entry'),
-    height: 30,
-    child: FilledButton.icon(
-      onPressed: _startFeed,
-      icon: const Icon(Icons.play_arrow_rounded, size: 16),
-      label: const Text('刷剧'),
-      style: FilledButton.styleFrom(
-        visualDensity: VisualDensity.compact,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+    color: Colors.transparent,
+    shape: const StadiumBorder(),
+    clipBehavior: Clip.antiAlias,
+    child: Ink(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          colors: [Color(0xFFFF7A5C), Color(0xFFD9342B)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+      ),
+      child: InkWell(
+        onTap: _startFeed,
+        child: const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.play_arrow_rounded,
+                size: 17,
+                color: Colors.white,
+              ),
+              SizedBox(width: 2),
+              Text(
+                '刷剧',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                  color: Colors.white,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     ),
   );
@@ -1918,23 +2378,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final television = AppLayout.isTelevision(context);
     return Column(
       children: [
-        // 桌面「发现」顶部的 Jellyfin 式主推横幅：只在有常驻鼠标的桌面
-        // 平台、非搜索态、已有剧集时渲染。判据是 defaultTargetPlatform，
-        // widget 测试里恒不出现，DramaCover 数量断言不受影响。
-        if (isDesktopPlatform &&
-            !television &&
-            !WindowsPip.instance.active &&
-            !_searchVisible &&
-            items.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
-            child: WindowsHeroBanner(
-              key: ValueKey('windows-hero-${items.first.id}'),
-              drama: items.first,
-              repository: widget.repository,
-              onPlay: () => _openDrama(items.first, resume: true),
-            ),
-          ),
+        // 0.8.38：桌面原来那块 Jellyfin 式单张主推横幅已经撤掉——热榜轮播
+        // （`DiscoverStage`）在手机和桌面用同一套卡面，桌面是"左文右图"，
+        // 再留一张静态横幅就是两个头。
         if (_searchVisible && !television)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
@@ -1995,14 +2441,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           error: _categoriesError,
           onCategory: _changeCategory,
           onRetry: () => _loadCategories(force: true),
-          // 0.8.37：刷剧从底部导航移入发现页，做成筛选条左侧的紧凑入口。
-          // 电视首页有自己的「开始刷剧」大卡，这里不重复放。
-          leading: !television &&
-              !_searchVisible &&
-              !WindowsPip.instance.active &&
-              widget.store.sources.isNotEmpty
-              ? _feedEntryChip()
-              : null,
+          onEditSections: _editStage,
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -2037,10 +2476,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               if (_supportsVipFilter)
                 IconButton(
                   tooltip: widget.store.hideVip ? 'VIP：隐藏' : 'VIP：显示',
-                  onPressed: () => saveUserChange(
-                    context,
-                    () => widget.store.setHideVip(!widget.store.hideVip),
-                  ),
+                  onPressed: () async {
+                    await saveUserChange(
+                      context,
+                      () => widget.store.setHideVip(!widget.store.hideVip),
+                    );
+                    if (mounted) _refreshStage();
+                  },
                   icon: VipIcon(hidden: widget.store.hideVip),
                 ),
             ],
@@ -2058,75 +2500,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           )
         else ...[
-          // 0.8.37：剧库**更新**的状态横幅（进度 / 更新失败重试）不再出现在
-          // 发现页，统一收敛到「站源管理」页；更新在后台静默进行、完成后
-          // 无感刷新。下面这条是真实的**加载失败**（网络/解析错误）反馈，
-          // 保留它——用户需要知道列表为什么空，并能一键重试或去站源诊断。
+          // 0.8.38：发现页**不展示任何加载错误**。
+          //
+          // 用户两次明确要求："错误不要体现在发现页，可以体现在站源管理处"、
+          // "让用户无感"。所以这里既不亮横幅、也不给「重试」按钮：
+          // - 有内容时：原地继续显示，后台静默重试（见 `_scheduleSilentRetry`）；
+          // - 没内容时：保持骨架屏，看起来就是"还在加载"，重试成功后自然出现。
+          // 站源真实健康状况统一在「站源管理」页看。
           if (_loading && _items.isNotEmpty)
             const LinearProgressIndicator(minHeight: 2),
-          if (_error != null && _items.isNotEmpty)
-            Container(
-              margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.errorContainer,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      _error!,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Theme.of(context).colorScheme.onErrorContainer,
-                      ),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: _loading || _loadingMore
-                        ? null
-                        : () => _load(more: _failedMore, force: true),
-                    child: const Text('重试'),
-                  ),
-                  if (widget.repository.supportsSourceManagement)
-                    IconButton(
-                      tooltip: '站源诊断',
-                      onPressed: _manageSources,
-                      icon: const Icon(Icons.network_check),
-                    ),
-                ],
-              ),
-            ),
           Expanded(
             child: GestureDetector(
               onHorizontalDragEnd: television ? null : _swipeCategory,
               child: _loading && _items.isEmpty
                   ? const DramaGridSkeleton()
-                  : _items.isEmpty && _error != null
-                  ? StatusPanel(
-                      title: '暂时无法加载',
-                      message: _error!,
-                      onRetry: () => _load(force: true),
-                      secondaryAction:
-                          widget.repository.supportsSourceManagement
-                          ? TextButton(
-                              onPressed: _manageSources,
-                              child: const Text('站源诊断'),
-                            )
-                          : null,
-                      icon: Icons.wifi_off_rounded,
-                    )
                   : items.isEmpty
                   ? StatusPanel(
-                      title: '没有找到匹配的短剧',
+                      // 搜索无结果和"加载失败"共用这一个中性空态：用户看到的
+                      // 只是"没有内容"，不会看到任何站源报错。
+                      title: _submittedQuery.isNotEmpty
+                          ? '没有找到匹配的短剧'
+                          : '暂时没有内容',
                       message: _hideVip
                           ? '可以换个搜索词，或显示 VIP 内容。'
                           : widget.store.sources.length > 1
                           ? '可以换个搜索词或切换站源。'
-                          : '可以换个搜索词，或刷新后重试。',
+                          : _submittedQuery.isNotEmpty
+                          ? '可以换个搜索词，或下拉刷新。'
+                          : '下拉刷新看看，或稍后再来。',
                       onRetry:
                           _hasMore &&
                               !_loadingMore &&
@@ -2176,6 +2577,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             controller: _scroll,
                             physics: const AlwaysScrollableScrollPhysics(),
                             slivers: [
+                              // 0.8.38：顶部舞台（热榜轮播 / 分类入口 / 图文
+                              // 混排），下面才是完整剧库。舞台只读本地缓存，
+                              // 不发任何请求。
+                              if (_stageVisible)
+                                SliverToBoxAdapter(
+                                  child: DiscoverStage(
+                                    key: const ValueKey('discover-stage'),
+                                    billboard: _billboard,
+                                    billboardLabel: _billboardLabel,
+                                    billboardStartRank: _billboardStartRank,
+                                    categories: _categoryCards,
+                                    featured: _featured,
+                                    repository: widget.repository,
+                                    footerLabel: '全部剧集',
+                                    onOpen: _openDrama,
+                                    onPlay: (drama) =>
+                                        _openDrama(drama, resume: true),
+                                    onCategory: (entry) =>
+                                        _changeCategory(entry.id),
+                                    onEditCategories: _editStage,
+                                    onRefresh: () =>
+                                        _refreshStage(rotate: true),
+                                  ),
+                                ),
                               SliverPadding(
                                 padding: EdgeInsets.fromLTRB(
                                   padding,

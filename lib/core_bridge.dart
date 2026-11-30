@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
@@ -793,6 +794,9 @@ class NativeRepository extends AppRepository {
       _call({'action': 'hongguoSigningStatus'});
 
   Future<Map<String, dynamic>> _call(Map<String, dynamic> input) async {
+    // 超时诊断用：这两个值必须在 try 外声明，`on TimeoutException` 才看得到。
+    final startedAt = DateTime.now();
+    var limit = const Duration(seconds: 70);
     try {
       final action = input['action'] as String;
       final unrestricted =
@@ -864,23 +868,26 @@ class NativeRepository extends AppRepository {
         input['force'] = true;
       }
       final body = jsonEncode(input);
-      final encoded = await Isolate.run(() => _nativeRequest(body)).timeout(
-        Duration(
-          seconds: action == 'moveDownloads'
-              ? 620
-              : action == 'precache'
-              ? 190
-              // 快照要逐个下载十几个站源，原生侧整轮预算是 400 秒。
-              : action == 'syncCatalogSnapshot'
-              ? 420
-              // 只读索引，原生侧给 45 秒（jsDelivr 冷启动偶尔要等十几秒）。
-              : action == 'catalogSnapshotInfo'
-              ? 55
-              : action == 'preload'
-              ? 20
-              : 70,
-        ),
+      // 0.8.38：超时诊断。原生核心是单进程一把锁，慢调用会把后面的调用
+      // 一起堵住，所以日志里必须能看出"哪条 action 卡了多久"。
+      limit = Duration(
+        seconds: action == 'moveDownloads'
+            ? 620
+            : action == 'precache'
+            ? 190
+            // 快照要逐个下载十几个站源，原生侧整轮预算是 400 秒。
+            : action == 'syncCatalogSnapshot'
+            ? 420
+            // 只读索引，原生侧给 45 秒（jsDelivr 冷启动偶尔要等十几秒）。
+            : action == 'catalogSnapshotInfo'
+            ? 55
+            : action == 'preload'
+            ? 20
+            : 70,
       );
+      final encoded = await Isolate.run(
+        () => _nativeRequest(body),
+      ).timeout(limit);
       final response = jsonDecode(encoded) as Map<String, dynamic>;
       if (response['ok'] != true) {
         throw AppFailure(
@@ -902,6 +909,13 @@ class NativeRepository extends AppRepository {
     } on AppFailure {
       rethrow;
     } on TimeoutException {
+      // 0.8.38：把"哪条调用、等了多久"打出来。用户反馈过"刚进 App 就超时"，
+      // 没有这条日志只能猜；有了它可以直接看出是不是某个 action 把锁占满。
+      final waited = DateTime.now().difference(startedAt).inMilliseconds;
+      debugPrint(
+        '[core] action=${input['action']} 超时：等待 ${waited}ms，'
+        '上限 ${limit.inSeconds}s',
+      );
       if (input['session'] is String &&
           input['sequence'] is int &&
           {

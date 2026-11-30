@@ -91,7 +91,12 @@ void main() {
         expect(tester.widget<RotationTransition>(rotation).turns.value, 0);
         expect(tester.widget<IconButton>(button).onPressed, isNotNull);
         expect(find.text('短标题'), findsOneWidget);
-        if (fails) expect(find.text('合成更新失败'), findsOneWidget);
+        // 0.8.38：加载失败不再在发现页展示任何错误文案或「重试」按钮，
+        // 已有的列表原地保留，后台自己重试。
+        if (fails) {
+          expect(find.text('合成更新失败'), findsNothing);
+          expect(find.text('重试'), findsNothing);
+        }
       }
       expect(tester.takeException(), isNull);
     },

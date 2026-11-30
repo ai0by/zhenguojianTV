@@ -359,12 +359,10 @@ class DuanjuApp extends StatelessWidget {
                         : () => feedReady!.value = true,
                   ),
                 )
-        // 0.8.37：原生核心初始化期间的等待页不再用旧的「橙红圆形播放 icon
-        // + 正在打开 + 转圈」——那套是用户明确要求彻底弃用的旧开屏视觉。
-        // 正常等待直接显示与启动一致的品牌开屏（无那个 icon），真正初始化
-        // 失败才落一个简洁的重试页，也不再出现那个 icon。
+        // 0.8.38：初始化等待期只留一层深色底，不放任何 logo / icon / 转圈，
+        // 保证冷启动全程只有 [AppSplash] 那**一段**品牌动画。
         : bootstrapError == null
-        ? const _BootstrapSplash()
+        ? const _BootstrapBackdrop()
         : Scaffold(
             body: Center(
               child: Padding(
@@ -413,51 +411,21 @@ class DuanjuApp extends StatelessWidget {
   }
 }
 
-/// 原生核心初始化期间的等待画面（0.8.37）。
+/// 原生核心初始化期间的等待底色（0.8.38）。
 ///
-/// 以前这里画的是「橙红圆形播放 icon + 正在打开真果鉴TV + 转圈」，用户明确
-/// 要求彻底弃用这套旧开屏、且不想再见到那个 icon。现在与 [TvSplashSurface]
-/// 的静态版同源：深色底 + 带橙色光晕的品牌 logo，没有播放 icon、没有转圈、
-/// 也不会闪白。这一页只在 `store == null` 的一瞬间出现，随后就交给
-/// [AppSplash] 的品牌开屏（同一张 logo、同一个底色，视觉上是连续的一次开屏）。
-class _BootstrapSplash extends StatelessWidget {
-  const _BootstrapSplash();
+/// 这里**只画一层纯色**，故意什么都不放。
+///
+/// 0.8.37 曾在这一层放了一张带橙色光晕的 logo 方图，结果冷启动会连着看到
+/// 两个"开屏"：先是这张静态 logo，然后才是 [AppSplash] 的品牌开屏动画——
+/// 用户直接开骂"为什么开屏动画有两个，把这图标删了，直接用第二段动画不行吗"。
+///
+/// 所以这里彻底留白：颜色与原生 `launch_background` 完全一致（`#0D0E13`），
+/// 冷启动序列变成「原生深色 → 深色 → 品牌开屏动画 → 首页」，视觉上只有
+/// **一段**动画，中间那层深色用户根本察觉不到。
+class _BootstrapBackdrop extends StatelessWidget {
+  const _BootstrapBackdrop();
 
   @override
-  Widget build(BuildContext context) {
-    // 与开屏页保持一致：窄屏 132 / 圆角 30，大屏 200 / 圆角 46。
-    final compact = MediaQuery.sizeOf(context).width < 600;
-    final size = compact ? 132.0 : 200.0;
-    final radius = compact ? 30.0 : 46.0;
-    return ColoredBox(
-      color: const Color(0xFF0D0E13),
-      child: Center(
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(radius),
-            boxShadow: [
-              BoxShadow(
-                color: const Color(0xFFFF664F).withValues(alpha: .3),
-                blurRadius: compact ? 38 : 60,
-                spreadRadius: compact ? 2 : 4,
-              ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(radius),
-            child: Image.asset(
-              'assets/logo.jpg',
-              fit: BoxFit.cover,
-              cacheWidth: compact ? 280 : 400,
-              errorBuilder: (context, error, stack) => const DecoratedBox(
-                decoration: BoxDecoration(color: Color(0xFFB8332A)),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) =>
+      const ColoredBox(color: Color(0xFF0D0E13));
 }

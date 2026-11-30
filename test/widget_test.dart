@@ -98,15 +98,22 @@ void main() {
     });
   }
 
-  testWidgets('failed catalog can be retried', (tester) async {
+  testWidgets('failed catalog retries silently without showing errors', (
+    tester,
+  ) async {
     final repository = FixtureRepository()..fail = true;
     final local = await store();
     addTearDown(local.dispose);
     await tester.pumpWidget(catalogApp(repository, local));
-    await tester.pumpAndSettle();
-    expect(find.text('暂时无法加载'), findsOneWidget);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    // 0.8.38：加载失败不往发现页抛任何错误文案 / 重试按钮，只留加载态。
+    expect(find.text('暂时无法加载'), findsNothing);
+    expect(find.text('重试'), findsNothing);
+    expect(find.textContaining('超时'), findsNothing);
+    // 后台按退避自动重试：站源恢复后不用用户操作，内容自己出现。
     repository.fail = false;
-    await tester.tap(find.text('重试'));
+    await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
     expect(find.text('测试短剧'), findsOneWidget);
   });
@@ -161,8 +168,9 @@ void main() {
     addTearDown(local.dispose);
     await tester.pumpWidget(catalogApp(repository, local));
     await tester.pumpAndSettle();
+    // 缓存内容照常可用；刷新失败**不再**在发现页亮错误横幅（0.8.38）。
     expect(find.text('测试短剧'), findsOneWidget);
-    expect(find.text('合成网络错误'), findsOneWidget);
+    expect(find.text('合成网络错误'), findsNothing);
     expect(find.text('暂时无法加载'), findsNothing);
     expect(repository.requests, ['hongguo']);
     expect(tester.takeException(), isNull);

@@ -64,7 +64,10 @@ void main() {
   // 0.8.37：用户反复截图要求删掉的「橙红圆形播放 icon + 正在打开真果鉴TV +
   // 转圈」其实不在 assets/splash，而在 store == null 的初始化等待页。这条用例
   // 直接盯住那个分支：以后谁再把播放 icon / 转圈 / 「正在打开」加回来就红。
-  testWidgets('原生核心初始化等待页不再有橙红播放 icon 和转圈', (tester) async {
+  //
+  // 0.8.38：用户进一步要求"开屏动画别有两个，那个图标删了，直接用第二段动画"，
+  // 所以这一层现在**连 logo 都不画**，只剩与原生启动窗口同色的纯色底。
+  testWidgets('原生核心初始化等待页只剩纯色底，没有任何图标或 logo', (tester) async {
     await tester.pumpWidget(DuanjuApp(repository: FixtureRepository()));
     await tester.pump();
 
@@ -75,13 +78,16 @@ void main() {
     );
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(find.textContaining('正在打开'), findsNothing);
-    // 深色底 + 品牌 logo（`cacheWidth` 会把 provider 包成 ResizeImage，
-    // 所以这里只断言「有且只有一张图」，不解析 provider 类型）。
-    expect(find.byType(Image), findsOneWidget);
+    // 关键：这一层不能有任何图片，否则冷启动会变成"两段开屏"。
+    expect(
+      find.byType(Image),
+      findsNothing,
+      reason: '初始化等待页不允许再放 logo，冷启动只能有 AppSplash 那一段动画',
+    );
     final backdrop = tester
         .widgetList<ColoredBox>(find.byType(ColoredBox))
         .where((box) => box.color == const Color(0xFF0D0E13));
-    expect(backdrop, isNotEmpty);
+    expect(backdrop, isNotEmpty, reason: '底色要与原生 launch_background 一致');
   });
 
   testWidgets('初始化失败页也不再复用旧开屏视觉', (tester) async {

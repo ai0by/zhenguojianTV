@@ -341,24 +341,41 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('category row collapses to one line and expands to show all', (
+  // 0.8.38：分类不再靠"展开成换行"或长距离横滑，改成右侧固定的「分类」
+  // 按钮打开底部面板，一次性网格铺开全部 54 个分类。
+  testWidgets('category strip opens a full panel and applies the picked one', (
     tester,
   ) async {
     final repository = CategoryRepository();
     await mount(tester, repository);
-    // 收起态：有「全部 N」按钮，点开后所有分类可见。
-    final more = find.byKey(const ValueKey('catalog-categories-more'));
-    expect(more, findsOneWidget);
+    // 默认只有一行 chips，没有展开/收起两态。
     expect(find.text('收起'), findsNothing);
-    // 「全部 N」在单行横向滚动条的末尾，窄屏下要先滚进视口才能点。
-    await tester.ensureVisible(more);
+    expect(find.byKey(const ValueKey('catalog-categories')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('catalog-categories-all')));
     await tester.pumpAndSettle();
-    await tester.tap(more);
-    await tester.pumpAndSettle();
-    expect(find.text('收起'), findsOneWidget);
+
+    // 面板里铺开全部分类（hongguo fixture：全部 / 真人剧 / 漫剧 / AI 剧）。
+    expect(find.byKey(const ValueKey('catalog-category-panel')), findsOneWidget);
+    expect(find.text('全部分类'), findsOneWidget);
     for (final name in ['真人剧', '漫剧', 'AI 剧']) {
-      expect(find.text(name), findsWidgets);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('catalog-category-panel')),
+          matching: find.text(name),
+        ),
+        findsOneWidget,
+      );
     }
+
+    // 点一个分类 → 面板关闭并生效。
+    await tester.tap(
+      find.byKey(const ValueKey('panel-category-category:真人剧')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('catalog-category-panel')), findsNothing);
+    // 面板给的是展示用 id（`category:真人剧`），上游请求仍用站源真实 id。
+    expect(repository.categoryRequests.last, 'hongguo|short_play|1');
     expect(tester.takeException(), isNull);
   });
 

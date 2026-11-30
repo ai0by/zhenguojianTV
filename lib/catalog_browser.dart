@@ -172,6 +172,48 @@ class CatalogBrowser {
     group,
   ).where((choice) => choice.category.id == category).firstOrNull;
 
+  /// 发现页舞台用：从**已缓存的剧库**里挑某个分类的一批剧目（0.8.38）。
+  ///
+  /// 刻意**不联网**。分类入口只是首页上的一张卡，为它多打几条目录请求，在
+  /// 单锁的原生核心上会把首屏拖慢，也正是"刚进 App 就超时"最容易复现的路径。
+  /// 剧库缓存（远端快照 + 浏览过的页面）本来就整库落盘，够撑起舞台上的分类
+  /// 卡片和图文混排，断网时也照样好看。
+  List<Drama> sectionItems(
+    SourceGroup group,
+    String name, {
+    int limit = 20,
+    bool Function(Drama)? where,
+  }) {
+    final seen = <String>{};
+    final items = <Drama>[];
+    for (final source in group.sources) {
+      for (final item in _library[source.id]?.values ?? const <Drama>[]) {
+        if (categoryName(item.category) != name) continue;
+        if (where != null && !where(item)) continue;
+        if (!seen.add('${item.source}/${item.id}')) continue;
+        items.add(item);
+        if (items.length >= limit) return items;
+      }
+    }
+    return items;
+  }
+
+  /// 缓存里每个分类各有多少部（0.8.38）。
+  ///
+  /// 舞台要"随机挑几个分类做成入口"，但挑到只有 1 部剧的分类，点进去就是
+  /// 一页空白。先数一下，只挑存货够的；「未分类」不算——那种栏目没人想看。
+  Map<String, int> categoryCounts(SourceGroup group) {
+    final counts = <String, int>{};
+    for (final source in group.sources) {
+      for (final item in _library[source.id]?.values ?? const <Drama>[]) {
+        final name = categoryName(item.category);
+        if (name.isEmpty || name == '未分类') continue;
+        counts[name] = (counts[name] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }
+
   Future<CatalogPage> load(
     SourceGroup group, {
     String category = '',

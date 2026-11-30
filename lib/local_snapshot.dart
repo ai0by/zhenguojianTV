@@ -24,6 +24,8 @@ class LocalSnapshot {
     'downloadPreferences',
     'catalogView',
     'recentSearches',
+    // 0.8.38：发现页顶部「分类分栏」要展示哪些分类（JSON 数组）。
+    'discoverSections',
     'lanRecords',
     'lanSettings',
     'lanReceipts',
@@ -45,7 +47,7 @@ class LocalSnapshot {
       globalKeys.contains(key) ||
       libraryKeys.contains(key) ||
       RegExp(
-        r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|followStates|mediaHistory|source|multiSources|hideVip|blackhole|playback|precache|downloadPreferences|catalogView|recentSearches|lanRecords|lanSettings|lanReceipts)$',
+        r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|followStates|mediaHistory|source|multiSources|hideVip|blackhole|playback|precache|downloadPreferences|catalogView|recentSearches|discoverSections|lanRecords|lanSettings|lanReceipts)$',
       ).hasMatch(key);
 
   Map<String, Object> get values => Map.of(_values);
