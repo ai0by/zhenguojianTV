@@ -181,8 +181,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       Size? catalogSize;
-      // 0.8.36 起手机 / Windows 导航顺序是「发现 / 追剧 / 最近观看 / 下载 / 刷剧」，
-      // IndexedStack 下标没变，只是显示位置变了；电视左导航仍按下标排。
+      // 0.8.37 起手机 / Windows 导航顺序是「发现 / 追剧 / 最近观看 / 下载」，
+      // 刷剧已从导航移除、改为发现页里的入口。IndexedStack 下标没变，
+      // 只是显示位置变了；电视左导航仍按下标排。
       int navPosition(int tab) => layout.$3 ? tab : tab - 1;
       for (var tab = 1; tab < 4; tab++) {
         if (tab > 1) {

@@ -3,7 +3,10 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:duanju_app/app_layout.dart';
 import 'package:duanju_app/app_splash.dart';
+import 'package:duanju_app/main.dart';
 import 'package:duanju_app/tv_splash.dart';
+
+import 'fixtures.dart';
 
 void main() {
   testWidgets('TV 开屏渲染自绘深色开屏，不再用浅色位图', (tester) async {
@@ -56,5 +59,40 @@ void main() {
           provider.assetName.startsWith('assets/splash/');
     });
     expect(oldAssets, isEmpty);
+  });
+
+  // 0.8.37：用户反复截图要求删掉的「橙红圆形播放 icon + 正在打开真果鉴TV +
+  // 转圈」其实不在 assets/splash，而在 store == null 的初始化等待页。这条用例
+  // 直接盯住那个分支：以后谁再把播放 icon / 转圈 / 「正在打开」加回来就红。
+  testWidgets('原生核心初始化等待页不再有橙红播放 icon 和转圈', (tester) async {
+    await tester.pumpWidget(DuanjuApp(repository: FixtureRepository()));
+    await tester.pump();
+
+    expect(
+      find.byIcon(Icons.play_circle_fill_rounded),
+      findsNothing,
+      reason: '旧的橙红圆形播放 icon 不允许再出现',
+    );
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.textContaining('正在打开'), findsNothing);
+    // 深色底 + 品牌 logo（`cacheWidth` 会把 provider 包成 ResizeImage，
+    // 所以这里只断言「有且只有一张图」，不解析 provider 类型）。
+    expect(find.byType(Image), findsOneWidget);
+    final backdrop = tester
+        .widgetList<ColoredBox>(find.byType(ColoredBox))
+        .where((box) => box.color == const Color(0xFF0D0E13));
+    expect(backdrop, isNotEmpty);
+  });
+
+  testWidgets('初始化失败页也不再复用旧开屏视觉', (tester) async {
+    await tester.pumpWidget(
+      DuanjuApp(repository: FixtureRepository(), bootstrapError: '原生核心未就绪'),
+    );
+    await tester.pump();
+
+    expect(find.text('初始化失败'), findsOneWidget);
+    expect(find.text('重新打开'), findsOneWidget);
+    expect(find.byIcon(Icons.play_circle_fill_rounded), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
   });
 }

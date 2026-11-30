@@ -359,6 +359,12 @@ class DuanjuApp extends StatelessWidget {
                         : () => feedReady!.value = true,
                   ),
                 )
+        // 0.8.37：原生核心初始化期间的等待页不再用旧的「橙红圆形播放 icon
+        // + 正在打开 + 转圈」——那套是用户明确要求彻底弃用的旧开屏视觉。
+        // 正常等待直接显示与启动一致的品牌开屏（无那个 icon），真正初始化
+        // 失败才落一个简洁的重试页，也不再出现那个 icon。
+        : bootstrapError == null
+        ? const _BootstrapSplash()
         : Scaffold(
             body: Center(
               child: Padding(
@@ -366,25 +372,22 @@ class DuanjuApp extends StatelessWidget {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(
-                      Icons.play_circle_fill_rounded,
-                      color: Color(0xFFFF765F),
-                      size: 72,
-                    ),
-                    const SizedBox(height: 24),
                     Text(
-                      bootstrapError ?? '正在打开$appName',
+                      '初始化失败',
                       textAlign: TextAlign.center,
                       style: const TextStyle(fontSize: 18),
                     ),
+                    const SizedBox(height: 12),
+                    Text(
+                      bootstrapError!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 13, color: Colors.grey),
+                    ),
                     const SizedBox(height: 24),
-                    if (bootstrapError == null)
-                      const CircularProgressIndicator()
-                    else
-                      FilledButton(
-                        onPressed: onRetry,
-                        child: const Text('重新打开'),
-                      ),
+                    FilledButton(
+                      onPressed: onRetry,
+                      child: const Text('重新打开'),
+                    ),
                   ],
                 ),
               ),
@@ -406,6 +409,55 @@ class DuanjuApp extends StatelessWidget {
       waitForReady: false,
       minimumDuration: const Duration(milliseconds: 1500),
       timeout: const Duration(milliseconds: 2600),
+    );
+  }
+}
+
+/// 原生核心初始化期间的等待画面（0.8.37）。
+///
+/// 以前这里画的是「橙红圆形播放 icon + 正在打开真果鉴TV + 转圈」，用户明确
+/// 要求彻底弃用这套旧开屏、且不想再见到那个 icon。现在与 [TvSplashSurface]
+/// 的静态版同源：深色底 + 带橙色光晕的品牌 logo，没有播放 icon、没有转圈、
+/// 也不会闪白。这一页只在 `store == null` 的一瞬间出现，随后就交给
+/// [AppSplash] 的品牌开屏（同一张 logo、同一个底色，视觉上是连续的一次开屏）。
+class _BootstrapSplash extends StatelessWidget {
+  const _BootstrapSplash();
+
+  @override
+  Widget build(BuildContext context) {
+    // 与开屏页保持一致：窄屏 132 / 圆角 30，大屏 200 / 圆角 46。
+    final compact = MediaQuery.sizeOf(context).width < 600;
+    final size = compact ? 132.0 : 200.0;
+    final radius = compact ? 30.0 : 46.0;
+    return ColoredBox(
+      color: const Color(0xFF0D0E13),
+      child: Center(
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(radius),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFFFF664F).withValues(alpha: .3),
+                blurRadius: compact ? 38 : 60,
+                spreadRadius: compact ? 2 : 4,
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(radius),
+            child: Image.asset(
+              'assets/logo.jpg',
+              fit: BoxFit.cover,
+              cacheWidth: compact ? 280 : 400,
+              errorBuilder: (context, error, stack) => const DecoratedBox(
+                decoration: BoxDecoration(color: Color(0xFFB8332A)),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

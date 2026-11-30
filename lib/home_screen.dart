@@ -110,7 +110,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   /// 已经处理过的快照同步计数（0.8.20），见 [CatalogUpdates.snapshotRevision]。
   int _seenSnapshotRevision = 0;
-  bool _updateNotice = false;
   bool _selectionMode = false;
   bool _showRecommendations = false;
 
@@ -262,11 +261,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _loadCategories({
     bool force = false,
     bool cacheOnly = false,
+    bool silent = false,
   }) async {
     final generation = ++_categoryGeneration;
     final group = _group;
     setState(() {
-      _categoriesLoading = true;
+      // 0.8.37：后台静默刷新不亮分类加载态。
+      _categoriesLoading = !silent;
       _categoriesError = null;
     });
     final error = await _browser.loadCategories(
@@ -292,18 +293,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _refreshCatalog() async {
     if (widget.repository.supportsSourceManagement) {
-      if (_group.sources.any((source) => _updater.busy(source.id))) {
-        // 0.8.10：原来这里是静默 return —— 用户下拉后看不到任何反应，
-        // 只看到顶部横幅一直停在"查找新剧"，就是"下拉刷新一直不成功"。
-        // 现在至少把横幅亮出来，让他看到"确实有一个任务在跑"。
-        //
-        // 这里刻意**不**顺手 `_load()`：任务结束时 `onCatalogChanged` 会触发
-        // 缓存重载，这里再发一次会多打一轮目录请求（回归测试抓到的）。
-        if (!_updateNotice) setState(() => _updateNotice = true);
-        return;
-      }
+      // 0.8.37：更新在后台静默进行，不再往发现页亮任何横幅 / 进度。
+      // 正在更新时重复点按直接忽略——任务结束会自行无感刷新列表。
+      // 这里刻意不顺手 `_load()`：任务结束时 `onCatalogChanged` 会触发缓存
+      // 重载，这里再发一次会多打一轮目录请求（回归测试抓到的）。
+      if (_group.sources.any((source) => _updater.busy(source.id))) return;
       _pauseCatalog();
-      setState(() => _updateNotice = true);
       await _updater.update(_group.sources);
       return;
     }
@@ -360,9 +355,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
             }
           } catch (error) {
-            if (mounted && epoch == widget.store.profileEpoch) {
-              setState(() => _error = '更新后读取缓存失败：$error');
-            }
+            // 0.8.37：自动更新后的缓存重读失败不再写进发现页的错误态，
+            // 否则用户会看到一条莫名其妙的「重试」横幅。后台静默跳过，
+            // 站源管理页会独立展示该站源的真实健康状态。
+            debugPrint('更新后读取缓存失败（静默）：$error');
           }
         }
         if (!mounted || epoch != widget.store.profileEpoch) return;
@@ -384,12 +380,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
         if (!mounted || epoch != widget.store.profileEpoch) return;
         if (_group.sources.any((source) => sources.contains(source.id))) {
-          await _loadCategories(cacheOnly: true);
+          await _loadCategories(cacheOnly: true, silent: true);
           if (mounted &&
               !_loading &&
               !_loadingMore &&
               (!_onlineSearch || _search.text.trim().isEmpty)) {
-            await _load(cacheOnly: true);
+            await _load(cacheOnly: true, silent: true);
           }
         }
       }
@@ -794,8 +790,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // 旧版「全部站源」在单选模型下没有对应状态，但我们已恢复多选，
       // 这里保持多选语义：若历史配置是 allSources，不强制改写，交给用户再次选择。
     }
-    // 0.8.36：竖滑流从「首页」降级为导航末位的「刷剧」小功能，
-    // 手机 / Windows 落地页统一改成「发现」（剧库海报墙）。
+    // 0.8.36：竖滑流从「首页」降级为小功能，手机 / Windows 落地页统一改成
+    // 「发现」（剧库海报墙）。0.8.37 起它连导航位都不占了，改挂在发现页
+    // 筛选条左侧的入口上（见 `_feedEntryChip`），槽位本身仍保留给电视 /
+    // 画中画 / 独立路由使用。
     // 电视仍由 didChangeDependencies 把默认页拨回 TvHomeScreen。
     _tab = widget.initialTab ?? _discoverIndex;
 
@@ -893,6 +891,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     bool useCache = false,
     bool force = false,
     bool cacheOnly = false,
+    bool silent = false,
   }) async {
     if (_showRecommendations) return;
     if (more && (_loading || _loadingMore || !_hasMore)) return;
@@ -916,9 +915,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (more) {
         _loadingMore = true;
       } else {
-        _loading = true;
+        // 0.8.37：后台静默刷新不置 loading，列表原地更新，用户无感。
+        _loading = !silent;
         _loadingMore = false;
-        if (query != _submittedQuery) _items = [];
+        if (!silent && query != _submittedQuery) _items = [];
       }
     });
     void accept(CatalogPage result) {
@@ -984,7 +984,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _showRecommendations = false;
       _selectionMode = false;
       _selectedDramas.clear();
-      _updateNotice = false;
       _source = source;
       _allSources = allSources;
       _multiSources = const [];
@@ -1167,14 +1166,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int get _historyIndex => 3;
   int get _downloadIndex => 4;
 
-  /// 手机底部导航 / Windows 侧栏展示顺序：发现是主页，刷剧退到末位。
+  /// 手机底部导航 / Windows 侧栏展示顺序（0.8.37）。
+  ///
+  /// 刷剧不再占用导航位：它是发现页里的一个入口（见 `_startFeed`），
+  /// 竖滑流仍留在 IndexedStack 第 0 槽供入口 / 电视 / PiP 使用。
   List<int> get _navTabs => [
     _discoverIndex,
     _followIndex,
     _historyIndex,
     if (widget.store.canDownload) _downloadIndex,
-    _feedIndex,
   ];
+
+  /// tab 在导航栏里的位置；不在导航里（如刷剧槽）时回退到发现。
+  int _navIndex(int tab) {
+    final index = _navTabs.indexOf(tab);
+    return index < 0 ? 0 : index;
+  }
 
   String _navLabel(int tab) {
     if (tab == _feedIndex) return '刷剧';
@@ -1526,13 +1533,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           constraints.maxWidth >= 400)
         RefreshAction(
           key: const ValueKey('catalog-refresh'),
-          loading:
-              _loading ||
-              _loadingMore ||
-              _categoriesLoading ||
-              _group.sources.any(
-                (source) => _updater.busy(source.id),
-              ),
+          // 0.8.37：不再把站源更新 busy 算进发现页的加载态——自动更新
+          // 静默进行，刷新按钮保持静止，用户感知不到后台在更新。
+          loading: _loading || _loadingMore || _categoriesLoading,
           tooltip: '更新剧库',
           onPressed: widget.store.sources.isEmpty
               ? null
@@ -1719,7 +1722,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   const VerticalDivider(width: 1),
                 ] else if (desktop && !pip) ...[
                   NavigationRail(
-                    selectedIndex: _navTabs.indexOf(tab),
+                    // 0.8.37：刷剧不再占导航位。displayMode 从 TV 切到标准时
+                    // tab 可能还停在 0（刷剧槽），indexOf 会是 -1 —— 回退到
+                    // 发现（0），否则 NavigationRail 断言 selectedIndex 越界。
+                    selectedIndex: _navIndex(tab),
                     onDestinationSelected: (index) =>
                         _changeTab(_navTabs[index]),
                     labelType: NavigationRailLabelType.all,
@@ -1848,7 +1854,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               : _selectionMode
               ? _selectionBar()
               : AppBottomNavigation(
-                  selectedIndex: _navTabs.indexOf(tab),
+                  selectedIndex: _navIndex(tab),
                   onDestinationSelected: (index) =>
                       _changeTab(_navTabs[index]),
                   onDestinationDoubleTap: (index) =>
@@ -1884,6 +1890,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         );
       },
+    ),
+  );
+
+  /// 发现页筛选条左侧的「刷剧」紧凑入口（0.8.37）。
+  ///
+  /// 竖滑流从底部导航移到这里：不抢主页、不自动播放，想刷才点进去。
+  /// 点按走 [_startFeed] 独立路由，返回键直接回到发现页，不会在底层
+  /// 留下一个正播放的竖滑页（那正是 PiP 双声音的成因）。
+  Widget _feedEntryChip() => SizedBox(
+    key: const ValueKey('discover-feed-entry'),
+    height: 30,
+    child: FilledButton.icon(
+      onPressed: _startFeed,
+      icon: const Icon(Icons.play_arrow_rounded, size: 16),
+      label: const Text('刷剧'),
+      style: FilledButton.styleFrom(
+        visualDensity: VisualDensity.compact,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+      ),
     ),
   );
 
@@ -1969,6 +1995,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           error: _categoriesError,
           onCategory: _changeCategory,
           onRetry: () => _loadCategories(force: true),
+          // 0.8.37：刷剧从底部导航移入发现页，做成筛选条左侧的紧凑入口。
+          // 电视首页有自己的「开始刷剧」大卡，这里不重复放。
+          leading: !television &&
+              !_searchVisible &&
+              !WindowsPip.instance.active &&
+              widget.store.sources.isNotEmpty
+              ? _feedEntryChip()
+              : null,
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -2024,10 +2058,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           )
         else ...[
-          if (widget.repository.supportsSourceManagement &&
-              (_updateNotice ||
-                  _group.sources.any((source) => _updater.busy(source.id))))
-            _updateStatus(),
+          // 0.8.37：剧库**更新**的状态横幅（进度 / 更新失败重试）不再出现在
+          // 发现页，统一收敛到「站源管理」页；更新在后台静默进行、完成后
+          // 无感刷新。下面这条是真实的**加载失败**（网络/解析错误）反馈，
+          // 保留它——用户需要知道列表为什么空，并能一键重试或去站源诊断。
           if (_loading && _items.isNotEmpty)
             const LinearProgressIndicator(minHeight: 2),
           if (_error != null && _items.isNotEmpty)
@@ -2274,78 +2308,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               );
             },
           ),
-        ),
-      ),
-    );
-  }
-
-  Widget _updateStatus() {
-    final sources = _group.sources;
-    final busy = sources.any((source) => _updater.busy(source.id));
-    final messages = <String>[];
-    var failed = false;
-    for (final source in sources) {
-      final status = _updater.status(source.id);
-      final error = [
-        _updater.error(source.id),
-        status?.error ?? '',
-        status?.storageError ?? '',
-      ].where((value) => value.isNotEmpty).toSet().join('；');
-      if (error.isNotEmpty) {
-        failed = true;
-        messages.add('${source.name}：$error');
-      } else if (status != null) {
-        messages.add(
-          '${source.name}：${status.stage.isEmpty ? '准备更新' : status.stage}'
-          '${status.total > 0 ? ' ${status.completed}/${status.total}' : ''}'
-          '${!status.running && status.added > 0 ? ' · 新增 ${status.added} 部' : ''}',
-        );
-      } else if (busy) {
-        messages.add('${source.name}：正在启动');
-      }
-    }
-    final colors = Theme.of(context).colorScheme;
-    return Material(
-      color: failed ? colors.errorContainer : colors.surfaceContainerHighest,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                messages.isEmpty ? '准备更新剧库' : messages.join('；'),
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: failed ? colors.onErrorContainer : colors.onSurface,
-                ),
-              ),
-            ),
-            if (busy)
-              TextButton(
-                onPressed: () => _updater.stop(sources),
-                child: const Text('停止'),
-              ),
-            // 0.8.10：失败后直接给一个重试入口。
-            // 原来只能去设置里点「检查链接」才能重来，用户感受就是"卡死了"。
-            if (failed && !busy)
-              TextButton(
-                onPressed: () => _updater.update(sources),
-                child: const Text('重试'),
-              ),
-            IconButton(
-              tooltip: '查看更新详情',
-              onPressed: _manageSources,
-              icon: const Icon(Icons.info_outline_rounded, size: 20),
-            ),
-            if (!busy)
-              IconButton(
-                tooltip: '收起更新提示',
-                onPressed: () => setState(() => _updateNotice = false),
-                icon: const Icon(Icons.close_rounded, size: 20),
-              ),
-          ],
         ),
       ),
     );

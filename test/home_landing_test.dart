@@ -29,7 +29,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 第一个标签是发现，竖滑流退到末位并改名「刷剧」。
+    // 第一个标签是发现，底部栏不再有专门的「刷剧」项。
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('bottom-nav-0')),
@@ -37,13 +37,10 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(
-      find.descendant(
-        of: find.byKey(const ValueKey('bottom-nav-4')),
-        matching: find.text('刷剧'),
-      ),
-      findsOneWidget,
-    );
+    // 底部导航只有 4 项（发现/追剧/最近观看/下载），不再有刷剧标签。
+    expect(find.byKey(const ValueKey('bottom-nav-4')), findsNothing);
+    // 刷剧改成发现页里的入口卡片，点它才进独立竖滑播放页。
+    expect(find.byKey(const ValueKey('discover-feed-entry')), findsOneWidget);
     // 落地页是剧库网格，不是一进来就自动播的竖滑流。
     expect(find.byKey(const ValueKey('catalog-refresh')), findsOneWidget);
     expect(find.text('首页'), findsNothing);

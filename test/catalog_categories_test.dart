@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:duanju_app/app_bottom_navigation.dart';
 import 'package:duanju_app/app_build.dart';
 import 'package:duanju_app/catalog_browser.dart';
 import 'package:duanju_app/core_bridge.dart';
@@ -323,4 +324,57 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('discover page hosts the brush-drama entry, not the bottom nav', (
+    tester,
+  ) async {
+    final repository = CategoryRepository();
+    await mount(tester, repository);
+    // 刷剧入口在发现页里。
+    expect(find.byKey(const ValueKey('discover-feed-entry')), findsOneWidget);
+    // 底部导航只剩 4 项，不再有刷剧槽位。
+    expect(find.byKey(const ValueKey('bottom-nav-4')), findsNothing);
+    // 点入口进独立竖滑播放页（有返回键），而不是切换底部 tab。
+    await tester.tap(find.byKey(const ValueKey('discover-feed-entry')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AppBottomNavigation), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('category row collapses to one line and expands to show all', (
+    tester,
+  ) async {
+    final repository = CategoryRepository();
+    await mount(tester, repository);
+    // 收起态：有「全部 N」按钮，点开后所有分类可见。
+    final more = find.byKey(const ValueKey('catalog-categories-more'));
+    expect(more, findsOneWidget);
+    expect(find.text('收起'), findsNothing);
+    // 「全部 N」在单行横向滚动条的末尾，窄屏下要先滚进视口才能点。
+    await tester.ensureVisible(more);
+    await tester.pumpAndSettle();
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(find.text('收起'), findsOneWidget);
+    for (final name in ['真人剧', '漫剧', 'AI 剧']) {
+      expect(find.text(name), findsWidgets);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('catalog update progress never shows a banner on discover', (
+    tester,
+  ) async {
+    final repository = CategoryRepository();
+    // 刷新按钮只在宽度 ≥ 400 时出现，所以这里用平板宽度挂载。
+    final store = await mount(tester, repository, width: 420);
+    // 触发一次站源更新：发现页不应冒出「正在更新 / 更新失败」横幅。
+    await tester.tap(find.byKey(const ValueKey('catalog-refresh')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('准备更新剧库'), findsNothing);
+    expect(find.textContaining('正在更新'), findsNothing);
+    expect(store.sources, isNotEmpty);
+    expect(tester.takeException(), isNull);
+  });
 }
