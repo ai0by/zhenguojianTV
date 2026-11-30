@@ -124,7 +124,7 @@ void main() {
     addTearDown(tester.view.reset);
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     // 0.8.15 第二批：黄果（黄果 AI / 剧场 / 旧版）属于「黑洞」站源，
-    // 默认不展示；本组用例要验证黄果三入口合并，先把它打开。
+    // 默认不展示；本组用例要验证黄果入口的目录行为，先把它打开。
     SharedPreferences.setMockInitialValues({'blackhole': true});
     final store = LocalStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
@@ -186,17 +186,20 @@ void main() {
   }
 
   testWidgets(
-    'one Huangguo source merges catalogs and categories and rejects stale replies',
+    'each Huangguo entry stands alone and rejects stale replies',
     (tester) async {
       final repository = CategoryRepository();
       await mount(tester, repository, source: 'huangguoai');
-      expect(find.text('黄果'), findsOneWidget);
-      expect(find.text('入口'), findsNothing);
-      expect(find.text('旧版'), findsNothing);
+      // 0.8.36：黄果三入口拆开，选中 AI 只拉 AI 自己，不再偷偷合并另两个。
+      expect(find.text('黄果AI'), findsOneWidget);
+      expect(find.text('黄果剧场'), findsNothing);
+      expect(find.text('黄果旧版'), findsNothing);
       expect(
         repository.categoryRequests.toSet(),
-        containsAll(['huangguo-video||1', 'huangguoai||1', 'cloudfront||1']),
+        containsAll(['huangguoai||1']),
       );
+      expect(repository.categoryRequests, isNot(contains('huangguo-video||1')));
+      expect(repository.categoryRequests, isNot(contains('cloudfront||1')));
       expect(find.text('AI成人短剧'), findsNothing);
       expect(find.text('AI 短剧'), findsOneWidget);
       Future<void> choose(String name) async {
@@ -222,10 +225,11 @@ void main() {
       expect(find.text('过期分类结果'), findsNothing);
       expect(
         repository.categoryRequests,
-        containsAll(['huangguoai|ai-duanju|1', 'cloudfront|old-short|1']),
+        containsAll(['huangguoai|ai-duanju|1']),
       );
+      expect(repository.categoryRequests, isNot(contains('cloudfront|old-short|1')));
       expect(find.text('huangguoai · ai-duanju'), findsOneWidget);
-      expect(find.text('cloudfront · old-short'), findsOneWidget);
+      expect(find.text('cloudfront · old-short'), findsNothing);
       expect(tester.takeException(), isNull);
     },
     skip: !allSourcesEnabled,
@@ -263,15 +267,18 @@ void main() {
   );
 
   test(
-    'group pagination retries failed member without skipping or reloading exhausted members',
+    'multi-selecting Huangguo entries still aggregates and retries failed members',
     () async {
       final repository = CategoryRepository()
         ..failLegacy = true
         ..paginate = true;
       final browser = CatalogBrowser(repository);
-      final group = SourceGroup.fromSources(
-        SourceSite.knownValues,
-      ).firstWhere((group) => group.id == 'huangguo');
+      // 0.8.36：三入口默认独立，但用户在弹窗里手动多选时仍走同一套聚合逻辑。
+      final group = SourceGroup('huangguo-multi', '黄果多选', [
+        SourceSite.huangguoVideo,
+        SourceSite.huangguoAI,
+        SourceSite.cloudfront,
+      ]);
       final first = await browser.load(group);
       expect(first.items.length, 2);
       expect(first.warning, '合成入口失败');

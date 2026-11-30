@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -225,9 +226,13 @@ func TestResolveHongguoMediaShortCircuitsWhenDeviceUnregistered(t *testing.T) {
 	original := append([]time.Duration(nil), hongguoAppRetryDelays...)
 	t.Cleanup(func() { hongguoAppRetryDelays = original })
 	hongguoAppRetryDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond, time.Millisecond}
+	// 主链路与网页兜底会并行发请求，路径收集器必须加锁。
+	var pathsMu sync.Mutex
 	var paths []string
 	downloader := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		pathsMu.Lock()
 		paths = append(paths, request.URL.Path)
+		pathsMu.Unlock()
 		if strings.Contains(request.URL.Path, "device_register") {
 			return nil, errors.New("网络不通")
 		}
@@ -259,7 +264,10 @@ func TestResolveHongguoMediaShortCircuitsWhenDeviceUnregistered(t *testing.T) {
 	if !errors.Is(err, errNativeMediaTransient) {
 		t.Fatalf("注册失败应标记成瞬时失败，实际：%v", err)
 	}
-	for _, path := range paths {
+	pathsMu.Lock()
+	recorded := append([]string(nil), paths...)
+	pathsMu.Unlock()
+	for _, path := range recorded {
 		if strings.Contains(path, "/video/public/") {
 			t.Fatalf("注册失败后不该再试公开片源，实际请求了 %s", path)
 		}

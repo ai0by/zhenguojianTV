@@ -228,6 +228,25 @@ func yeguoInt(row map[string]any, keys ...string) int {
 	return 0
 }
 
+var yeguoCoverDatePattern = regexp.MustCompile(`/(20[0-9]{2}[01][0-9][0-3][0-9])/`)
+
+// yeguoOnlineDate 从封面路径里的上传日期目录（例如 /upload/20261126/xxx.png）
+// 取出上线日期。上游 API 没有显式的发布时间字段，而这个日期目录是站点
+// 上传剧集时生成的，是当前能拿到的最接近"上线时间"的信号。
+// 0.8.36：有了它，首页聚合那一页也能按日期排，UI 的「上线日期」排序才生效。
+func yeguoOnlineDate(cover string) string {
+	match := yeguoCoverDatePattern.FindStringSubmatch(cover)
+	if len(match) != 2 {
+		return ""
+	}
+	day := match[1]
+	month, err := strconv.Atoi(day[4:6])
+	if err != nil || month < 1 || month > 12 {
+		return ""
+	}
+	return day[:4] + "-" + day[4:6] + "-" + day[6:]
+}
+
 func yeguoDramas(root any) []Drama {
 	seen := map[string]bool{}
 	var dramas []Drama
@@ -242,6 +261,7 @@ func yeguoDramas(root any) []Drama {
 		if strings.HasPrefix(cover, "//") {
 			cover = "https:" + cover
 		}
+		onlineDate := yeguoOnlineDate(cover)
 		// 站点的 content_access_type 分 free/coin/vip，但实测这三类都能从
 		// /api/playlet/play 拿到 m3u8，播放接口并不拦付费。标成 VIP 只会让
 		// 详情页弹"这是一集 VIP 内容"的确认框，所以列表一律按可播处理。
@@ -260,6 +280,7 @@ func yeguoDramas(root any) []Drama {
 			EpisodeCount: yeguoText(row, "episode_count", "episodeCount", "latest_episode", "latestEpisode"),
 			ChannelName:  "野果",
 			CategoryName: yeguoText(row, "category_name", "categoryName", "tags"),
+			OnlineDate:   onlineDate,
 		})
 	})
 	return dramas
@@ -289,6 +310,11 @@ func (d *Downloader) fetchYeguoCatalogPage(ctx context.Context, page int, query 
 		if err == nil {
 			items := yeguoDramas(root)
 			if len(items) > 0 {
+				// 首页是多栏目聚合，默认混排；0.8.36 按封面日期把首屏
+				// 排成从新到旧，与后面 exploreList?recommend=1 的口径一致。
+				sort.SliceStable(items, func(i, j int) bool {
+					return items[i].OnlineDate > items[j].OnlineDate
+				})
 				// 首页是多栏目聚合，不代表完整剧库；允许继续翻 API 历史分页。
 				return items, true, nil
 			}
@@ -298,6 +324,10 @@ func (d *Downloader) fetchYeguoCatalogPage(ctx context.Context, page int, query 
 	endpoint := "/api/theater/exploreList"
 	attempts := []map[string]string{{
 		"page": strconv.Itoa(page), "limit": strconv.Itoa(yeguoPageSize), "page_size": strconv.Itoa(yeguoPageSize),
+		// 0.8.36：野果 exploreList 的 recommend=1 是「最新」、2 是「最热」，
+		// 不传时服务端按热度回。用户要求目录默认按时间加载，这里显式指定。
+		// 这个参数只对目录生效；搜索仍走 /api/search/result，不加排序。
+		"recommend": "1",
 	}}
 	if strings.TrimSpace(query) != "" {
 		endpoint = "/api/search/result"

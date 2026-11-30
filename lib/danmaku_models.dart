@@ -1,6 +1,44 @@
 const danmakuWindowMs = 30000;
+
+/// 手机 / Windows 弹幕固定跨屏时长。
 const danmakuLifetimeMs = 8000;
+
+/// 电视端弹幕按像素速度滚动（0.8.36 返工）。
+///
+/// 固定"跨屏时长"是错的：弹幕实际走的距离是「屏宽 + 文字宽」，
+/// 文字越长距离越长，固定时长下速度会成倍变快，电视宽屏尤其明显，
+/// 看起来就是"闪过去"。电视改为按目标像素速度给每条弹幕单独算时长，
+/// 长短弹幕保持同一视觉速度。
+const danmakuTvPixelsPerSecond = 140.0;
+
+/// 电视弹幕时长上下限：防止极短文案一闪而过 / 极长文案停留过久。
+const danmakuTvLifetimeMinMs = 6000;
+const danmakuTvLifetimeMaxMs = 36000;
 const danmakuMaxDurationMs = 86400000;
+
+/// 计算一条弹幕从进入屏幕到离开屏幕的时长。
+///
+/// [pixelsPerSecond] 为空时走原来的固定时长（手机 / Windows）；
+/// 非空时按「屏宽 + 文字宽」除以目标速度计算，并夹在上下限内。
+int danmakuTravelLifetimeMs({
+  required double screenWidth,
+  required double textWidth,
+  double? pixelsPerSecond,
+  int fixedLifetimeMs = danmakuLifetimeMs,
+  int minLifetimeMs = danmakuTvLifetimeMinMs,
+  int maxLifetimeMs = danmakuTvLifetimeMaxMs,
+}) {
+  if (pixelsPerSecond == null ||
+      !pixelsPerSecond.isFinite ||
+      pixelsPerSecond <= 0) {
+    return fixedLifetimeMs;
+  }
+  final travel = screenWidth + textWidth;
+  if (!travel.isFinite || travel <= 0) return fixedLifetimeMs;
+  return (travel / pixelsPerSecond * 1000)
+      .round()
+      .clamp(minLifetimeMs, maxLifetimeMs);
+}
 
 bool _danmakuEmojiModifier(int rune) => rune == 0xfe0f || rune == 0xfe0e;
 

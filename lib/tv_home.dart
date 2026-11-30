@@ -239,7 +239,7 @@ class _TvHomeScreenState extends State<TvHomeScreen> {
     onPressed: onPressed,
     label: label,
     child: Container(
-      height: 84,
+      height: 90,
       padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(12),
@@ -456,6 +456,16 @@ class _TvHomeScreenState extends State<TvHomeScreen> {
     children: [
       Row(
         children: [
+          // 品牌色小竖条：给每一行一个视觉锚点，远看也能分清行与行。
+          Container(
+            width: 3,
+            height: 16,
+            decoration: BoxDecoration(
+              color: const Color(0xFFFF765F),
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 8),
           Expanded(
             child: Text(
               title,
@@ -491,7 +501,14 @@ class _TvHomeScreenState extends State<TvHomeScreen> {
   static const double _posterTitleSize = 13;
   static const double _posterSubtitleSize = 11;
 
-  /// 海报行高度按"封面 2:3 + 两行文字"反算。
+  /// 文字区上下留白 + 与封面的间距。
+  ///
+  /// 0.8.36：焦点描边是画在卡片外沿（foregroundDecoration）上的，文字贴边时
+  /// 会被 2.5px 的橙线压住。给文字区留出内边距后，框与字之间有明显空隙。
+  static const double _posterTextGap = 6;
+  static const double _posterTextPadV = 3;
+
+  /// 海报行高度按"封面 2:3 + 间距 + 两行文字 + 文字区内边距"反算。
   ///
   /// 写死高度会让封面被 `BoxFit.cover` 裁掉上下两端（标题、主演名字都没了），
   /// 或者反过来比格子高、底部文字被裁。1.45 是 CJK 字体的行高上界。
@@ -501,10 +518,11 @@ class _TvHomeScreenState extends State<TvHomeScreen> {
   static double _posterHeight(BuildContext context) {
     final scaler = MediaQuery.textScalerOf(context);
     return ((_posterWidth - RemoteTarget.chrome) * 1.5 +
-            4 +
+            _posterTextGap +
             RemoteTarget.chrome +
             scaler.scale(_posterTitleSize) * 1.45 +
-            scaler.scale(_posterSubtitleSize) * 1.45)
+            scaler.scale(_posterSubtitleSize) * 1.45 +
+            _posterTextPadV * 2)
         .ceilToDouble();
   }
 
@@ -531,7 +549,10 @@ class _TvHomeScreenState extends State<TvHomeScreen> {
         children: [
           Expanded(
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(6),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(10),
+                bottom: Radius.circular(7),
+              ),
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -552,27 +573,44 @@ class _TvHomeScreenState extends State<TvHomeScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 4),
-          Text(
-            drama.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: _posterTitleSize,
-              fontWeight: FontWeight.w600,
-              color: Colors.white,
+          SizedBox(height: _posterTextGap),
+          // 文字区独立留白 + 极淡底板：焦点描边画在整卡外沿，
+          // 现在文字离边 5px，不会再被橙线压住。
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 5,
+              vertical: _posterTextPadV,
+            ),
+            decoration: BoxDecoration(
+              color: const Color(0x141C1D22),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  drama.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: _posterTitleSize,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+                if (subtitle != null)
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: _posterSubtitleSize,
+                      color: Colors.white.withValues(alpha: .55),
+                    ),
+                  ),
+              ],
             ),
           ),
-          if (subtitle != null)
-            Text(
-              subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: _posterSubtitleSize,
-                color: Colors.white.withValues(alpha: .55),
-              ),
-            ),
         ],
       ),
     ),

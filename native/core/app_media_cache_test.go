@@ -172,7 +172,7 @@ func TestNativePrecacheWarmsWholeEpisodeToDisk(t *testing.T) {
 
 	address, token := stream.nativeOpen(providerMedia{URL: upstream.URL + "/index.m3u8"})
 	defer stream.nativeRelease(token)
-	written := stream.nativePrecacheStream(context.Background(), token, address, 0, 1<<20)
+	written := stream.nativePrecacheStream(context.Background(), token, address, 0, 1<<20, sourceHongguo)
 	if written <= 0 {
 		t.Fatalf("precache wrote nothing: %d", written)
 	}
@@ -251,7 +251,7 @@ func TestNativePrecacheLeavesSegmentBodiesOutOfTheSession(t *testing.T) {
 
 	address, token := stream.nativeOpen(providerMedia{URL: upstream.URL + "/index.m3u8"})
 	defer stream.nativeRelease(token)
-	if written := stream.nativePrecacheStream(context.Background(), token, address, 0, 1<<20); written <= 0 {
+	if written := stream.nativePrecacheStream(context.Background(), token, address, 0, 1<<20, sourceHongguo); written <= 0 {
 		t.Fatalf("precache wrote nothing: %d", written)
 	}
 
@@ -329,7 +329,7 @@ func TestNativePrecacheFillsInPrefetchedPrefix(t *testing.T) {
 	session.assets[id] = asset
 	session.mu.Unlock()
 
-	if written := stream.nativePrecacheStream(context.Background(), token, address, 0, 1<<20); written != int64(len(full)) {
+	if written := stream.nativePrecacheStream(context.Background(), token, address, 0, 1<<20, sourceHongguo); written != int64(len(full)) {
 		t.Fatalf("precache should fetch the full segment, wrote %d of %d", written, len(full))
 	}
 	cached, hit := stream.media.load(upstream.URL + "/seg1.ts")

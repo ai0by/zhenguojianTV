@@ -398,17 +398,14 @@ class DuanjuApp extends StatelessWidget {
   Widget _withSplash(Widget child) {
     final ready = feedReady;
     if (ready == null) return child;
-    if (windowsDesktopUI) {
-      // 桌面开屏是固定时长的满屏横版动画，落地页「发现」不会回调
-      // onFeedReady，别再让每次启动都白等 2.2 秒硬超时。
-      return AppSplash(
-        ready: ready,
-        child: child,
-        waitForReady: false,
-        minimumDuration: const Duration(milliseconds: 1500),
-        timeout: const Duration(milliseconds: 2600),
-      );
-    }
-    return AppSplash(ready: ready, child: child);
+    // 0.8.36：手机落地页也从竖滑流改成「发现」，不再有 onFeedReady 回调，
+    // 继续等 ready 会让每次冷启动都白走满硬超时。开屏统一按固定时长播放。
+    return AppSplash(
+      ready: ready,
+      child: child,
+      waitForReady: false,
+      minimumDuration: const Duration(milliseconds: 1500),
+      timeout: const Duration(milliseconds: 2600),
+    );
   }
 }

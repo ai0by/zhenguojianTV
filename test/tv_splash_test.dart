@@ -23,7 +23,7 @@ void main() {
     expect(find.text('好片随心看'), findsOneWidget);
   });
 
-  testWidgets('手机开屏仍用成品位图，不渲染 TV 自绘开屏', (tester) async {
+  testWidgets('手机开屏也用同一套自绘品牌开屏，不再弹旧位图', (tester) async {
     final ready = ValueNotifier<bool>(false);
     await tester.pumpWidget(
       AppLayout(
@@ -34,7 +34,27 @@ void main() {
       ),
     );
 
-    expect(find.byType(TvSplashSurface), findsNothing);
-    expect(find.text('正在准备片库…'), findsNothing);
+    // 0.8.36：手机和 TV 完全统一，旧成品位图的分支已删除。
+    expect(find.byType(TvSplashSurface), findsOneWidget);
+    expect(find.text('正在准备片库…'), findsOneWidget);
+    expect(find.text('好片随心看'), findsOneWidget);
+  });
+
+  testWidgets('开屏里不再引用 assets/splash 下的旧位图', (tester) async {
+    final ready = ValueNotifier<bool>(false);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppSplash(ready: ready, child: const SizedBox.expand()),
+      ),
+    );
+
+    final oldAssets = tester.widgetList<Image>(find.byType(Image)).where((
+      image,
+    ) {
+      final provider = image.image;
+      return provider is AssetImage &&
+          provider.assetName.startsWith('assets/splash/');
+    });
+    expect(oldAssets, isEmpty);
   });
 }

@@ -43,6 +43,31 @@ func huangjuTestDownloader(t *testing.T, body string) *Downloader {
 	return downloader
 }
 
+func TestHuangjuDefaultCatalogUsesNewestAndKeepsPublishDate(t *testing.T) {
+	query := ""
+	downloader := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		query = request.URL.RawQuery
+		body := `{"data":{"items":[{"id":"1","slug":"demo1","title":"新剧","publishedAt":"2026-11-26T20:20:38.303Z","updatedAt":"2026-11-27T01:00:00Z"}],"page":1,"pageSize":20,"total":1}}`
+		return sourceFixtureResponse(request, http.StatusOK, body), nil
+	})
+	downloader.cfg.HuangjuAPIURL = "https://huangju-api.test"
+	client := downloader.huangjuClient()
+	client.mu.Lock()
+	client.token = "test-token"
+	client.mu.Unlock()
+
+	items, _, err := downloader.fetchHuangjuCatalogPage(context.Background(), 1, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(query, "sort=new") || strings.Contains(query, "sort=hot") {
+		t.Fatalf("默认目录应按时间排序，query = %q", query)
+	}
+	if len(items) != 1 || items[0].OnlineDate != "2026-11-26T20:20:38.303Z" {
+		t.Fatalf("发布时间未解析: %+v", items)
+	}
+}
+
 func TestHuangjuCatalogClampedPageEndsTheListing(t *testing.T) {
 	// 要第 101 页，站点回第 100 页 → 正常收尾，不是错误。
 	downloader := huangjuTestDownloader(t, huangjuCatalogFixture(100, 0))

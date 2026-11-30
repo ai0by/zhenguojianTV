@@ -153,8 +153,15 @@ class SourceSwitchPill extends StatelessWidget {
 ///   海报再加一层自下而上的暗色渐变，观感是"这张卡被托起来了"，
 ///   全部落在自身矩形之内，父级怎么裁都切不到。
 ///
-/// - [RemoteFocusStyle.ring]：按钮、胶囊、列表项 —— 描边 + 主色淡填充；
-/// - [RemoteFocusStyle.corners]：海报 —— 描边 + 底部渐变，不铺底色（避免封面发灰）。
+/// 0.8.36：**焦点**与**选中**改成两套完全不同的视觉，消除电视上的歧义：
+/// - 焦点（遥控器光标停在这里，"待选"）→ 亮色 2.5px 描边 + 轻淡底；
+/// - 选中（当前页 / 当前集 / 已勾选）→ 实心主色淡底 + 左侧指示条，**不画描边**。
+///
+/// 两者同时成立时两套都显示：能一眼分清"我现在停在哪"和"哪个已经是当前项"。
+///
+/// - [RemoteFocusStyle.ring]：按钮、胶囊、列表项；
+/// - [RemoteFocusStyle.corners]：海报 —— 焦点只在封面上半部加淡色高光，
+///   文字区不再盖任何渐变（0.8.35 及以前整卡黑色渐变会压住标题/副标题）。
 enum RemoteFocusStyle { ring, corners }
 
 /// 焦点圆角。海报与按钮统一，避免同一屏里出现两种圆角。
@@ -211,18 +218,24 @@ class _RemoteTargetState extends State<RemoteTarget> {
     final colors = Theme.of(context).colorScheme;
     final accent = widget.accent ?? colors.primary;
     final ring = widget.focusStyle == RemoteFocusStyle.ring;
-    // 0.8.10 焦点样式（详见 [RemoteFocusStyle] 的历史）：
-    // - 描边用**主色**而不是纯白：纯白 3px 在深色界面上过于刺眼，也是
-    //   "太丑"的主要来源；主色描边和品牌色一致，观感更整体；
-    // - 海报不铺底色（会发灰），改用底部渐变做"托起"感；
-    // - 按钮/胶囊保留淡填充，和描边一起表达"当前停在这一点"。
-    final active = _focused || widget.selected;
-    final borderColor = active ? accent : Colors.transparent;
-    final borderWidth = _focused ? 2.5 : 2.0;
-    final fill = ring && active
-        ? (widget.accent != null
-              ? accent.withValues(alpha: _focused ? .18 : .12)
-              : colors.primaryContainer)
+    // 0.8.36：焦点（待选）与选中彻底分开，见 [RemoteFocusStyle] 注释。
+    // - 描边只表示"光标停在这里"，选中态不再画描边；
+    // - 选中态用实心淡底 + 左侧指示条表达"这一项已经是当前的"；
+    // - 海报的文字区不盖任何渐变，避免焦点框/遮罩压住标题、副标题。
+    final focused = _focused;
+    final selected = widget.selected;
+    final borderColor = focused ? accent : Colors.transparent;
+    const borderWidth = 2.5;
+    final fill = ring
+        ? (selected
+              ? (widget.accent != null
+                    ? accent.withValues(alpha: .24)
+                    : colors.primaryContainer)
+              : focused
+                  ? (widget.accent != null
+                        ? accent.withValues(alpha: .10)
+                        : colors.primaryContainer.withValues(alpha: .5))
+                  : Colors.transparent)
         : Colors.transparent;
     return FocusableActionDetector(
       focusNode: widget.focusNode,
@@ -289,24 +302,45 @@ class _RemoteTargetState extends State<RemoteTarget> {
                 clipBehavior: Clip.none,
                 children: [
                   ExcludeFocus(child: widget.child),
-                  // 海报的"托起"效果：只在焦点态加一层自下而上的暗色渐变，
-                  // 让封面下方压暗、上方保持原亮度，视觉上像卡片浮起来了一点。
-                  // 这层也在自身矩形内，圆角与描边一致，不会溢出。
-                  if (!ring && _focused)
-                    Positioned.fill(
+                  // 选中指示条：胶囊/按钮类才画。海报的选中态由 DramaTile 自带的
+                  // 勾选角标表达，这里不重复装饰，避免两张标记叠在一起。
+                  if (ring && selected)
+                    Positioned(
+                      left: 4,
+                      top: 8,
+                      bottom: 8,
+                      width: 4,
                       child: IgnorePointer(
                         child: DecoratedBox(
                           decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(_focusRadius),
+                            color: accent,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                    ),
+                  // 海报焦点高光：限制在封面上半部，绝不盖到下方标题/副标题。
+                  // 0.8.35 及以前用的是 Positioned.fill 的整卡黑色渐变，
+                  // 焦点一移到海报上文字就被压暗，正是"选择框挡住文字"的来源。
+                  if (!ring && focused)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      top: 0,
+                      height: 56,
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: const BorderRadius.vertical(
+                              top: Radius.circular(_focusRadius),
+                            ),
                             gradient: LinearGradient(
-                              begin: Alignment.bottomCenter,
-                              end: Alignment.topCenter,
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
                               colors: [
-                                Colors.black.withValues(alpha: .34),
-                                Colors.black.withValues(alpha: .04),
+                                accent.withValues(alpha: .20),
                                 Colors.transparent,
                               ],
-                              stops: const [0, .45, 1],
                             ),
                           ),
                         ),
@@ -352,7 +386,11 @@ class RemoteButton extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 18),
+            Icon(
+              icon,
+              size: 18,
+              color: selected ? Theme.of(context).colorScheme.primary : null,
+            ),
             const SizedBox(width: 7),
           ],
           Text(
@@ -361,9 +399,13 @@ class RemoteButton extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: 15,
+              // 选中项加粗 + 主色文字：远距离也能和"只是光标停在上面"区分开。
+              fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
               color: onPressed == null
                   ? Theme.of(context).disabledColor
-                  : Theme.of(context).colorScheme.onSurface,
+                  : selected
+                      ? Theme.of(context).colorScheme.primary
+                      : Theme.of(context).colorScheme.onSurface,
             ),
           ),
         ],

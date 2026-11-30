@@ -108,7 +108,11 @@ func duanju51CatalogPath(category string, page int) string {
 	}
 	route, ok := duanju51CatalogRoutes[category]
 	if !ok {
-		route = duanju51CatalogRoutes["theater"]
+		// 0.8.36：无分类（默认流）走「最新更新」而不是 AI 短剧分类。
+		// 实测 `/newest` 首屏 id 是 14728/14723/14724 递减，
+		// `/ai-duanju/` 首屏混着 12763/12986 的老剧，不是时间顺序。
+		// 显式选了 "home" / "rank" 的用户不受影响。
+		route = duanju51CatalogRoutes["new"]
 	}
 	if route == "/" || route == "/ranks/hot/" {
 		if page > 1 {

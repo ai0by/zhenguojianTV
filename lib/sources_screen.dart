@@ -8,6 +8,7 @@ import 'app_layout.dart';
 import 'local_store.dart';
 import 'models.dart';
 import 'remote_widgets.dart';
+import 'tv_dialogs.dart';
 import 'source_status.dart';
 
 String sourceTimestamp(DateTime? value) {
@@ -416,6 +417,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
           (status?.unknownVip ?? 0) > 0,
         ),
       ('checkCatalog', '仅检测目录', true),
+      ('clearLocal', '清除本机数据（剧库 / 详情 / 预缓存）', true),
     ];
     final picked = await showDialog<String>(
       context: context,
@@ -435,7 +437,49 @@ class _SourcesScreenState extends State<SourcesScreen> {
       ),
     );
     if (picked == null || !mounted) return;
+    if (picked == 'clearLocal') {
+      await _clearSourceData(source);
+      return;
+    }
     await _run(source, picked);
+  }
+
+  /// 清除该站源的本机数据（0.8.36）。
+  ///
+  /// 先确认再清：清掉后本机要重新抓目录，如果网络不通，这一站会短暂空白。
+  /// 已下载视频、历史、收藏和播放进度都不动。
+  Future<void> _clearSourceData(SourceSite source) async {
+    final confirmed = await showTvConfirmDialog(
+      context,
+      title: '清除「${source.name}」本机数据？',
+      message:
+          '会删除这一站的剧库缓存、详情缓存和播放预缓存，已下载视频与观看记录保留。'
+          '清完后需要重新联网加载。',
+      confirmLabel: '清除',
+    );
+    if (!confirmed || !mounted) return;
+    final epoch = widget.store.profileEpoch;
+    setState(() => _errors.remove(source.id));
+    try {
+      final result = await widget.repository.clearSourceLocalData(source.id);
+      if (!mounted || epoch != widget.store.profileEpoch) return;
+      widget.repository.catalogUpdates.markSnapshotSynced();
+      _statuses.remove(source.id);
+      setState(() {});
+      await _loadSnapshot();
+      if (!mounted || epoch != widget.store.profileEpoch) return;
+      await _refresh();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已清除「${source.name}」：${result.summary}'),
+        ),
+      );
+    } catch (error) {
+      if (mounted && epoch == widget.store.profileEpoch) {
+        setState(() => _errors[source.id] = '$error');
+      }
+    }
   }
 
   @override
@@ -558,14 +602,11 @@ class _SourcesScreenState extends State<SourcesScreen> {
                       padding: EdgeInsets.all(24),
                       child: Text('当前用户没有可用站源'),
                     ),
-                  for (final group in SourceGroup.fromSources(sources)) ...[
-                    // 多入口站源（黄果 = 剧场 / AI / 旧版）先给一行分组标题，
-                    // 再平铺各自的卡片 —— 详见 [_groupHeader] 的注释。
-                    if (group.sources.length > 1)
-                      _groupHeader(group, television),
+                  // 0.8.36：黄果三入口已拆成独立站源，所有站源统一平铺卡片，
+                  // 不再有多入口分组标题与嵌套卡片。
+                  for (final group in SourceGroup.fromSources(sources))
                     for (final source in group.sources)
                       _sourceCard(source, television: television),
-                  ],
                 ],
               ),
             ),
@@ -574,56 +615,6 @@ class _SourcesScreenState extends State<SourcesScreen> {
       );
     },
   );
-
-  /// 多入口站源的分组标题（0.8.20）。
-  ///
-  /// 历史问题（用户反馈"黄果的站源管理那里有大片留白"）：
-  /// 黄果是「剧场 / AI / 旧版」三个入口，原来渲染成
-  /// `Card > ExpansionTile > Card` 的三层嵌套 —— 外层和里层用的都是
-  /// `surfaceContainerLow`，展开后整块连成一片纯色，三张卡片的边界根本看不出来，
-  /// 观感就是"一大片空白"；折叠时又只剩一行标题，用户以为这三个源没加载出来。
-  ///
-  /// 现在改成**一行分组标题 + 三张和其他站源完全一致的卡片**：没有嵌套卡片、
-  /// 没有折叠态，视觉和行为都不再有特例。
-  Widget _groupHeader(SourceGroup group, bool television) {
-    final colors = Theme.of(context).colorScheme;
-    final total = group.sources.fold<int>(
-      0,
-      (sum, source) => sum + (_statuses[source.id]?.count ?? 0),
-    );
-    return Padding(
-      padding: const EdgeInsets.only(top: 4, bottom: 10),
-      child: Row(
-        children: [
-          Icon(
-            Icons.hub_outlined,
-            size: television ? 24 : 20,
-            color: colors.primary,
-          ),
-          SizedBox(width: television ? 10 : 8),
-          Text(
-            group.name,
-            style: TextStyle(
-              fontSize: television ? 20 : 16,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              '${group.sources.length} 个入口 · $total 部',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: television ? 15 : 12,
-                color: colors.onSurfaceVariant,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 
   /// 站源 id → 显示名（找不到就原样返回 id）。
   String _sourceName(String id) {
@@ -839,7 +830,13 @@ class _SourcesScreenState extends State<SourcesScreen> {
                   PopupMenuButton<String>(
                     tooltip: '${source.name}更多操作',
                     enabled: enabled,
-                    onSelected: (operation) => _run(source, operation),
+                    onSelected: (operation) async {
+                      if (operation == 'clearLocal') {
+                        await _clearSourceData(source);
+                        return;
+                      }
+                      await _run(source, operation);
+                    },
                     itemBuilder: (_) => [
                       PopupMenuItem(
                         value: 'more',
@@ -861,6 +858,10 @@ class _SourcesScreenState extends State<SourcesScreen> {
                       const PopupMenuItem(
                         value: 'checkCatalog',
                         child: Text('仅检测目录'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'clearLocal',
+                        child: Text('清除本机数据'),
                       ),
                     ],
                   ),

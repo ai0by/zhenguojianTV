@@ -7,9 +7,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:window_manager/window_manager.dart';
 
 import 'core_bridge.dart';
 import 'danmaku_controller.dart';
+import 'danmaku_models.dart';
 import 'danmaku_overlay.dart';
 import 'app_layout.dart';
 import 'app_theme.dart';
@@ -2024,6 +2026,10 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
   /// 实现"返回键 / 右上角按钮 / 手势"三种方式都能退出全屏。
   bool _fullscreenRouteOpen = false;
 
+  /// Windows 整窗全屏（0.8.36）。与手机的全屏路由不同，桌面要直接把
+  /// 应用窗口切成无边框全屏，否则自绘标题栏仍占 36px。
+  bool _windowFullscreen = false;
+
   /// 打开全屏路由所用的 Navigator 引用。
   ///
   /// 进入全屏时保存，便于 `dispose` 中安全关闭路由
@@ -2078,7 +2084,11 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     super.initState();
     // 0.8.31：桌面播放页进入沉浸 —— 最外层窗口外框收起固定标题栏，
     // 画面铺满整窗。引用计数，退出时由 dispose 归还。
-    if (isDesktopPlatform) WindowsChrome.pushImmersive();
+    if (isDesktopPlatform) {
+      WindowsChrome.pushImmersive();
+      WindowsPip.instance.addListener(_onWindowsPipChanged);
+      HardwareKeyboard.instance.addHandler(_onDesktopKey);
+    }
     WidgetsBinding.instance.addObserver(this);
     final preferences = widget.store.playbackPreferences;
     _speed = preferences.speed;
@@ -3350,7 +3360,14 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     // 预载器（0.2.31）由**父级**持有并释放（0.6.9 改为全流共享），
     // 本页只借用，不负责 dispose。
     // 0.8.31：归还沉浸计数，回到发现页时固定标题栏要回来。
-    if (isDesktopPlatform) WindowsChrome.popImmersive();
+    if (isDesktopPlatform) {
+      WindowsChrome.popImmersive();
+      WindowsPip.instance.removeListener(_onWindowsPipChanged);
+      HardwareKeyboard.instance.removeHandler(_onDesktopKey);
+      if (_windowFullscreen) {
+        unawaited(_setWindowFullscreen(false));
+      }
+    }
     super.dispose();
   }
 
@@ -4910,6 +4927,11 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
         child: DanmakuOverlay(
           controller: _danmaku,
           aspectRatio: _aspectRatio > 0 ? _aspectRatio : 9 / 16,
+          // 电视按像素速度滚动：长弹幕走的距离更长，不能和短弹幕共用
+          // 一个跨屏时长，否则长弹幕在宽屏上会成倍变快、像闪过去。
+          lifetimeMs: danmakuLifetimeMs,
+          pixelsPerSecond: _television ? danmakuTvPixelsPerSecond : null,
+          spacious: _television,
         ),
       ),
       // 加载失败时给一条可点的提示（0.8.21）：以前弹幕失败是静默的。
@@ -5411,6 +5433,37 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     messenger?.showSnackBar(
       SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
     );
+  }
+
+  /// Windows 整窗全屏开关。窗口操作一律吞异常（窗口正在销毁 / 远程桌面
+  /// 会话切换时 window_manager 会抛 PlatformException）。
+  Future<void> _setWindowFullscreen(bool value) async {
+    if (!isDesktopPlatform || _windowFullscreen == value) return;
+    try {
+      await windowManager.setFullScreen(value);
+      _windowFullscreen = value;
+      if (mounted) setState(() {});
+    } catch (_) {
+      // 失败时保持原状态，按钮图标不会撒谎。
+    }
+  }
+
+  /// 画中画接管窗口时必须先退出整窗全屏，否则 setBounds 不生效。
+  void _onWindowsPipChanged() {
+    if (WindowsPip.instance.active && _windowFullscreen) {
+      unawaited(_setWindowFullscreen(false));
+    }
+  }
+
+  bool _onDesktopKey(KeyEvent event) {
+    if (!_windowFullscreen ||
+        WindowsPip.instance.active ||
+        event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.escape) {
+      return false;
+    }
+    unawaited(_setWindowFullscreen(false));
+    return true;
   }
 
   /// 切换横屏 / 竖屏。
@@ -7337,6 +7390,16 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
                       ? const Color(0xFFFF765F)
                       : Colors.white,
                 ),
+              // 0.8.36：Windows 整窗全屏 / 退出全屏（Esc 同样可退出）。
+              _desktopAction(
+                key: const ValueKey('feed-fullscreen'),
+                icon: _windowFullscreen
+                    ? Icons.fullscreen_exit_rounded
+                    : Icons.fullscreen_rounded,
+                tooltip: _windowFullscreen ? '退出全屏' : '全屏',
+                onPressed: () =>
+                    unawaited(_setWindowFullscreen(!_windowFullscreen)),
+              ),
             ],
           ),
         ],

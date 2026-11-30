@@ -350,8 +350,12 @@ func TestDuanju51RoutesAndPlaceholders(t *testing.T) {
 	if got := duanju51CatalogPath("home", 2); got != "" {
 		t.Errorf("首页不应有第 2 页: %q", got)
 	}
-	if got := duanju51CatalogPath("bogus", 2); got != "/ai-duanju/2/" {
-		t.Errorf("未知分类应回退到 AI 短剧: %q", got)
+	// 0.8.36：默认流（空分类）按时间走「最新更新」，未知分类也回退到这里。
+	if got := duanju51CatalogPath("", 1); got != "/newest/" {
+		t.Errorf("默认目录路径 = %q，want /newest/", got)
+	}
+	if got := duanju51CatalogPath("bogus", 2); got != "/newest/2/" {
+		t.Errorf("未知分类应回退到最新更新: %q", got)
 	}
 	search := duanju51SearchPath("沉默的羔羊", 1)
 	if !strings.HasPrefix(search, "/search/?keyword=") || strings.Contains(search, "沉默") {

@@ -89,6 +89,54 @@ class _DetailCacheEntry {
   };
 }
 
+/// 「清除该站源本机数据」的结果（0.8.36）。
+///
+/// 数字只用于给用户的反馈文案，不参与业务判断：清完就重新拉目录，
+/// 即使某项为 0 也不代表失败。
+class SourceLocalDataClearResult {
+  const SourceLocalDataClearResult({
+    required this.source,
+    this.catalogKeys = 0,
+    this.categoryKeys = 0,
+    this.snapshot = false,
+    this.mediaFiles = 0,
+    this.mediaBytes = 0,
+    this.sourceJobs = 0,
+    this.detailKeys = 0,
+  });
+
+  factory SourceLocalDataClearResult.fromJson(Map<String, dynamic> json) =>
+      SourceLocalDataClearResult(
+        source: json['source'] as String? ?? '',
+        catalogKeys: intValue(json['catalogKeys']),
+        categoryKeys: intValue(json['categoryKeys']),
+        snapshot: json['snapshot'] as bool? ?? false,
+        mediaFiles: intValue(json['mediaFiles']),
+        mediaBytes: intValue(json['mediaBytes']),
+        sourceJobs: intValue(json['sourceJobs']),
+      );
+
+  final String source;
+  final int catalogKeys;
+  final int categoryKeys;
+  final bool snapshot;
+  final int mediaFiles;
+  final int mediaBytes;
+  final int sourceJobs;
+  final int detailKeys;
+
+  String get summary {
+    final parts = <String>[
+      '剧库 $catalogKeys 项',
+      '详情 $detailKeys 项',
+      '预缓存 $mediaFiles 个文件',
+    ];
+    if (sourceJobs > 0) parts.add('任务记录 $sourceJobs 项');
+    if (snapshot) parts.add('远端快照标记');
+    return parts.join(' · ');
+  }
+}
+
 abstract class AppRepository {
   Future<Map<String, dynamic>> lan(
     String command,
@@ -153,6 +201,13 @@ abstract class AppRepository {
   /// 调整预缓存容量上限（字节）。
   Future<PlaybackCacheUsage> setMediaCacheLimit(int bytes) async =>
       const PlaybackCacheUsage();
+
+  /// 清除某一个站源的本机数据（0.8.36）：剧库 + 详情 + 预缓存。
+  ///
+  /// 不碰已下载视频、历史、收藏与播放进度。不支持的环境返回零值，
+  /// 由调用方决定是否提示"当前环境不支持"。
+  Future<SourceLocalDataClearResult> clearSourceLocalData(String source) async =>
+      SourceLocalDataClearResult(source: source);
 
   Future<void> cancelCatalog() async {}
   Future<void> cancelSuggestions() async {}
@@ -484,6 +539,24 @@ class NativeRepository extends AppRepository {
       PlaybackCacheUsage.fromJson(
         await _call({'action': 'setMediaCacheLimit', 'limit': bytes}),
       );
+
+  @override
+  Future<SourceLocalDataClearResult> clearSourceLocalData(String source) async {
+    final native = SourceLocalDataClearResult.fromJson(
+      await _call({'action': 'clearSourceLocalData', 'source': source}),
+    );
+    final details = await _clearDetailCacheForSource(source);
+    return SourceLocalDataClearResult(
+      source: native.source,
+      catalogKeys: native.catalogKeys,
+      categoryKeys: native.categoryKeys,
+      snapshot: native.snapshot,
+      mediaFiles: native.mediaFiles,
+      mediaBytes: native.mediaBytes,
+      sourceJobs: native.sourceJobs,
+      detailKeys: details,
+    );
+  }
 
   @override
   Future<PlaybackPlan?> preload(
@@ -1084,6 +1157,38 @@ class NativeRepository extends AppRepository {
     } catch (_) {
       return null;
     }
+  }
+
+  /// 清掉某一站的详情缓存（内存 + 磁盘）。
+  ///
+  /// 键是 `source|剧 id`，剧 id 本身还带 `source:` 前缀，
+  /// 所以只按前缀匹配，不做模糊包含，避免误伤别的站。
+  Future<int> _clearDetailCacheForSource(String source) async {
+    final prefix = '$source|';
+    var removed = 0;
+    for (final key in _detailCache.keys.toList()) {
+      if (key.startsWith(prefix)) {
+        _detailCache.remove(key);
+        removed++;
+      }
+    }
+    try {
+      final file = await _detailCacheFile();
+      if (file == null || !await file.exists()) return removed;
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map || decoded['entries'] is! Map) return removed;
+      final entries = Map<String, dynamic>.from(decoded['entries'] as Map);
+      for (final key in entries.keys.toList()) {
+        if (key.startsWith(prefix)) {
+          entries.remove(key);
+          if (!_detailCache.containsKey(key)) removed++;
+        }
+      }
+      await file.writeAsString(jsonEncode({'entries': entries}));
+    } catch (_) {
+      // 磁盘缓存清失败不影响内存已清：下次读会按 TTL 正常回源。
+    }
+    return removed;
   }
 
   @override

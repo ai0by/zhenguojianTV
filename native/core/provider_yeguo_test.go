@@ -3,7 +3,9 @@ package core
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -90,6 +92,56 @@ func TestYeguoCatalogEmptyPageIsNotAnError(t *testing.T) {
 	}
 	if more {
 		t.Fatal("空页之后不该还有更多")
+	}
+}
+
+func TestYeguoHomePageIsOrderedByCoverDate(t *testing.T) {
+	downloader := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		if request.URL.String() == providerMirrorConfigURL {
+			return sourceFixtureResponse(request, http.StatusOK, `{"version":1,"ttl_seconds":3600,"sources":{}}`), nil
+		}
+		body := `[
+			{"list":1},
+			[2,3],
+			{"video_id":"1","title":"旧剧","cover":"https://pic.test/upload/20261101/old.png"},
+			{"video_id":"2","title":"新剧","cover":"https://pic.test/upload/20261126/new.png"}
+		]`
+		return sourceFixtureResponse(request, http.StatusOK, body), nil
+	})
+	items, _, err := downloader.fetchYeguoCatalogPage(context.Background(), 1, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].ID != "yeguo:2" {
+		t.Fatalf("首页应按日期从新到旧: %+v", items)
+	}
+	if items[0].OnlineDate != "2026-11-26" || items[1].OnlineDate != "2026-11-01" {
+		t.Fatalf("封面日期未解析: %s / %s", items[0].OnlineDate, items[1].OnlineDate)
+	}
+}
+
+func TestYeguoDefaultCatalogAsksForNewest(t *testing.T) {
+	var form string
+	downloader := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		if request.URL.String() == providerMirrorConfigURL {
+			return sourceFixtureResponse(request, http.StatusOK, `{"version":1,"ttl_seconds":3600,"sources":{}}`), nil
+		}
+		if !strings.HasSuffix(request.URL.Path, "/api/theater/exploreList") {
+			return sourceFixtureResponse(request, http.StatusOK, `{}`), nil
+		}
+		body, _ := io.ReadAll(request.Body)
+		form = string(body)
+		return sourceFixtureResponse(request, http.StatusOK, `{"data":{"list":[{"video_id":"1","title":"新剧"}]}}`), nil
+	})
+	items, _, err := downloader.fetchYeguoCatalogPage(context.Background(), 1, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("items = %d", len(items))
+	}
+	if !strings.Contains(form, "recommend=1") {
+		t.Fatalf("默认目录应按时间排序，form = %q", form)
 	}
 }
 

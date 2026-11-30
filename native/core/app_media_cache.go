@@ -49,6 +49,9 @@ type nativeMediaMeta struct {
 	ETag        string `json:"etag,omitempty"`
 	Modified    string `json:"modified,omitempty"`
 	Total       int64  `json:"total"`
+	// Source（0.8.36）记录这条分片属于哪个站源，供「清除该站源本机数据」
+	// 精确删文件。旧缓存没有这个字段，只能由整份清理兜底。
+	Source string `json:"source,omitempty"`
 }
 
 type nativeMediaEntry struct {
@@ -186,6 +189,45 @@ func (cache *nativeMediaCache) clear() {
 	}
 }
 
+// clearSource 删除某个站源的预缓存分片，返回删掉的条目数与字节数。
+//
+// 键是上游地址的 sha256，不包含站源信息，所以只能读 meta 判断归属。
+// 旧版本写入的 meta 没有 source 字段，这里不会误删（把它们留给整份清理）。
+func (cache *nativeMediaCache) clearSource(source string) (int, int64) {
+	if !cache.enabled() || strings.TrimSpace(source) == "" {
+		return 0, 0
+	}
+	source = canonicalProviderSource(source)
+	cache.mu.Lock()
+	keys := make([]string, 0, len(cache.entries))
+	for key := range cache.entries {
+		keys = append(keys, key)
+	}
+	cache.mu.Unlock()
+	removed, bytes := 0, int64(0)
+	for _, key := range keys {
+		metaBytes, err := os.ReadFile(filepath.Join(cache.directory, key+".meta"))
+		if err != nil {
+			continue
+		}
+		var meta nativeMediaMeta
+		if json.Unmarshal(metaBytes, &meta) != nil || canonicalProviderSource(meta.Source) != source {
+			continue
+		}
+		cache.mu.Lock()
+		entry, found := cache.entries[key]
+		if found {
+			delete(cache.entries, key)
+			cache.size -= entry.size
+			removed++
+			bytes += entry.size
+		}
+		cache.mu.Unlock()
+		cache.removeFiles(key)
+	}
+	return removed, bytes
+}
+
 func (cache *nativeMediaCache) removeFiles(key string) {
 	_ = os.Remove(filepath.Join(cache.directory, key+".bin"))
 	_ = os.Remove(filepath.Join(cache.directory, key+".meta"))
@@ -266,6 +308,7 @@ func (cache *nativeMediaCache) store(asset nativeStreamAsset) bool {
 	meta := nativeMediaMeta{
 		Address: asset.address, ContentType: asset.contentType,
 		ETag: asset.etag, Modified: asset.modified, Total: asset.total,
+		Source: asset.source,
 	}
 	if meta.Total <= 0 {
 		meta.Total = int64(len(asset.data))

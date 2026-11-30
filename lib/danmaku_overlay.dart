@@ -6,11 +6,20 @@ import 'danmaku_controller.dart';
 import 'danmaku_models.dart';
 
 class DanmakuFlight {
-  const DanmakuFlight(this.item, this.text, this.lane, this.width);
+  const DanmakuFlight(
+    this.item,
+    this.text,
+    this.lane,
+    this.width,
+    this.lifetimeMs,
+  );
   final DanmakuItem item;
   final String text;
   final int lane;
   final double width;
+
+  /// 本条弹幕独立的跨屏时长：按像素速度滚动时，长弹幕会停留更久。
+  final int lifetimeMs;
 }
 
 List<DanmakuFlight> planDanmaku(
@@ -18,8 +27,19 @@ List<DanmakuFlight> planDanmaku(
   required double width,
   required int rows,
   required double Function(String) measure,
+  int lifetimeMs = danmakuLifetimeMs,
+  double? pixelsPerSecond,
+  int minLifetimeMs = danmakuTvLifetimeMinMs,
+  int maxLifetimeMs = danmakuTvLifetimeMaxMs,
 }) {
-  if (!width.isFinite || width <= 0 || rows < 1) return const [];
+  if (!width.isFinite ||
+      width <= 0 ||
+      rows < 1 ||
+      lifetimeMs <= 0 ||
+      minLifetimeMs <= 0 ||
+      maxLifetimeMs < minLifetimeMs) {
+    return const [];
+  }
   final lanes = List<DanmakuFlight?>.filled(rows.clamp(1, 4), null);
   final sorted = items.toList()..sort((a, b) => a.timeMs.compareTo(b.timeMs));
   final seen = <String>{};
@@ -31,9 +51,11 @@ List<DanmakuFlight> planDanmaku(
         !seen.add(item.id)) {
       continue;
     }
-    if (flights.reversed
-            .takeWhile(
-              (flight) => item.timeMs - flight.item.timeMs < danmakuLifetimeMs,
+    // 同屏上限按每条弹幕自己的存活时间算，避免电视长弹幕被漏计。
+    if (flights
+            .where(
+              (flight) =>
+                  item.timeMs - flight.item.timeMs < flight.lifetimeMs,
             )
             .length >=
         24) {
@@ -42,21 +64,37 @@ List<DanmakuFlight> planDanmaku(
     final runes = item.text.runes;
     final text = trimDanmakuText(item.text, 100) + (runes.length > 100 ? '…' : '');
     final size = measure(text).ceilToDouble() + 8;
+    final flightLifetime = danmakuTravelLifetimeMs(
+      screenWidth: width,
+      textWidth: size,
+      pixelsPerSecond: pixelsPerSecond,
+      fixedLifetimeMs: lifetimeMs,
+      minLifetimeMs: minLifetimeMs,
+      maxLifetimeMs: maxLifetimeMs,
+    );
     final lane = lanes.indexWhere((previous) {
       if (previous == null) return true;
       final gap = item.timeMs - previous.item.timeMs;
-      if (gap >= danmakuLifetimeMs) return true;
-      return (width + previous.width) * gap / danmakuLifetimeMs -
-                  previous.width >=
-              24 &&
-          width -
-                  (width + size) *
-                      (danmakuLifetimeMs - gap) /
-                      danmakuLifetimeMs >=
-              24;
+      if (gap >= previous.lifetimeMs) return true;
+      // 进场时上一条的右边缘要离屏幕右缘至少 24px，避免叠字。
+      final initialGap =
+          (width + previous.width) * gap / previous.lifetimeMs -
+              previous.width;
+      if (initialGap < 24) return false;
+      // 退场前本条不能追上上一条；按各自速度算重叠期末尾的间距。
+      final overlapMs = math.min(
+        (previous.lifetimeMs - gap).toDouble(),
+        flightLifetime.toDouble(),
+      );
+      // 速度 = (屏宽 + 自身宽度) / 各自时长；注意这里的 width 是屏宽，
+      // 而 flight.width 是文字宽度，别混用。
+      final previousSpeed = (width + previous.width) / previous.lifetimeMs;
+      final currentSpeed = (width + size) / flightLifetime;
+      final endGap = initialGap + (previousSpeed - currentSpeed) * overlapMs;
+      return endGap >= 24;
     });
     if (lane < 0) continue;
-    final flight = DanmakuFlight(item, text, lane, size);
+    final flight = DanmakuFlight(item, text, lane, size, flightLifetime);
     lanes[lane] = flight;
     flights.add(flight);
   }
@@ -68,9 +106,27 @@ class DanmakuOverlay extends StatefulWidget {
     super.key,
     required this.controller,
     required this.aspectRatio,
+    this.lifetimeMs = danmakuLifetimeMs,
+    this.pixelsPerSecond,
+    this.minLifetimeMs = danmakuTvLifetimeMinMs,
+    this.maxLifetimeMs = danmakuTvLifetimeMaxMs,
+    this.spacious = false,
   });
   final DanmakuController controller;
   final double aspectRatio;
+
+  /// 固定档：手机 / Windows 一条弹幕跨屏时长。
+  final int lifetimeMs;
+
+  /// 速度档：电视按目标像素速度滚动，每条弹幕按自身宽度算时长。
+  /// 为空表示走 [lifetimeMs] 固定档。
+  final double? pixelsPerSecond;
+
+  final int minLifetimeMs;
+  final int maxLifetimeMs;
+
+  /// 电视大屏用更大的字号，避免远处看不清。
+  final bool spacious;
 
   @override
   State<DanmakuOverlay> createState() => _DanmakuOverlayState();
@@ -102,7 +158,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
             constraints.maxHeight,
             constraints.maxWidth / aspect,
           );
-          final fontSize = width < 600 ? 16.0 : 20.0;
+          final fontSize = widget.spacious ? 26.0 : width < 600 ? 16.0 : 20.0;
           final scaler = MediaQuery.textScalerOf(context);
           final rowHeight = scaler.scale(fontSize) * 1.5;
           final rows = ((height * .55 - 8) / rowHeight).floor().clamp(0, 4);
@@ -134,6 +190,11 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
                       rows,
                       fontSize,
                       scaler,
+                      widget.lifetimeMs,
+                      widget.pixelsPerSecond,
+                      widget.minLifetimeMs,
+                      widget.maxLifetimeMs,
+                      widget.spacious,
                     );
                     if (_layout != layout) {
                       _layout = layout;
@@ -141,6 +202,10 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
                         controller.items,
                         width: width,
                         rows: rows,
+                        lifetimeMs: widget.lifetimeMs,
+                        pixelsPerSecond: widget.pixelsPerSecond,
+                        minLifetimeMs: widget.minLifetimeMs,
+                        maxLifetimeMs: widget.maxLifetimeMs,
                         measure: (text) {
                           final painter = TextPainter(
                             text: TextSpan(text: text, style: style),
@@ -160,7 +225,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
                         for (final flight in _schedule)
                           if (controller.positionMs >= flight.item.timeMs &&
                               controller.positionMs <
-                                  flight.item.timeMs + danmakuLifetimeMs)
+                                  flight.item.timeMs + flight.lifetimeMs)
                             Positioned(
                               key: ValueKey('danmaku-item-${flight.item.id}'),
                               left: 0,
@@ -283,6 +348,7 @@ class _DanmakuMotionState extends State<_DanmakuMotion>
     if (oldWidget.revision != widget.revision ||
         oldWidget.width != widget.width ||
         oldWidget.flight.width != widget.flight.width ||
+        oldWidget.flight.lifetimeMs != widget.flight.lifetimeMs ||
         oldWidget.flight.item.timeMs != widget.flight.item.timeMs) {
       _sync();
     }
@@ -290,16 +356,17 @@ class _DanmakuMotionState extends State<_DanmakuMotion>
 
   void _sync() {
     _motion.stop();
+    final lifetimeMs = widget.flight.lifetimeMs;
     final elapsed = (widget.positionMs - widget.flight.item.timeMs).clamp(
       0,
-      danmakuLifetimeMs,
+      lifetimeMs,
     );
-    _motion.value = elapsed / danmakuLifetimeMs;
-    if (widget.moving && elapsed < danmakuLifetimeMs) {
+    _motion.value = elapsed / lifetimeMs;
+    if (widget.moving && elapsed < lifetimeMs) {
       _motion.animateTo(
         1,
         duration: Duration(
-          microseconds: ((danmakuLifetimeMs - elapsed) * 1000 / widget.rate)
+          microseconds: ((lifetimeMs - elapsed) * 1000 / widget.rate)
               .round()
               .clamp(1, 86400000000),
         ),

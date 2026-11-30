@@ -1,7 +1,7 @@
 name: duanju_app
 description: 独立运行的多端短剧应用
 publish_to: none
-version: 0.8.35+117
+version: 0.8.36+118
 
 environment:
   sdk: '>=3.12.0 <4.0.0'
@@ -41,9 +41,7 @@ flutter:
   config:
     enable-swift-package-manager: false
   uses-material-design: true
-  # 0.8.10：开屏图。手机竖版 1080x1920、电视横版 1920x1080，
-  # 由 lib/app_splash.dart 按当前布局二选一。
-  # 0.8.27：品牌图回滚成位图，关于对话框直接用成品 logo.jpg。
+  # 0.8.36：旧的 assets/splash 两张成品位图已彻底删除；三端开屏统一自绘，
+  # 只共用这一张品牌 logo.jpg（关于对话框也用它）。
   assets:
-    - assets/splash/
     - assets/logo.jpg

@@ -101,6 +101,13 @@ func huangjuDramaFromMap(row map[string]any, site, sourceID string) (Drama, erro
 	if status != "completed" && status != "ongoing" {
 		status = ""
 	}
+	// 0.8.36：上游目录带 publishedAt / updatedAt 的 ISO 时间，
+	// 之前没解析，UI 的「上线日期」排序对黄剧等于全 0（顺序不掉）。
+	// 优先用发布时间；没有就用更新时间，至少能按新近程度排。
+	onlineDate := mapString(row, "publishedAt")
+	if onlineDate == "" {
+		onlineDate = mapString(row, "updatedAt")
+	}
 	description, _ := row["description"].(string)
 	cover := providerCoverAddress(row["coverUrl"], site+"/")
 	return Drama{
@@ -108,6 +115,7 @@ func huangjuDramaFromMap(row map[string]any, site, sourceID string) (Drama, erro
 		Title: truncate(title, 256), Name: truncate(title, 256), Desc: truncate(description, 12000), Intro: truncate(description, 12000),
 		Cover: cover, CoverURL: cover, TotalEpisode: episodes, EpisodeCount: episodes,
 		Category: category, ChannelName: "黄剧", Tags: tags, ReleaseStatus: status, Score: score,
+		OnlineDate: onlineDate,
 	}, nil
 }
 
@@ -159,7 +167,10 @@ func (d *Downloader) fetchHuangjuCatalogPage(ctx context.Context, page int, cate
 	case category == huangjuNewestCategory:
 		values.Set("sort", "new")
 	case category == "":
-		values.Set("sort", "hot")
+		// 0.8.36：默认目录按时间从新到旧。以前的 `sort=hot` 让黄剧
+		// 一进来就是热门老剧，用户反馈"不是按时间排序"。想看热播
+		// 仍可走榜单页的「黄剧热播榜」，默认流改成最新。
+		values.Set("sort", "new")
 	default:
 		values.Set("category", category)
 	}

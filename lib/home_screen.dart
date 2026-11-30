@@ -211,9 +211,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // 0.6.11 修复（用户反馈"仅选两个播放器也会提示切换到全部源"）：
     //
     // 原先判据是 `sites.length == widget.store.sources.length` —— 只比**数量**。
-    // 但源是分组的（黄果视频 / 黄果 AI / 黄果旧版同属 `huangguo` 组），
-    // 用户勾选「黄果」这一项就会一次选中 3 个站点；
-    // 若当前可用源恰好也是 3 个，数量相等 → 误判为「全部站源」。
+    // 早期黄果三入口合并成一个组，勾一项就选中 3 个站点；若可用源恰好也是 3 个，
+    // 数量相等 → 误判为「全部站源」。0.8.36 虽已拆开分组，这个判据仍保留：
     // 正确判据必须是**选中的 id 集合 == 可用的 id 集合**，而不是数量相等。
     final allIds = widget.store.sources.map((site) => site.id).toSet();
     final pickedIds = sites.map((site) => site.id).toSet();
@@ -795,10 +794,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // 旧版「全部站源」在单选模型下没有对应状态，但我们已恢复多选，
       // 这里保持多选语义：若历史配置是 allSources，不强制改写，交给用户再次选择。
     }
-    // 进软件优先打开「首页」（竖滑视频流）。
-    _tab = widget.initialTab ?? _feedIndex;
+    // 0.8.36：竖滑流从「首页」降级为导航末位的「刷剧」小功能，
+    // 手机 / Windows 落地页统一改成「发现」（剧库海报墙）。
+    // 电视仍由 didChangeDependencies 把默认页拨回 TvHomeScreen。
+    _tab = widget.initialTab ?? _discoverIndex;
+
     if (!widget.store.canDownload && _tab == _downloadIndex) {
-      _tab = _feedIndex;
+      _tab = _discoverIndex;
     }
     _downloadVisited = _tab == _downloadIndex;
     _browser = CatalogBrowser(widget.repository);
@@ -823,6 +825,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _loadCategories();
     } else {
       _loading = false;
+    }
+  }
+
+  bool _tvLandingApplied = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_tvLandingApplied || widget.initialTab != null) return;
+    _tvLandingApplied = true;
+    // 电视的 0 号页是 TvHomeScreen（横向海报首页），不是竖滑流。
+    // 手机 / Windows 的 0 号页才是刷剧，落地页必须是「发现」。
+    if (AppLayout.isTelevision(context)) {
+      setState(() => _tab = _feedIndex);
     }
   }
 
@@ -1135,21 +1151,54 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // 若日后需要"真正退后台才刷新"，可在此处判断 `detached`（进程结束）再处理。
   }
 
-  /// 双击标签：目前只对「首页」生效——重新随机一批视频。
+  /// 双击标签：发现页重新载入剧库，刷剧页重新随机一批视频。
   void _onTabDoubleTap(int tab) {
-    if (tab != _feedIndex) return;
-    _changeTab(_feedIndex);
+    if (tab != _discoverIndex && tab != _feedIndex) return;
+    _changeTab(tab);
     _feedRefresh.value++;
   }
 
-  /// 「首页」标签在所有标签中固定排第一位。
+  /// 竖滑流固定在 0 号槽（电视的 0 号槽是 TvHomeScreen）。
   static const _feedIndex = 0;
 
-  /// 各功能标签在导航中的下标（「首页」占 0，其余依次后移）。
+  /// 各功能标签在 IndexedStack 中的下标。
   int get _discoverIndex => 1;
   int get _followIndex => 2;
   int get _historyIndex => 3;
   int get _downloadIndex => 4;
+
+  /// 手机底部导航 / Windows 侧栏展示顺序：发现是主页，刷剧退到末位。
+  List<int> get _navTabs => [
+    _discoverIndex,
+    _followIndex,
+    _historyIndex,
+    if (widget.store.canDownload) _downloadIndex,
+    _feedIndex,
+  ];
+
+  String _navLabel(int tab) {
+    if (tab == _feedIndex) return '刷剧';
+    if (tab == _discoverIndex) return '发现';
+    if (tab == _followIndex) return '追剧';
+    if (tab == _historyIndex) return '最近观看';
+    return '下载';
+  }
+
+  (IconData, IconData) _navIcons(int tab) {
+    if (tab == _feedIndex) {
+      return (Icons.smart_display_outlined, Icons.smart_display_rounded);
+    }
+    if (tab == _discoverIndex) {
+      return (Icons.explore_outlined, Icons.explore);
+    }
+    if (tab == _followIndex) {
+      return (Icons.bookmark_border_rounded, Icons.bookmark_rounded);
+    }
+    if (tab == _historyIndex) {
+      return (Icons.history_rounded, Icons.history_rounded);
+    }
+    return (Icons.download_outlined, Icons.download_rounded);
+  }
 
   void _cancelSelection() => setState(() {
     _selectionMode = false;
@@ -1625,18 +1674,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
-    // 画中画切换会改变整个 Scaffold 的形态（隐藏顶栏 / 侧栏、强制播放页），
-    // 所以这里也要跟着 WindowsPip 重建。测试环境 supported == false，
-    // active 恒为 false，下面的 tab 就等于原来的 _tab。
+    // 画中画切换会隐藏顶栏 / 侧栏，所以这里跟着 WindowsPip 重建。
+    // 测试环境 supported == false，active 恒为 false。
     animation: Listenable.merge([widget.store, WindowsPip.instance]),
     builder: (context, _) => LayoutBuilder(
       builder: (context, constraints) {
         final television = AppLayout.isTelevision(context);
         final pip = WindowsPip.instance.active;
         final desktop = constraints.maxWidth >= 840;
-        // 进小窗时无条件切到竖滑播放页：小窗里只该有画面，不该是剧库网格。
-        // 退出后 tab 变量没被写回 _tab，所以自动回到用户原来的页面。
-        final tab = pip ? _feedIndex : _tab;
+        // 0.8.36 双播放修复：旧逻辑进小窗时无条件把 IndexedStack 拨到
+        // 竖滑流，于是「详情页推出来的独立播放路由」还在放 A 剧，底层
+        // 刷剧页又被激活放 B 剧 —— 用户听到两个声音、看到两个播放器。
+        // 小窗只是把当前窗口缩小，当前路由本来就是播放页就不需要换页；
+        // 用户从发现页按全局热键时小窗显示剧库网格，退出画中画即恢复。
+        final tab = _tab;
         final scaffold = Scaffold(
           // 0.8.7：电视不要顶部栏。站源/搜索/设置都挪进左侧菜单，
           // 顶部省下来的高度全给海报和剧集格子。
@@ -1668,35 +1719,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   const VerticalDivider(width: 1),
                 ] else if (desktop && !pip) ...[
                   NavigationRail(
-                    selectedIndex: tab,
-                    onDestinationSelected: _changeTab,
+                    selectedIndex: _navTabs.indexOf(tab),
+                    onDestinationSelected: (index) =>
+                        _changeTab(_navTabs[index]),
                     labelType: NavigationRailLabelType.all,
                     groupAlignment: -.8,
                     destinations: [
-                      NavigationRailDestination(
-                        icon: Icon(Icons.smart_display_outlined),
-                        selectedIcon: Icon(Icons.smart_display_rounded),
-                        label: Text('首页'),
-                      ),
-                      NavigationRailDestination(
-                        icon: Icon(Icons.explore_outlined),
-                        selectedIcon: Icon(Icons.explore),
-                        label: Text('发现'),
-                      ),
-                      NavigationRailDestination(
-                        icon: Icon(Icons.bookmark_border_rounded),
-                        selectedIcon: Icon(Icons.bookmark_rounded),
-                        label: Text('追剧'),
-                      ),
-                      NavigationRailDestination(
-                        icon: Icon(Icons.history_rounded),
-                        label: Text('最近观看'),
-                      ),
-                      if (widget.store.canDownload)
+                      for (final entry in _navTabs)
                         NavigationRailDestination(
-                          icon: Icon(Icons.download_outlined),
-                          selectedIcon: Icon(Icons.download_rounded),
-                          label: Text('下载'),
+                          icon: Icon(_navIcons(entry).$1),
+                          selectedIcon: Icon(_navIcons(entry).$2),
+                          label: Text(_navLabel(entry)),
                         ),
                     ],
                   ),
@@ -1815,34 +1848,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               : _selectionMode
               ? _selectionBar()
               : AppBottomNavigation(
-                  selectedIndex: tab,
-                  onDestinationSelected: _changeTab,
-                  onDestinationDoubleTap: _onTabDoubleTap,
+                  selectedIndex: _navTabs.indexOf(tab),
+                  onDestinationSelected: (index) =>
+                      _changeTab(_navTabs[index]),
+                  onDestinationDoubleTap: (index) =>
+                      _onTabDoubleTap(_navTabs[index]),
                   destinations: [
-                    NavigationDestination(
-                      icon: Icon(Icons.smart_display_outlined),
-                      selectedIcon: Icon(Icons.smart_display_rounded),
-                      label: '首页',
-                    ),
-                    NavigationDestination(
-                      icon: Icon(Icons.explore_outlined),
-                      selectedIcon: Icon(Icons.explore),
-                      label: '发现',
-                    ),
-                    NavigationDestination(
-                      icon: Icon(Icons.bookmark_border_rounded),
-                      selectedIcon: Icon(Icons.bookmark_rounded),
-                      label: '追剧',
-                    ),
-                    NavigationDestination(
-                      icon: Icon(Icons.history_rounded),
-                      label: '最近观看',
-                    ),
-                    if (widget.store.canDownload)
+                    for (final entry in _navTabs)
                       NavigationDestination(
-                        icon: Icon(Icons.download_outlined),
-                        selectedIcon: Icon(Icons.download_rounded),
-                        label: '下载',
+                        icon: Icon(_navIcons(entry).$1),
+                        selectedIcon: Icon(_navIcons(entry).$2),
+                        label: _navLabel(entry),
                       ),
                   ],
                 ),

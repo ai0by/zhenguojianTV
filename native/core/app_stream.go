@@ -26,6 +26,10 @@ type nativeStreamAsset struct {
 	total       int64
 	etag        string
 	modified    string
+	// source 是这条分片所属站源，写进磁盘缓存的 meta。
+	// 0.8.36 起「清除该站源本机数据」靠它精确删文件；只有预缓存写入，
+	// 播放时临时预热的分片不落盘，所以不需要在每条播放路径上传播。
+	source string
 }
 
 type nativeStreamSession struct {

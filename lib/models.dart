@@ -40,17 +40,15 @@ class SourceSite {
     _ => false,
   };
   bool get searchSuggestions => id == 'hongguo';
-  String get groupId => switch (id) {
-    'huangguo-video' || 'huangguoai' || 'cloudfront' => 'huangguo',
-    _ => id,
-  };
-  String get groupName => groupId == 'huangguo' ? '黄果' : name;
-  String get entryName => switch (id) {
-    'huangguo-video' => '剧场',
-    'huangguoai' => 'AI',
-    'cloudfront' => '旧版',
-    _ => name,
-  };
+  /// 站源在「选择站源」里的分组 id。
+  ///
+  /// 0.8.36 起黄果三个入口（剧场 / AI / 旧版）**各自独立**：
+  /// 以前它们被合并成一个 `huangguo` 组，勾一次就把三个全选上，
+  /// 用户没法区分哪个入口国内能访问、哪个不能。现在 [groupId] 恒等于 [id]，
+  /// 想同时看多个入口就在弹窗里手动多选，聚合能力仍然保留。
+  String get groupId => id;
+  String get groupName => name;
+  String get entryName => name;
 
   static const hongguo = SourceSite('hongguo', '红果', '短剧 · 漫剧 · AI 剧');
   static const huangdou = SourceSite('huangdou', '黄豆', '精选短剧');
@@ -72,9 +70,24 @@ class SourceSite {
   // /rank/ 全 404），囧次元的 label/hot 页有日漫榜与动漫剧场榜两张 paper 榜。
   static const mxdm = SourceSite('mxdm', 'MX动漫', '日漫 · 国漫 · 剧场版');
   static const jcydm = SourceSite('jcydm', '囧次元', '日漫 · 剧场 · 热搜榜');
-  static const huangguoVideo = SourceSite('huangguo-video', '剧场', '视频剧集');
-  static const huangguoAI = SourceSite('huangguoai', 'AI', 'AI 短剧');
-  static const cloudfront = SourceSite('cloudfront', '旧版', '旧 API 剧库');
+  // 黄果三入口（0.8.36 拆开）：名字带「黄果」前缀，避免多选弹窗里
+  // 只剩「剧场 / AI / 旧版」看不出属于哪个站；描述里给出主域名，
+  // 方便用户按自己网络环境判断该试哪一个。
+  static const huangguoVideo = SourceSite(
+    'huangguo-video',
+    '黄果剧场',
+    '剧场入口 · huangguo.video',
+  );
+  static const huangguoAI = SourceSite(
+    'huangguoai',
+    '黄果AI',
+    'AI 入口 · huangguoai.com / 多镜像',
+  );
+  static const cloudfront = SourceSite(
+    'cloudfront',
+    '黄果旧版',
+    '旧 API 入口 · cloudfront.net',
+  );
 
   /// 全部**已知**站源，含已下线但存档里可能出现的。
   ///
@@ -144,7 +157,8 @@ class SourceSite {
     'huangju',
     '51duanju',
     'yeguo',
-    // 黄果是一组三入口（剧场 / AI / 旧版），一起算黑洞。
+    // 黄果三入口（剧场 / AI / 旧版）都算黑洞；0.8.36 起它们展示上已拆开，
+    // 但开关仍共用一个「黑洞」口令，避免用户只开一个却漏掉另外两个。
     'huangguo-video',
     'huangguoai',
     'cloudfront',

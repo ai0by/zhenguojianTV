@@ -98,7 +98,11 @@ func (engine *nativeEngine) nativePrecache(ctx context.Context, input nativeInpu
 	if !exists || stream == nil || choice.streamSession == "" {
 		return map[string]any{"bytes": 0}, nil
 	}
-	return map[string]any{"bytes": stream.nativePrecacheStream(ctx, choice.streamSession, entry, input.Quality, budget)}, nil
+	source := input.Drama.Source
+	if strings.TrimSpace(source) == "" {
+		source = input.Source
+	}
+	return map[string]any{"bytes": stream.nativePrecacheStream(ctx, choice.streamSession, entry, input.Quality, budget, source)}, nil
 }
 
 // nativePrecacheTarget 决定"缓存哪个播放会话"。
@@ -128,10 +132,11 @@ func (engine *nativeEngine) nativePrecacheTarget(ctx context.Context, input nati
 //
 // 返回实际写入的字节数。已经缓存过的分片会跳过（`load` 命中即视为已就绪），
 // 所以重复调用不会重复下载。
-func (stream *nativeStreamServer) nativePrecacheStream(ctx context.Context, token, entry string, quality int, budget int64) int64 {
+func (stream *nativeStreamServer) nativePrecacheStream(ctx context.Context, token, entry string, quality int, budget int64, source string) int64 {
 	if budget <= 0 || token == "" || entry == "" {
 		return 0
 	}
+	source = canonicalProviderSource(source)
 	stream.mu.Lock()
 	session := stream.sessions[token]
 	stream.mu.Unlock()
@@ -184,6 +189,7 @@ func (stream *nativeStreamServer) nativePrecacheStream(ctx context.Context, toke
 			}
 			asset, base = fetched, finalURL
 			pacer.written += int64(len(asset.data))
+			asset.source = source
 			if stream.media.store(asset) {
 				written += int64(len(asset.data))
 				segments++

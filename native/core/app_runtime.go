@@ -536,6 +536,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.nativeClearMediaCache(), nil
 	case "setMediaCacheLimit":
 		return engine.nativeSetMediaCacheLimit(input.Limit), nil
+	case "clearSourceLocalData":
+		return engine.clearSourceLocalData(input.Source), nil
 	case "prepareHandoff":
 		return engine.nativeResolve(ctx, input)
 	case "cancelRead":

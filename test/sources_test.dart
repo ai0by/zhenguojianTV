@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:duanju_app/app_build.dart';
+import 'package:duanju_app/core_bridge.dart';
 import 'package:duanju_app/local_profiles.dart';
 import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/models.dart';
@@ -86,6 +87,22 @@ class SnapshotFixtureRepository extends SourceFixtureRepository {
   }
 }
 
+/// 0.8.36：按站源清除本机数据用。
+class ClearFixtureRepository extends SourceFixtureRepository {
+  final cleared = <String>[];
+
+  @override
+  Future<SourceLocalDataClearResult> clearSourceLocalData(String source) async {
+    cleared.add(source);
+    return SourceLocalDataClearResult(
+      source: source,
+      catalogKeys: 3,
+      detailKeys: 2,
+      mediaFiles: 4,
+    );
+  }
+}
+
 void main() {
   // 0.8.10 第三批：香蕉（xiangjiao）暂时下线。
   //
@@ -108,9 +125,12 @@ void main() {
     expect(sources['yeguo']?.name, '野果');
     expect(sources['xiangjiao']?.name, '香蕉');
     expect(sources['51duanju']?.name, '51');
-    expect(sources['huangguo-video']?.name, '剧场');
-    expect(sources['huangguoai']?.name, 'AI');
-    expect(sources['cloudfront']?.name, '旧版');
+    expect(sources['huangguo-video']?.name, '黄果剧场');
+    expect(sources['huangguoai']?.name, '黄果AI');
+    expect(sources['cloudfront']?.name, '黄果旧版');
+    expect(sources['huangguo-video']?.groupId, 'huangguo-video');
+    expect(sources['huangguoai']?.groupId, 'huangguoai');
+    expect(sources['cloudfront']?.groupId, 'cloudfront');
     expect(sources['yeguo']?.onlineSearch, isTrue);
     expect(sources['yeguo']?.pagedSearch, isTrue);
     expect(sources['xiangjiao']?.onlineSearch, isTrue);
@@ -247,6 +267,42 @@ void main() {
       store.dispose();
     },
   );
+
+  testWidgets('clearing one source data asks for confirmation first', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    final repository = ClearFixtureRepository();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SourcesScreen(repository: repository, store: store),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('红果更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('清除本机数据'));
+    await tester.pumpAndSettle();
+    expect(find.text('清除「红果」本机数据？'), findsOneWidget);
+    expect(repository.cleared, isEmpty);
+
+    // 取消不清；再次进入并确认才真的清。
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(repository.cleared, isEmpty);
+    await tester.tap(find.byTooltip('红果更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('清除本机数据'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('清除'));
+    await tester.pumpAndSettle();
+    expect(repository.cleared, ['hongguo']);
+    expect(find.textContaining('已清除「红果」'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.dispose();
+  });
 
   testWidgets(
     'source manager requests only the current user permitted compiled sources',
