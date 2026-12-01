@@ -79,6 +79,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<String> _multiSources = const [];
   List<Drama> _items = [];
 
+  /// 舞台的回调稳定引用（0.8.39 性能）。
+  ///
+  /// 原来每次 build 都现写 `(drama) => _openDrama(drama, resume: true)` 这样的
+  /// lambda，切 tab 时即使数据没变，也必须走一遍新的函数对象 → DiscoverStage
+  /// 整棵子树（轮播 + 分类宫格 + 图文）全部 didUpdateWidget + rebuild。缓存成
+  /// final 字段后函数引用稳定，配合数据List不变即可整块跳过重建。
+  late final ValueChanged<Drama> _stageOpen = _openDrama;
+  late final ValueChanged<Drama> _stagePlay = (drama) =>
+      _openDrama(drama, resume: true);
+  late final ValueChanged<DiscoverCategory> _stageCategory = (entry) =>
+      _changeCategory(entry.id);
+  late final VoidCallback _stageRefresh = () => _refreshStage(rotate: true);
+  late final VoidCallback _stageEditCategories = _editStage;
+
   /// 当前生效的拼音/首字母关键词（0.8.4），空串表示没在用拼音搜索。
   ///
   /// 单独存一份而不是复用 `_search.text`：用户敲完 `hjdnz` 之后可能又手动
@@ -203,8 +217,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
     if (!_feedGenreEnabled) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('剧类筛选只在「仅红果」时可用')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('剧类筛选只在「仅红果」时可用')));
       return;
     }
     final picked = await showModalBottomSheet<String>(
@@ -369,10 +384,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final counts = _browser.categoryCounts(_group);
     final entries = [
       for (final entry in _displayCategories)
-        if (entry.id.isNotEmpty &&
-            !entry.id.startsWith('app:') &&
-            (counts[entry.name] ?? 0) >= _minSectionItems)
-          entry,
+        if (entry.id.isNotEmpty && !entry.id.startsWith('app:')) entry,
     ];
     var available = [
       for (final entry in entries)
@@ -387,7 +399,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     final byName = {for (final entry in available) entry.name: entry};
     // 优先沿用上次挑中的分类（VIP 开关重算时走这条路），否则用用户勾选，
-    // 再否则随机挑——本次会话内固定，别每帧都换。
+    // 再否则自动挑——本次会话内固定，别每帧都换。
+    //
+    // 0.8.39：**别在这儿按存货把分类过滤掉**。之前 `entries` 只留 counts>=4
+    // 的分类，而站源菜单里大部分分类在本地缓存里只有 1–3 部，于是用户在
+    // 「首页展示」里勾了一堆，最后永远只剩那一个存货达标的——"不管怎么
+    // 设置都只有一个分类"。现在菜单里的分类全都算候选，用户勾的照单全收。
     var names = [
       for (final name in _stageNames)
         if (byName.containsKey(name)) name,
@@ -399,8 +416,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ];
     }
     if (names.isEmpty) {
-      final pool = [...available]..shuffle(_random);
-      names = [for (final entry in pool.take(_maxCategoryCards)) entry.name];
+      // 没配过才自动挑：存货多的优先，再在这批里随机，保证每次进来看着不一样。
+      final pool =
+          available.where((entry) => (counts[entry.name] ?? 0) > 0).toList()
+            ..sort(
+              (a, b) => (counts[b.name] ?? 0).compareTo(counts[a.name] ?? 0),
+            );
+      final top = pool.take(12).toList()..shuffle(_random);
+      names = [for (final entry in top.take(_maxCategoryCards)) entry.name];
     }
     _stageNames = names.take(_maxCategoryCards).toList();
 
@@ -412,8 +435,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         limit: _minSectionItems,
         where: _dramaVisible,
       );
-      // 少于 4 部的分类整张卡片不做：点进去是空页，比不出现更糟。
-      if (items.length < _minSectionItems) continue;
+      // 自动挑的必须够 4 部才上，避免随机挑到冷门；用户明确勾过的就算本地
+      // 一部都没有也给入口（点进去会走网络加载那一类的完整列表，不是空白页）。
+      final explicit = widget.store.discoverSections.contains(name);
+      if (!explicit && items.length < _minSectionItems) continue;
       cards.add(
         DiscoverCategory(
           id: byName[name]!.id,
@@ -444,9 +469,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // 去重只针对**轮播当前这一屏**的 5 部——早先拿整个候选池去重，站源剧库
     // 不大时候选池就等于全库，分类卡里的剧全被当成"已经在轮播里了"，
     // 图文混排整块消失（0.8.38 回归用例抓到）。
-    final taken = {
-      for (final drama in window) '${drama.source}/${drama.id}',
-    };
+    final taken = {for (final drama in window) '${drama.source}/${drama.id}'};
     final featured = <Drama>[];
     for (var round = 0; round < 3 && featured.length < 3; round++) {
       for (final card in cards) {
@@ -1613,8 +1636,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     if (!_selectedDramas.containsKey(drama.id) &&
         _selectedDramas.length >= BatchDownloads.maxDramas) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('一次最多选择 50 部短剧，请分批下载')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('一次最多选择 50 部短剧，请分批下载')));
       return;
     }
     setState(() {
@@ -1707,7 +1731,42 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return true;
   }
 
+  /// `_visible` 的缓存（0.8.39 性能）。
+  ///
+  /// 这个 getter 原来每次 build 都全库过滤 + 排序一遍：`_items` 无限下拉后
+  /// 轻松上千部，`sortCatalog` 还要建 `positions`/`metrics` 两张 map 再 sort。
+  /// 切 tab、轮播翻页、加载更多……任何一次 setState 都重算，是真机上"下滑
+  /// 和切页不流畅"的主因。输入不变时结果必然相同，按签名缓存即可。
+  List<Drama>? _visibleCache;
+  String? _visibleCacheKey;
+
   List<Drama> get _visible {
+    // 签名覆盖全部输入：剧库本体、搜索词、拼音候选池、分类、VIP 开关、站源
+    // 权限（profileEpoch）、排序方式。少算一个都会导致界面显示旧结果。
+    final view = widget.store.catalogView;
+    final key = [
+      identityHashCode(_items).toString(),
+      _search.text,
+      _pinyinQuery,
+      identityHashCode(_pinyinPool).toString(),
+      _category,
+      _hideVip.toString(),
+      _onlineSearch.toString(),
+      widget.store.profileEpoch.toString(),
+      view.sort.name,
+      view.release,
+      view.allSources.toString(),
+    ].join('|');
+    final cached = _visibleCache;
+    if (cached != null && key == _visibleCacheKey) return cached;
+
+    final result = _computeVisible();
+    _visibleCache = result;
+    _visibleCacheKey = key;
+    return result;
+  }
+
+  List<Drama> _computeVisible() {
     final query = _search.text.trim().toLowerCase();
 
     bool allowed(Drama drama) {
@@ -1855,239 +1914,217 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // 用户评价"像一坨"。宽屏（平板 / 桌面）仍有足够空间，保持全展开。
     final narrow = constraints.maxWidth < 480;
     return [
-    if (_selectionMode) ...[
-      TextButton(
-        key: const ValueKey('clear-catalog-selection'),
-        onPressed: _selectedDramas.isEmpty
-            ? null
-            : () => setState(_selectedDramas.clear),
-        child: const Text('清空'),
-      ),
-      TextButton(
-        key: const ValueKey('cancel-catalog-selection'),
-        onPressed: _cancelSelection,
-        child: const Text('取消'),
-      ),
-    ] else ...[
-      // 0.7.2（XQ-0106）：首页剧类筛选入口。仅"单独红果"时可用。
-      // 0.8.3：电视首页是海报行，剧类筛选只对竖滑流有意义，电视隐藏。
-      if (_tab == _feedIndex)
-        IconButton(
-          key: const ValueKey('feed-genre'),
-          tooltip: _feedGenreEnabled
-              ? '剧类 · $_feedGenreLabel'
-              : '剧类筛选仅红果单独选择时可用',
-          onPressed: _openFeedGenreSheet,
-          color: _feedGenreEnabled && _feedGenre != 'all'
-              ? Theme.of(context).colorScheme.primary
-              : null,
-          icon: const Icon(Icons.theater_comedy_outlined),
+      if (_selectionMode) ...[
+        TextButton(
+          key: const ValueKey('clear-catalog-selection'),
+          onPressed: _selectedDramas.isEmpty
+              ? null
+              : () => setState(_selectedDramas.clear),
+          child: const Text('清空'),
         ),
-      if (_tab == _followIndex)
-        IconButton(
-          key: const ValueKey('follow-lan-sync'),
-          tooltip: '追剧同步',
-          onPressed: () => openLanSync(context),
-          icon: const Icon(Icons.sync_rounded),
+        TextButton(
+          key: const ValueKey('cancel-catalog-selection'),
+          onPressed: _cancelSelection,
+          child: const Text('取消'),
         ),
-      if (_tab == _discoverIndex) ...[
-        if (!_showRecommendations && constraints.maxWidth >= 360 && !narrow)
+      ] else ...[
+        // 0.7.2（XQ-0106）：首页剧类筛选入口。仅"单独红果"时可用。
+        // 0.8.3：电视首页是海报行，剧类筛选只对竖滑流有意义，电视隐藏。
+        if (_tab == _feedIndex)
           IconButton(
-            tooltip: '排序与筛选 · ${widget.store.catalogView.sort.label}',
-            onPressed: _chooseCatalogView,
-            color:
-                widget.store.catalogView.sort != CatalogSort.source ||
-                    widget.store.catalogView.release.isNotEmpty
+            key: const ValueKey('feed-genre'),
+            tooltip: _feedGenreEnabled
+                ? '剧类 · $_feedGenreLabel'
+                : '剧类筛选仅红果单独选择时可用',
+            onPressed: _openFeedGenreSheet,
+            color: _feedGenreEnabled && _feedGenre != 'all'
                 ? Theme.of(context).colorScheme.primary
                 : null,
-            icon: const Icon(Icons.sort_rounded),
+            icon: const Icon(Icons.theater_comedy_outlined),
           ),
-        if (constraints.maxWidth >= 360)
+        if (_tab == _followIndex)
           IconButton(
-            key: const ValueKey('open-rankings'),
-            tooltip: '榜单',
-            onPressed: widget.store.sources.isEmpty
-                ? null
-                : _openRankings,
-            icon: const Icon(Icons.leaderboard_outlined),
+            key: const ValueKey('follow-lan-sync'),
+            tooltip: '追剧同步',
+            onPressed: () => openLanSync(context),
+            icon: const Icon(Icons.sync_rounded),
           ),
-        // 多选下载（0.8.3）：电视上隐藏。
-        //
-        // 电视只适合"挑一部看"，批量下载 20 部短剧是手机/电脑的活；
-        // 而且选择模式的确认按钮在电视上要跨整个内容区去够，容易误触。
-        if (!_showRecommendations &&
-            constraints.maxWidth >= 360 &&
-            widget.store.canDownload &&
-            widget.repository.supportsDownloads)
-          IconButton(
-            key: const ValueKey('select-catalog-dramas'),
-            tooltip: '多选下载',
-            onPressed: () => setState(() => _selectionMode = true),
-            icon: const Icon(Icons.checklist_rounded),
-          ),
-        IconButton(
-          key: const ValueKey('toggle-search'),
-          tooltip: _searchVisible ? '收起搜索' : '搜索',
-          icon: Icon(
-            _searchVisible
-                ? Icons.search_off_rounded
-                : Icons.search_rounded,
-          ),
-          onPressed: _toggleSearch,
-        ),
-      ],
-      if (_tab == _discoverIndex &&
-          !_showRecommendations &&
-          // 0.8.38：试过把门槛从 400 降到 320 让手机也显示，结果 320/390 的
-          // 顶栏直接溢出（多选下载图标一出来就挤爆）。刷新按钮改放到轮播卡里
-          // （`discover-refresh`），顶栏这条保持原样。
-          constraints.maxWidth >= 400)
-        RefreshAction(
-          key: const ValueKey('catalog-refresh'),
-          // 0.8.37：不再把站源更新 busy 算进发现页的加载态——自动更新
-          // 静默进行，刷新按钮保持静止，用户感知不到后台在更新。
-          loading: _loading || _loadingMore || _categoriesLoading,
-          tooltip: '更新剧库',
-          onPressed: widget.store.sources.isEmpty
-              ? null
-              : _refreshCatalog,
-        ),
-      PopupMenuButton<String>(
-        tooltip: '更多',
-        onSelected: (value) {
-          if (value == 'update') {
-            _refreshCatalog();
-          } else if (value == 'sort') {
-            _chooseCatalogView();
-          } else if (value == 'rankings') {
-            _openRankings();
-          } else if (value == 'select') {
-            setState(() => _selectionMode = true);
-          } else if (value == 'sources') {
-            _manageSources();
-          } else if (value == 'settings') {
-            Navigator.push(
-              context,
-              MaterialPageRoute<void>(
-                builder: (_) => SettingsScreen(
-                  repository: widget.repository,
-                  store: widget.store,
-                ),
-              ),
-            );
-          } else if (value == 'users') {
-            Navigator.push(
-              context,
-              MaterialPageRoute<void>(
-                builder: (_) => ProfilesScreen(store: widget.store),
-              ),
-            );
-          } else if (value == 'display') {
-            _chooseDisplayMode();
-          } else if (value == 'about') {
-            showAboutDialog(
-              context: context,
-              applicationName: appName,
-              applicationVersion: AppLayout.versionOf(context),
-              // 0.8.27：品牌图回滚成位图。SVG 直译的 Path 在渐变/遮罩上
-              // 还原不准，直接用美术给的成品 logo，小尺寸下也更稳。
-              applicationIcon: Image.asset(
-                'assets/logo.jpg',
-                width: 48,
-                height: 48,
-              ),
-              children: [
-                const Text('独立运行，打开即可浏览和播放。观看记录与追剧收藏保存在当前设备。'),
-                const SizedBox(height: 12),
-                // 检查更新（0.8.18）：只在用户点这里时才发请求。
-                // Windows 侧没有 APK 安装通道与 duanju/device 原生实现，
-                // 露出这个入口只会让用户点了没反应，所以按平台收起来。
-                if (defaultTargetPlatform == TargetPlatform.android) ...[
-                  UpdateEntry(
-                    currentVersion: AppLayout.versionOf(context),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                // 作者信息（0.2.30 新增，用户要求）：
-                // 名字蓝色可点击，跳转各自 GitHub 页面，并标明身份。
-                const AboutCredit(
-                  name: 'Topkill',
-                  role: '开源项目 guoapp3 原作者',
-                  url: 'https://github.com/Topkill/guoapp3',
-                ),
-                const AboutCredit(
-                  name: '软萌小正太',
-                  role: '原改版与维护',
-                  url: 'https://github.com/kuoluoss/zhenguojian',
-                ),
-                const AboutCredit(
-                  name: 'ai0by',
-                  role: 'TV 版适配与维护',
-                  url: 'https://github.com/ai0by',
-                ),
-                const AboutCredit(
-                  name: '项目仓库',
-                  role: '真果鉴 TV GitHub',
-                  url: 'https://github.com/ai0by/zhenguojianTV',
-                ),
-              ],
-            );
-          }
-        },
-        itemBuilder: (_) => [
-          if (_tab == _discoverIndex &&
-              !_showRecommendations &&
-              constraints.maxWidth < 400)
-            PopupMenuItem(
-              value: 'update',
-              enabled:
-                  widget.store.sources.isNotEmpty &&
-                  !_group.sources.any(
-                    (source) => _updater.busy(source.id),
-                  ),
-              child: const Text('更新剧库'),
+        if (_tab == _discoverIndex) ...[
+          if (!_showRecommendations && constraints.maxWidth >= 360 && !narrow)
+            IconButton(
+              tooltip: '排序与筛选 · ${widget.store.catalogView.sort.label}',
+              onPressed: _chooseCatalogView,
+              color:
+                  widget.store.catalogView.sort != CatalogSort.source ||
+                      widget.store.catalogView.release.isNotEmpty
+                  ? Theme.of(context).colorScheme.primary
+                  : null,
+              icon: const Icon(Icons.sort_rounded),
             ),
-          // 0.8.38：窄屏把「排序与筛选」从顶栏图标挪到这里，顶栏只留
-          // 榜单 / 多选 / 搜索 / 更多。超窄屏（<360）本来就放不下榜单和多选，
-          // 它们也一起收进来——保持原有兜底行为。
-          if (_tab == _discoverIndex && !_showRecommendations) ...[
-            if (narrow)
-              const PopupMenuItem(value: 'sort', child: Text('排序与筛选')),
-            if (constraints.maxWidth < 360) ...[
-              const PopupMenuItem(value: 'rankings', child: Text('榜单')),
-              if (widget.store.canDownload &&
-                  widget.repository.supportsDownloads)
-                const PopupMenuItem(
-                  value: 'select',
-                  child: Text('多选下载'),
-                ),
-            ],
-          ],
-          if (widget.repository.supportsSourceManagement)
-            const PopupMenuItem(
-              value: 'sources',
-              child: Text('站源管理'),
+          if (constraints.maxWidth >= 360)
+            IconButton(
+              key: const ValueKey('open-rankings'),
+              tooltip: '榜单',
+              onPressed: widget.store.sources.isEmpty ? null : _openRankings,
+              icon: const Icon(Icons.leaderboard_outlined),
             ),
-          const PopupMenuItem(value: 'users', child: Text('用户管理')),
-          const PopupMenuItem(
-            value: 'settings',
-            child: Text('设置与备份'),
-          ),
-          // 「界面模式」入口（0.8.0 恢复）。
+          // 多选下载（0.8.3）：电视上隐藏。
           //
-          // 0.2.26 曾隐藏此入口并强制手机版渲染；现恢复 TV 版，
-          // 需要保留手动切换能力：部分电视盒子（定制 launcher、
-          // 投影仪、模拟器）不会上报 leanback / television，
-          // 自动识别失效时用户可在这里强制切到「电视 / 遥控器」。
-          const PopupMenuItem(value: 'display', child: Text('界面模式')),
-          const PopupMenuItem(
-            value: 'about',
-            child: Text('关于$appName'),
+          // 电视只适合"挑一部看"，批量下载 20 部短剧是手机/电脑的活；
+          // 而且选择模式的确认按钮在电视上要跨整个内容区去够，容易误触。
+          if (!_showRecommendations &&
+              constraints.maxWidth >= 360 &&
+              widget.store.canDownload &&
+              widget.repository.supportsDownloads)
+            IconButton(
+              key: const ValueKey('select-catalog-dramas'),
+              tooltip: '多选下载',
+              onPressed: () => setState(() => _selectionMode = true),
+              icon: const Icon(Icons.checklist_rounded),
+            ),
+          IconButton(
+            key: const ValueKey('toggle-search'),
+            tooltip: _searchVisible ? '收起搜索' : '搜索',
+            icon: Icon(
+              _searchVisible ? Icons.search_off_rounded : Icons.search_rounded,
+            ),
+            onPressed: _toggleSearch,
           ),
         ],
-      ),
-    ],
-    const SizedBox(width: 8),
+        if (_tab == _discoverIndex &&
+            !_showRecommendations &&
+            // 0.8.38：试过把门槛从 400 降到 320 让手机也显示，结果 320/390 的
+            // 顶栏直接溢出（多选下载图标一出来就挤爆）。刷新按钮改放到轮播卡里
+            // （`discover-refresh`），顶栏这条保持原样。
+            constraints.maxWidth >= 400)
+          RefreshAction(
+            key: const ValueKey('catalog-refresh'),
+            // 0.8.37：不再把站源更新 busy 算进发现页的加载态——自动更新
+            // 静默进行，刷新按钮保持静止，用户感知不到后台在更新。
+            loading: _loading || _loadingMore || _categoriesLoading,
+            tooltip: '更新剧库',
+            onPressed: widget.store.sources.isEmpty ? null : _refreshCatalog,
+          ),
+        PopupMenuButton<String>(
+          tooltip: '更多',
+          onSelected: (value) {
+            if (value == 'update') {
+              _refreshCatalog();
+            } else if (value == 'sort') {
+              _chooseCatalogView();
+            } else if (value == 'rankings') {
+              _openRankings();
+            } else if (value == 'select') {
+              setState(() => _selectionMode = true);
+            } else if (value == 'sources') {
+              _manageSources();
+            } else if (value == 'settings') {
+              Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => SettingsScreen(
+                    repository: widget.repository,
+                    store: widget.store,
+                  ),
+                ),
+              );
+            } else if (value == 'users') {
+              Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => ProfilesScreen(store: widget.store),
+                ),
+              );
+            } else if (value == 'display') {
+              _chooseDisplayMode();
+            } else if (value == 'about') {
+              showAboutDialog(
+                context: context,
+                applicationName: appName,
+                applicationVersion: AppLayout.versionOf(context),
+                // 0.8.27：品牌图回滚成位图。SVG 直译的 Path 在渐变/遮罩上
+                // 还原不准，直接用美术给的成品 logo，小尺寸下也更稳。
+                applicationIcon: Image.asset(
+                  'assets/logo.jpg',
+                  width: 48,
+                  height: 48,
+                ),
+                children: [
+                  const Text('独立运行，打开即可浏览和播放。观看记录与追剧收藏保存在当前设备。'),
+                  const SizedBox(height: 12),
+                  // 检查更新（0.8.18）：只在用户点这里时才发请求。
+                  // Windows 侧没有 APK 安装通道与 duanju/device 原生实现，
+                  // 露出这个入口只会让用户点了没反应，所以按平台收起来。
+                  if (defaultTargetPlatform == TargetPlatform.android) ...[
+                    UpdateEntry(currentVersion: AppLayout.versionOf(context)),
+                    const SizedBox(height: 12),
+                  ],
+                  // 作者信息（0.2.30 新增，用户要求）：
+                  // 名字蓝色可点击，跳转各自 GitHub 页面，并标明身份。
+                  const AboutCredit(
+                    name: 'Topkill',
+                    role: '开源项目 guoapp3 原作者',
+                    url: 'https://github.com/Topkill/guoapp3',
+                  ),
+                  const AboutCredit(
+                    name: '软萌小正太',
+                    role: '原改版与维护',
+                    url: 'https://github.com/kuoluoss/zhenguojian',
+                  ),
+                  const AboutCredit(
+                    name: 'ai0by',
+                    role: 'TV 版适配与维护',
+                    url: 'https://github.com/ai0by',
+                  ),
+                  const AboutCredit(
+                    name: '项目仓库',
+                    role: '真果鉴 TV GitHub',
+                    url: 'https://github.com/ai0by/zhenguojianTV',
+                  ),
+                ],
+              );
+            }
+          },
+          itemBuilder: (_) => [
+            if (_tab == _discoverIndex &&
+                !_showRecommendations &&
+                constraints.maxWidth < 400)
+              PopupMenuItem(
+                value: 'update',
+                enabled:
+                    widget.store.sources.isNotEmpty &&
+                    !_group.sources.any((source) => _updater.busy(source.id)),
+                child: const Text('更新剧库'),
+              ),
+            // 0.8.38：窄屏把「排序与筛选」从顶栏图标挪到这里，顶栏只留
+            // 榜单 / 多选 / 搜索 / 更多。超窄屏（<360）本来就放不下榜单和多选，
+            // 它们也一起收进来——保持原有兜底行为。
+            if (_tab == _discoverIndex && !_showRecommendations) ...[
+              if (narrow)
+                const PopupMenuItem(value: 'sort', child: Text('排序与筛选')),
+              if (constraints.maxWidth < 360) ...[
+                const PopupMenuItem(value: 'rankings', child: Text('榜单')),
+                if (widget.store.canDownload &&
+                    widget.repository.supportsDownloads)
+                  const PopupMenuItem(value: 'select', child: Text('多选下载')),
+              ],
+            ],
+            if (widget.repository.supportsSourceManagement)
+              const PopupMenuItem(value: 'sources', child: Text('站源管理')),
+            const PopupMenuItem(value: 'users', child: Text('用户管理')),
+            const PopupMenuItem(value: 'settings', child: Text('设置与备份')),
+            // 「界面模式」入口（0.8.0 恢复）。
+            //
+            // 0.2.26 曾隐藏此入口并强制手机版渲染；现恢复 TV 版，
+            // 需要保留手动切换能力：部分电视盒子（定制 launcher、
+            // 投影仪、模拟器）不会上报 leanback / television，
+            // 自动识别失效时用户可在这里强制切到「电视 / 遥控器」。
+            const PopupMenuItem(value: 'display', child: Text('界面模式')),
+            const PopupMenuItem(value: 'about', child: Text('关于$appName')),
+          ],
+        ),
+      ],
+      const SizedBox(width: 8),
     ];
   }
 
@@ -2222,7 +2259,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               title: '暂无可用站源',
                               message: '请联系管理员为当前用户开放站源。',
                             )
-                          : _catalog(selectionInBody: desktop || television),
+                          : _catalog(
+                              selectionInBody: desktop || television,
+                              active: tab == _discoverIndex && !pip,
+                            ),
                       // 追剧页。
                       SavedLibrary(
                         key: const ValueKey('saved-tab-follow'),
@@ -2273,8 +2313,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ? _selectionBar()
               : AppBottomNavigation(
                   selectedIndex: _navIndex(tab),
-                  onDestinationSelected: (index) =>
-                      _changeTab(_navTabs[index]),
+                  onDestinationSelected: (index) => _changeTab(_navTabs[index]),
                   onDestinationDoubleTap: (index) =>
                       _onTabDoubleTap(_navTabs[index]),
                   destinations: [
@@ -2300,8 +2339,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           },
           child: CallbackShortcuts(
             bindings: {
-              const SingleActivator(LogicalKeyboardKey.escape):
-                  _keyboardBack,
+              const SingleActivator(LogicalKeyboardKey.escape): _keyboardBack,
               const SingleActivator(LogicalKeyboardKey.goBack): _keyboardBack,
             },
             child: scaffold,
@@ -2352,11 +2390,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(
-                Icons.play_arrow_rounded,
-                size: 17,
-                color: Colors.white,
-              ),
+              Icon(Icons.play_arrow_rounded, size: 17, color: Colors.white),
               SizedBox(width: 2),
               Text(
                 '刷剧',
@@ -2373,7 +2407,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ),
   );
 
-  Widget _catalog({required bool selectionInBody}) {
+  Widget _catalog({required bool selectionInBody, required bool active}) {
     final items = _visible;
     final television = AppLayout.isTelevision(context);
     return Column(
@@ -2581,24 +2615,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               // 混排），下面才是完整剧库。舞台只读本地缓存，
                               // 不发任何请求。
                               if (_stageVisible)
+                                // RepaintBoundary：舞台里有 PageView / 指示器 /
+                                // 多张海报，滚动下方剧库时不该跟着整块重绘。
                                 SliverToBoxAdapter(
-                                  child: DiscoverStage(
-                                    key: const ValueKey('discover-stage'),
-                                    billboard: _billboard,
-                                    billboardLabel: _billboardLabel,
-                                    billboardStartRank: _billboardStartRank,
-                                    categories: _categoryCards,
-                                    featured: _featured,
-                                    repository: widget.repository,
-                                    footerLabel: '全部剧集',
-                                    onOpen: _openDrama,
-                                    onPlay: (drama) =>
-                                        _openDrama(drama, resume: true),
-                                    onCategory: (entry) =>
-                                        _changeCategory(entry.id),
-                                    onEditCategories: _editStage,
-                                    onRefresh: () =>
-                                        _refreshStage(rotate: true),
+                                  child: RepaintBoundary(
+                                    child: DiscoverStage(
+                                      key: const ValueKey('discover-stage'),
+                                      billboard: _billboard,
+                                      billboardLabel: _billboardLabel,
+                                      billboardStartRank: _billboardStartRank,
+                                      categories: _categoryCards,
+                                      featured: _featured,
+                                      repository: widget.repository,
+                                      footerLabel: '全部剧集',
+                                      active: active,
+                                      onOpen: _stageOpen,
+                                      onPlay: _stagePlay,
+                                      onCategory: _stageCategory,
+                                      onEditCategories: _stageEditCategories,
+                                      onRefresh: _stageRefresh,
+                                    ),
                                   ),
                                 ),
                               SliverPadding(
@@ -2639,9 +2675,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                         : Text(
                                             '已经看到这里的全部剧集',
                                             style: TextStyle(
-                                              color: Theme.of(context)
-                                                  .colorScheme
-                                                  .onSurfaceVariant,
+                                              color: Theme.of(
+                                                context,
+                                              ).colorScheme.onSurfaceVariant,
                                               fontSize: 12,
                                             ),
                                           ),
@@ -2910,10 +2946,7 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
             tv
                 ? '共 ${widget.allSources.length} 个站源，可同时勾选多个聚合浏览'
                 : '可同时勾选多个站源聚合浏览',
-            style: TextStyle(
-              fontSize: 12,
-              color: colors.onSurfaceVariant,
-            ),
+            style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
           ),
           SizedBox(height: tv ? 16 : 8),
           ConstrainedBox(
@@ -2988,10 +3021,7 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
             '${group.name}，${group.sources.length} 个入口，'
             '${checked ? '已选' : '未选'}',
         child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: tv ? 10 : 8,
-            vertical: 8,
-          ),
+          padding: EdgeInsets.symmetric(horizontal: tv ? 10 : 8, vertical: 8),
           child: Row(
             children: [
               _checkBox(checked, tv),

@@ -39,7 +39,7 @@ class DiscoverCategory {
 ///
 /// 1. [DiscoverBillboard] —— 热榜前 5 部，大图 + 简介 + 自动轮播；
 /// 2. [DiscoverCategoryShelf] —— 分类入口宫格，点进去就是该分类的完整列表；
-/// 3. [DiscoverFeatured] —— 图文混排：一张通栏大卡 + 若干「小图 + 多行文字」。
+/// 3. [DiscoverFeatured] —— 图文混排：一排竖版海报 + 文字的信息行。
 ///
 /// 数据全部来自本地剧库缓存，**一次网络请求都不发**（见 `_ensureStage`）。
 class DiscoverStage extends StatelessWidget {
@@ -57,6 +57,7 @@ class DiscoverStage extends StatelessWidget {
     required this.onEditCategories,
     required this.onRefresh,
     required this.footerLabel,
+    this.active = true,
   });
 
   /// 热榜轮播的剧目（已按热度排好）。
@@ -84,72 +85,85 @@ class DiscoverStage extends StatelessWidget {
   /// 舞台末尾那条分隔线的文字，用来和下面的完整剧库区分开。
   final String footerLabel;
 
+  /// 发现页当前是否在前台（0.8.39 性能）：IndexedStack 里所有页都活着，
+  /// 切到别的 tab 后轮播定时器还每 6 秒翻页 + 重建整块卡，纯属白烧。
+  final bool active;
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (billboard.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: DiscoverBillboard(
-              key: const ValueKey('discover-billboard'),
-              items: billboard,
-              label: billboardLabel,
-              startRank: billboardStartRank,
-              repository: repository,
-              onOpen: onOpen,
-              onPlay: onPlay,
-              onRefresh: onRefresh,
+    // 桌面上整屏铺开会把「一张海报 + 一段文字」拉成一条很宽的空白带，
+    // 舞台限宽居中；下面的完整剧库网格仍然是整宽的。
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 860),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (billboard.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: DiscoverBillboard(
+                  key: const ValueKey('discover-billboard'),
+                  items: billboard,
+                  label: billboardLabel,
+                  startRank: billboardStartRank,
+                  repository: repository,
+                  onOpen: onOpen,
+                  onPlay: onPlay,
+                  onRefresh: onRefresh,
+                  active: active,
+                ),
+              ),
+            if (categories.isNotEmpty)
+              DiscoverCategoryShelf(
+                categories: categories,
+                repository: repository,
+                onTap: onCategory,
+                onEdit: onEditCategories,
+              ),
+            if (featured.isNotEmpty)
+              DiscoverFeatured(
+                items: featured,
+                repository: repository,
+                onOpen: onOpen,
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 24, 16, 6),
+              child: Row(
+                children: [
+                  Text(
+                    footerLabel,
+                    style: TextStyle(
+                      fontSize: 17,
+                      height: 1.1,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -.3,
+                      color: scheme.onSurface,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Container(
+                      height: 1,
+                      color: scheme.outlineVariant.withValues(alpha: .6),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        if (categories.isNotEmpty)
-          DiscoverCategoryShelf(
-            categories: categories,
-            repository: repository,
-            onTap: onCategory,
-            onEdit: onEditCategories,
-          ),
-        if (featured.isNotEmpty)
-          DiscoverFeatured(
-            items: featured,
-            repository: repository,
-            onOpen: onOpen,
-          ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 24, 16, 6),
-          child: Row(
-            children: [
-              Text(
-                footerLabel,
-                style: TextStyle(
-                  fontSize: 17,
-                  height: 1.1,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -.3,
-                  color: scheme.onSurface,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Container(
-                  height: 1,
-                  color: scheme.outlineVariant.withValues(alpha: .6),
-                ),
-              ),
-            ],
-          ),
+          ],
         ),
-      ],
+      ),
     );
   }
 }
 
-/// 热榜轮播：一张大卡装一部剧，6 秒自动翻页，也可以手滑。
+/// 热榜轮播：一张深色大卡装一部剧，6 秒自动翻页，也可以手滑。
 ///
-/// 卡面在窄屏是"整图铺满 + 底部压黑托字"，宽屏（桌面）是"左边文字 + 右边
-/// 2:3 海报"，两种都用同一套数据，不再像以前那样桌面/手机两套横幅。
+/// 0.8.39 起窄屏和宽屏统一是"左边 2:3 竖版海报 + 右边文字"——短剧封面本来就
+/// 是竖的，以前窄屏把整张图拉满压黑托字等于把素材横过来用。两种尺寸同一套
+/// 结构，不再像更早那样桌面/手机两套横幅。
 class DiscoverBillboard extends StatefulWidget {
   const DiscoverBillboard({
     super.key,
@@ -160,6 +174,7 @@ class DiscoverBillboard extends StatefulWidget {
     required this.onOpen,
     required this.onPlay,
     required this.onRefresh,
+    this.active = true,
   });
 
   final List<Drama> items;
@@ -176,6 +191,9 @@ class DiscoverBillboard extends StatefulWidget {
   /// 卡片右下角的「换一批」。
   final VoidCallback onRefresh;
 
+  /// 发现页是否在前台；false 时停掉自动翻页定时器。
+  final bool active;
+
   /// 自动翻页间隔：够看清简介，又不至于让人等。
   static const interval = Duration(seconds: 6);
 
@@ -184,40 +202,66 @@ class DiscoverBillboard extends StatefulWidget {
 }
 
 class _DiscoverBillboardState extends State<DiscoverBillboard> {
-  final _pages = PageController();
+  /// 无限轮播的起始页。
+  ///
+  /// 原来是有限 PageView + `animateToPage((index + 1) % length)`，翻到第 5 部
+  /// 回到第 1 部时会从右往左快速倒退滑过 4 页，看着很别扭。改成把索引取模
+  /// 的无限 PageView 后，永远只向前翻。基数取 1000 足够用户来回滑（没人会
+  /// 手动滑一千页），也让 `startPage` 是个不太大的数。
+  static const _loopBase = 1000;
+
+  late final PageController _pages;
   Timer? _timer;
   int _index = 0;
 
   /// 「换一批」图标的旋转圈数（`AnimatedRotation.turns`）。
   double _spin = 0;
 
+  /// 当前这批的第一页在虚拟索引里的位置（必须是 length 的倍数，
+  /// 这样 `index % length` 才能从 0 开始）。
+  int get _startPage =>
+      widget.items.isEmpty ? 0 : _loopBase * widget.items.length;
+
   @override
   void initState() {
     super.initState();
+    _pages = PageController(initialPage: _startPage);
     _arm();
   }
 
   @override
   void didUpdateWidget(covariant DiscoverBillboard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // 切走 / 切回发现页：停表 / 续表。IndexedStack 里的非当前页仍在树里，
+    // 不处理的话定时器每 6 秒还在翻页重建，白烧 CPU（0.8.39 性能）。
+    if (oldWidget.active != widget.active) {
+      if (widget.active) {
+        _arm();
+      } else {
+        _timer?.cancel();
+        _timer = null;
+      }
+    }
     final sameItems =
         oldWidget.items.length == widget.items.length &&
         (widget.items.isEmpty ||
             oldWidget.items.first.id == widget.items.first.id);
     if (sameItems) return;
+    // 换了一批：回到这批的第一页（跳转是瞬时的，用户看到的就是"换了内容"）。
     _index = 0;
-    if (_pages.hasClients) _pages.jumpToPage(0);
+    if (_pages.hasClients) _pages.jumpToPage(_startPage);
     _arm();
   }
 
   /// 重新计时。用户手滑之后也要调一次，否则刚滑到第 3 页就立刻被自动翻走。
   void _arm() {
     _timer?.cancel();
-    if (widget.items.length < 2) return;
+    // 后台页 / 只有一部时不启动定时器。
+    if (!widget.active || widget.items.length < 2) return;
     _timer = Timer.periodic(DiscoverBillboard.interval, (_) {
-      if (!mounted || !_pages.hasClients) return;
-      _pages.animateToPage(
-        (_index + 1) % widget.items.length,
+      if (!mounted || !_pages.hasClients || !widget.active) return;
+      // 无限 PageView：永远向前翻一页，不会出现倒退。
+      _pages.nextPage(
         duration: const Duration(milliseconds: 560),
         curve: Curves.easeInOutCubic,
       );
@@ -232,31 +276,40 @@ class _DiscoverBillboardState extends State<DiscoverBillboard> {
   }
 
   /// 「换一批」：点了转一圈，同时把舞台数据换掉。
+  ///
+  /// 视觉圆底保持 32，但外面套 44 的透明触控区——32 的点击目标在手机上
+  /// 太难点中（Material 建议至少 44）。
   Widget _refreshButton(BuildContext context) {
     return Tooltip(
       message: '换一批',
-      child: Material(
-        color: Colors.black.withValues(alpha: .34),
-        shape: const CircleBorder(),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          key: const ValueKey('discover-refresh'),
-          onTap: () {
-            setState(() => _spin += 1);
-            widget.onRefresh();
-          },
-          child: SizedBox(
-            width: 32,
-            height: 32,
-            child: Center(
-              child: AnimatedRotation(
-                turns: _spin,
-                duration: const Duration(milliseconds: 520),
-                curve: Curves.easeOutCubic,
-                child: Icon(
-                  Icons.refresh_rounded,
-                  size: 17,
-                  color: Colors.white.withValues(alpha: .92),
+      child: SizedBox(
+        width: 44,
+        height: 44,
+        child: Center(
+          child: Material(
+            color: Colors.black.withValues(alpha: .34),
+            shape: const CircleBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: const ValueKey('discover-refresh'),
+              onTap: () {
+                setState(() => _spin += 1);
+                widget.onRefresh();
+              },
+              child: SizedBox(
+                width: 32,
+                height: 32,
+                child: Center(
+                  child: AnimatedRotation(
+                    turns: _spin,
+                    duration: const Duration(milliseconds: 520),
+                    curve: Curves.easeOutCubic,
+                    child: Icon(
+                      Icons.refresh_rounded,
+                      size: 17,
+                      color: Colors.white.withValues(alpha: .92),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -272,30 +325,41 @@ class _DiscoverBillboardState extends State<DiscoverBillboard> {
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final wide = width >= 720;
-        // 窄屏最低 268：再矮一点标题占两行时就会挤到简介。
-        final height = wide ? 276.0 : (width * .78).clamp(268.0, 344.0);
+        // 0.8.39：短剧封面本来就是 2:3 竖版，轮播改成「竖版海报 + 文字」的
+        // 横向卡片，高度只要容得下一张海报就够了，不再整屏铺满。
+        // 桌面再给高一点（276）：258 时海报只有 156 宽，和右边 440 的文字列
+        // 比显得头轻脚重，右侧也空得更多。
+        final height = wide ? 276.0 : (width * .58).clamp(208.0, 224.0);
         return SizedBox(
           height: height,
           child: Stack(
             children: [
+              // 不设 itemCount = 无限循环，索引取模成 0..length-1。
               PageView.builder(
                 controller: _pages,
-                itemCount: widget.items.length,
                 onPageChanged: (index) {
-                  setState(() => _index = index);
+                  final length = widget.items.length;
+                  setState(() => _index = length == 0 ? 0 : index % length);
                   _arm();
                 },
-                itemBuilder: (context, index) =>
-                    _slide(context, widget.items[index], index, wide),
+                itemBuilder: (context, index) {
+                  final length = widget.items.length;
+                  final real = length == 0 ? 0 : index % length;
+                  return _slide(context, widget.items[real], real, height);
+                },
               ),
+              // 海报占了左边，指示点挪到卡片底部居中，才不会压在封面上。
               Positioned(
-                left: wide ? 42 : 34,
-                bottom: 16,
-                child: _dots(context),
+                left: 0,
+                right: 0,
+                bottom: 11,
+                child: Center(child: _dots(context)),
               ),
               // 「换一批」放在卡片右下角：顶栏在 360/390 的手机上已经挤不下
               // 第四个图标（加进去直接溢出），而这里左右两侧都是空的。
-              Positioned(right: 30, bottom: 14, child: _refreshButton(context)),
+              // 按钮外层是 44 的触控盒、圆底 32 居中，所以位置要比原来
+              // 往里收 6，圆底才还在原来的角上。
+              Positioned(right: 20, bottom: 3, child: _refreshButton(context)),
             ],
           ),
         );
@@ -303,7 +367,8 @@ class _DiscoverBillboardState extends State<DiscoverBillboard> {
     );
   }
 
-  Widget _dots(BuildContext context) {    if (widget.items.length < 2) return const SizedBox.shrink();
+  Widget _dots(BuildContext context) {
+    if (widget.items.length < 2) return const SizedBox.shrink();
     final scheme = Theme.of(context).colorScheme;
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -326,177 +391,129 @@ class _DiscoverBillboardState extends State<DiscoverBillboard> {
     );
   }
 
-  Widget _slide(BuildContext context, Drama drama, int index, bool wide) {
-    final radius = BorderRadius.circular(22);
+  /// 0.8.39：整张卡就是「竖版海报 + 文字」，窄屏宽屏同一套结构，只有尺寸不同。
+  /// 短剧封面本来就是竖的，以前窄屏把整张图拉满压字是在跟素材对着干。
+  Widget _slide(
+    BuildContext context,
+    Drama drama,
+    int index,
+    double cardHeight,
+  ) {
+    final wide = cardHeight > 240;
+    final compact = MediaQuery.sizeOf(context).width < 360;
+    final radius = BorderRadius.circular(20);
+    final posterHeight = cardHeight - 24;
+    final posterWidth = posterHeight * 2 / 3;
+    final intro = _intro(drama);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Material(
-        color: Colors.transparent,
+        color: const Color(0xFF1A1C23),
         borderRadius: radius,
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           key: ValueKey('billboard-${drama.id}'),
           onTap: () => widget.onOpen(drama),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              _StageBackdrop(
-                drama: drama,
-                repository: widget.repository,
-                dim: .08,
-              ),
-              // 上浅下深压到近黑：不管封面多亮，白字都读得出来。上半张尽量
-              // 留出画面，压暗集中在下半段文字区。
-              const DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Color(0x1A0A0B10),
-                      Color(0xA60A0B10),
-                      Color(0xEC0A0B10),
-                    ],
-                    stops: [0, .42, 1],
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // 桌面上把「海报 + 文字」这组整体居中，右侧才不是一大片空卡。
+                if (wide) const Spacer(),
+                // 刻意不用 `DramaCover`：它会画「共 N 集」角标和 VIP 标，
+                // 竖版海报上会糊成一片；舞台里一张 `DramaCover` 都不出现，
+                // 集成测试里「前 N 张海报同一行」的断言才不会被打乱。
+                SizedBox(
+                  width: posterWidth,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: .5),
+                          blurRadius: 16,
+                          offset: const Offset(0, 5),
+                        ),
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: _StageBackdrop(
+                        drama: drama,
+                        repository: widget.repository,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-              if (wide)
-                _wideSlide(context, drama, index)
-              else
-                _narrowSlide(context, drama, index),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// 窄屏：文字压在图上，底部留 40 给指示点。
-  Widget _narrowSlide(BuildContext context, Drama drama, int index) {
-    return Positioned(
-      left: 18,
-      right: 18,
-      bottom: 40,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _rankPill(context, index),
-          const SizedBox(height: 10),
-          Text(
-            drama.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 21,
-              height: 1.18,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -.4,
-            ),
-          ),
-          const SizedBox(height: 7),
-          _metaLine(context, drama, 11.5, .68),
-          if (_intro(drama).isNotEmpty) ...[
-            const SizedBox(height: 7),
-            Text(
-              _intro(drama),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: .58),
-                fontSize: 12,
-                height: 1.5,
-              ),
-            ),
-          ],
-          const SizedBox(height: 13),
-          _playButton(drama),
-        ],
-      ),
-    );
-  }
-
-  /// 宽屏：左文右图。海报按 2:3 立在右边，比整图铺满更像"作品页"。
-  Widget _wideSlide(BuildContext context, Drama drama, int index) {
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        Positioned(
-          right: 26,
-          top: 20,
-          bottom: 20,
-          child: AspectRatio(
-            aspectRatio: 2 / 3,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(14),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: .45),
-                    blurRadius: 26,
-                    offset: const Offset(0, 10),
-                  ),
-                ],
-              ),
-              // 刻意不用 `DramaCover`：它会画「共 N 集」角标，而集数已经在左边
-              // 的元信息里了；更重要的是整块舞台一张 `DramaCover` 都不出现，
-              // 集成测试里「前 N 张海报同一行」的网格断言才不会被舞台打乱。
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(14),
-                child: _StageBackdrop(
-                  drama: drama,
-                  repository: widget.repository,
-                ),
-              ),
-            ),
-          ),
-        ),
-        Positioned(
-          left: 26,
-          top: 20,
-          bottom: 20,
-          right: 212,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _rankPill(context, index),
-              const SizedBox(height: 12),
-              Text(
-                drama.title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 26,
-                  height: 1.16,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -.6,
-                ),
-              ),
-              const SizedBox(height: 8),
-              _metaLine(context, drama, 12, .66),
-              if (_intro(drama).isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(
-                  _intro(drama),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: .56),
-                    fontSize: 12.5,
-                    height: 1.5,
+                SizedBox(width: wide ? 18 : 13),
+                Flexible(
+                  // 必须在 Row 里占一份有界宽度，否则窄屏上文字会按无界宽度
+                  // 排版，直接溢出几十像素。宽屏时 flex 必须为 0：否则它会
+                  // 和两个 Spacer 平分剩余宽度，440 的定宽被压成 218。
+                  flex: wide ? 0 : 1,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      // 宽屏给文字列定宽，才不会按内容收缩成一小条、把
+                      // 「热度 60万」截成「热度 6…」。
+                      minWidth: wide ? 440 : 0,
+                      maxWidth: wide ? 440 : double.infinity,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _rankPill(context, index),
+                        SizedBox(height: wide ? 12 : 8),
+                        Text(
+                          drama.title,
+                          maxLines: wide ? 2 : 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: wide ? 23 : (compact ? 15.5 : 17),
+                            height: 1.15,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -.4,
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        // 窄屏文字区只有一百多宽，再塞「热度 60万」会被截成
+                        // 「热度 6…」；热榜角标本身已经说明排序依据，这里只留
+                        // 集数和分类。
+                        _metaLine(
+                          context,
+                          drama,
+                          wide ? 12 : 10.5,
+                          .62,
+                          showHeat: wide,
+                        ),
+                        if (intro.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            intro,
+                            maxLines: wide ? 3 : (compact ? 1 : 2),
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: .5),
+                              fontSize: wide ? 12 : 11,
+                              height: 1.45,
+                            ),
+                          ),
+                        ],
+                        const Spacer(),
+                        _playButton(drama),
+                        // 底下这条留给指示点和「换一批」，别让按钮压上去。
+                        const SizedBox(height: 32),
+                      ],
+                    ),
                   ),
                 ),
+                if (wide) const Spacer(),
               ],
-              const SizedBox(height: 14),
-              _playButton(drama),
-            ],
+            ),
           ),
         ),
-      ],
+      ),
     );
   }
 
@@ -536,9 +553,15 @@ class _DiscoverBillboardState extends State<DiscoverBillboard> {
     BuildContext context,
     Drama drama,
     double size,
-    double alpha,
-  ) {
-    final text = _meta(drama);
+    double alpha, {
+    bool showHeat = true,
+  }) {
+    final text = showHeat
+        ? _meta(drama)
+        : [
+            if (drama.episodes > 0) '共 ${drama.episodes} 集',
+            if (drama.category.trim().isNotEmpty) categoryName(drama.category),
+          ].join('  ·  ');
     if (text.isEmpty) return const SizedBox.shrink();
     return Text(
       text,
@@ -642,22 +665,29 @@ class DiscoverCategoryShelf extends StatelessWidget {
         LayoutBuilder(
           builder: (context, constraints) {
             final columns = constraints.maxWidth >= 620 ? 3 : 2;
-            final tile =
-                (constraints.maxWidth -
-                    32 -
-                    _gap * (columns - 1)) /
-                columns;
+            final full = constraints.maxWidth - 32;
+            final tile = (full - _gap * (columns - 1)) / columns;
+            // 最后一行不满时均分整行宽度（出图复核发现的）：3 个入口排 2 列、
+            // 5 个排 3 列都会在右下角留一块空格，看着像没排完。整行铺满之后
+            // 视觉上才是一块完整的宫格。
+            final count = categories.length;
+            final rows = (count / columns).ceil();
+            final lastCount = count - (rows - 1) * columns;
+            final lastWidth = lastCount == columns
+                ? tile
+                : (full - _gap * (lastCount - 1)) / lastCount;
+            final lastRowStart = (rows - 1) * columns;
             return Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Wrap(
                 spacing: _gap,
                 runSpacing: _gap,
                 children: [
-                  for (final entry in categories)
+                  for (var index = 0; index < count; index++)
                     SizedBox(
-                      width: tile,
+                      width: index >= lastRowStart ? lastWidth : tile,
                       height: _tileHeight,
-                      child: _tile(context, entry),
+                      child: _tile(context, categories[index]),
                     ),
                 ],
               ),
@@ -718,7 +748,9 @@ class DiscoverCategoryShelf extends StatelessWidget {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          '${entry.count} 部',
+                          // 用户勾了但本地还没缓存这一类的剧：给个入口文案，
+                          // 别显示「0 部」像坏了一样。
+                          entry.count > 0 ? '${entry.count} 部' : '去看看',
                           style: TextStyle(
                             color: Colors.white.withValues(alpha: .62),
                             fontSize: 11,
@@ -742,11 +774,11 @@ class DiscoverCategoryShelf extends StatelessWidget {
   }
 }
 
-/// 图文混排：第一张通栏大卡（图在上、文字在下），后面几张是「小图 + 多行
-/// 文字」的信息行，行间一条很淡的分隔线。
+/// 图文混排：一整列「竖版海报 + 文字」，第一条是强调卡，后面是信息行。
 ///
-/// 和轮播的区别是刻意的：轮播是"压在图上的标题"，这里是"图旁边的一段话"，
-/// 一整页才不会全是同一种卡片。
+/// 0.8.39：短剧封面是竖版的，上一版把第一张做成通栏横图，画面被拉成扁条，
+/// 和剧集本身的样子对不上。现在连轮播带这里都用 2:3 竖版海报配文字，
+/// 只是这一段的海报小一号、文字是深色排版，跟轮播那张深色大卡区分开。
 class DiscoverFeatured extends StatelessWidget {
   const DiscoverFeatured({
     super.key,
@@ -771,8 +803,9 @@ class DiscoverFeatured extends StatelessWidget {
           child: _lead(context, items.first),
         ),
         for (var index = 1; index < items.length; index++) ...[
+          // 和行的文字左边缘对齐（16 外边距 + 76 海报 + 12 间距）。
           Padding(
-            padding: const EdgeInsets.fromLTRB(88, 0, 16, 0),
+            padding: const EdgeInsets.fromLTRB(104, 0, 16, 0),
             child: Container(
               height: 1,
               color: scheme.outlineVariant.withValues(alpha: .45),
@@ -787,93 +820,107 @@ class DiscoverFeatured extends StatelessWidget {
     );
   }
 
+  /// 强调行：2:3 竖版海报 + 深色文字，配一张浅色底托住，
+  /// 和上面那张深色轮播卡拉开层次（不是同一种卡片连着堆两遍）。
   Widget _lead(BuildContext context, Drama drama) {
     final scheme = Theme.of(context).colorScheme;
-    final radius = BorderRadius.circular(16);
-    // 桌面这一张是整宽的通栏卡：148 的高度铺到 1000px 宽就成了 6.7:1 的窄条，
-    // 画面全被压扁，宽屏单独加高到 200。
-    final wide = MediaQuery.sizeOf(context).width >= 720;
+    final intro = _intro(drama);
     return Material(
-      color: scheme.surfaceContainerHigh,
-      borderRadius: radius,
+      color: scheme.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(16),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         key: ValueKey('featured-lead-${drama.id}'),
         onTap: () => onOpen(drama),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              height: wide ? 200 : 148,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  _StageBackdrop(drama: drama, repository: repository),
-                  const DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [Color(0x00000000), Color(0xE6000000)],
-                        stops: [.3, 1],
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    left: 14,
-                    right: 14,
-                    bottom: 11,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 104,
+                height: 156,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(11),
+                  child: _StageBackdrop(drama: drama, repository: repository),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 620),
+                  child: SizedBox(
+                    height: 156,
                     child: Column(
-                      mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        const SizedBox(height: 4),
                         Text(
                           drama.title,
-                          maxLines: 1,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
                             fontSize: 17,
-                            height: 1.15,
+                            height: 1.2,
                             fontWeight: FontWeight.w800,
                             letterSpacing: -.3,
+                            color: scheme.onSurface,
                           ),
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 7),
                         Text(
                           _meta(drama),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: Colors.white.withValues(alpha: .72),
                             fontSize: 11,
+                            color: scheme.primary,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
+                        const SizedBox(height: 10),
+                        Text(
+                          intro.isEmpty ? '点开看看这部剧。' : intro,
+                          maxLines: 4,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.5,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const Spacer(),
+                        Row(
+                          children: [
+                            Text(
+                              '查看详情',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: scheme.primary,
+                              ),
+                            ),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 15,
+                              color: scheme.primary,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
                       ],
                     ),
                   ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-              child: Text(
-                _intro(drama).isEmpty ? '点开看看这部剧。' : _intro(drama),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  height: 1.5,
-                  color: scheme.onSurfaceVariant,
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
+  /// 信息行：小一号的 2:3 竖版海报 + 标题 / 简介 / 元信息。
   Widget _row(BuildContext context, Drama drama) {
     final scheme = Theme.of(context).colorScheme;
     return InkWell(
@@ -886,11 +933,10 @@ class DiscoverFeatured extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             SizedBox(
-              width: 72,
-              height: 100,
+              width: 76,
+              height: 114,
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(11),
-                // 同上：舞台里不用 `DramaCover`，集数交给右边的元信息行。
+                borderRadius: BorderRadius.circular(10),
                 child: _StageBackdrop(drama: drama, repository: repository),
               ),
             ),
@@ -902,7 +948,7 @@ class DiscoverFeatured extends StatelessWidget {
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 620),
                   child: SizedBox(
-                    height: 100,
+                    height: 114,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -917,7 +963,7 @@ class DiscoverFeatured extends StatelessWidget {
                             color: scheme.onSurface,
                           ),
                         ),
-                        const SizedBox(height: 5),
+                        const SizedBox(height: 6),
                         Expanded(
                           child: Align(
                             alignment: Alignment.topLeft,

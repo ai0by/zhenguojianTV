@@ -70,12 +70,16 @@ class SourceSwitchPill extends StatelessWidget {
     final tv = television ?? AppLayout.isTelevision(context);
     final colors = Theme.of(context).colorScheme;
     final enabled = onPressed != null;
-    // 0.8.10：电视上只写「站源」两个字。
+    // 0.8.39：手机上也固定显示「站源」两个字。
     //
-    // 多站源时原来会拼成「黄果 · 红果 · 黄豆 3 源」这样的长串，顶栏宽度有限，
-    // 文字直接顶出胶囊边界（用户反馈"文字过多展示超范围"）。电视用户也不靠
-    // 这个名字区分站源——点进去就是站源设置页，所以固定显示「站源」最稳。
-    final displayLabel = tv ? '站源' : label;
+    // 原来手机显示当前站源名（「红果」），看起来像个静态标题/标签，用户
+    // 认不出这里其实是个下拉框（用户原话："不展示文字，本质是个下拉框，
+    // 就展示站源二字即可"）。固定成「站源」+ 下箭头，一眼就知道点这里选源；
+    // 当前选中的到底是哪个源，弹窗里的勾选状态看得见。
+    //
+    // 0.8.10 起电视上本来就是这么做的（多站源拼成「黄果 · 红果 · 黄豆 3 源」
+    // 会顶出胶囊），现在两端统一。`label` 仍然保留给无障碍朗读用。
+    const displayLabel = '站源';
     final pill = Container(
       // 用 minHeight + 内边距而不是固定 height：系统字体放大（textScale 2.0）
       // 时固定高度会把标题裁掉，minHeight 能自然长高。

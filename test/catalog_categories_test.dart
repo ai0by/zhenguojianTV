@@ -192,7 +192,15 @@ void main() {
       final repository = CategoryRepository();
       await mount(tester, repository, source: 'huangguoai');
       // 0.8.36：黄果三入口拆开，选中 AI 只拉 AI 自己，不再偷偷合并另两个。
-      expect(find.text('黄果AI'), findsOneWidget);
+      // 0.8.39：顶栏胶囊固定显示「站源」，当前站源名不再出现在胶囊里；
+      // 当前源确实是黄果AI 由下面的 `categoryRequests` 断言保证。
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('source-switch')),
+          matching: find.text('站源'),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('黄果剧场'), findsNothing);
       expect(find.text('黄果旧版'), findsNothing);
       expect(

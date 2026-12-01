@@ -145,10 +145,7 @@ void main() {
     // 2. 分类入口：三个分类各 6 部，都够 4 部，所以三张卡全上。
     expect(find.text('3 个入口'), findsOneWidget);
     for (final name in ['真人剧', '漫剧', 'AI 剧']) {
-      expect(
-        find.byKey(ValueKey('discover-category-$name')),
-        findsOneWidget,
-      );
+      expect(find.byKey(ValueKey('discover-category-$name')), findsOneWidget);
     }
 
     // 3. 图文混排：通栏大卡 + 信息行。
@@ -189,9 +186,7 @@ void main() {
       ('漫剧', 'comic_series', 'category:漫剧'),
       ('AI 剧', 'ai_series', 'category:AI 剧'),
     ]) {
-      await tester.tap(
-        find.byKey(ValueKey('discover-category-${entry.$1}')),
-      );
+      await tester.tap(find.byKey(ValueKey('discover-category-${entry.$1}')));
       await tester.pumpAndSettle();
 
       expect(
@@ -260,10 +255,7 @@ void main() {
   ) async {
     final repository = StageRepository();
     final store = await mount(tester, repository);
-    expect(
-      find.byKey(const ValueKey('discover-category-漫剧')),
-      findsOneWidget,
-    );
+    expect(find.byKey(const ValueKey('discover-category-漫剧')), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('catalog-categories-all')));
     await tester.pumpAndSettle();
@@ -279,16 +271,47 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('section-picker-done')));
     await tester.pumpAndSettle();
 
-    expect(
-      find.byKey(const ValueKey('discover-category-漫剧')),
-      findsNothing,
-    );
-    expect(
-      find.byKey(const ValueKey('discover-category-真人剧')),
-      findsOneWidget,
-    );
+    expect(find.byKey(const ValueKey('discover-category-漫剧')), findsNothing);
+    expect(find.byKey(const ValueKey('discover-category-真人剧')), findsOneWidget);
     expect(store.discoverSections, isNot(contains('漫剧')));
     expect(store.discoverSections.length, 2);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('explicitly picked categories all show up with a thin cache', (
+    tester,
+  ) async {
+    // 0.8.39 回归：站源菜单里每个分类本地都只有 2 部（不足 _minSectionItems）。
+    // 旧版先用 counts>=4 过滤候选，用户就算在「首页展示」里勾了三个，
+    // 最后也只剩一个达标分类 —— "不管怎么设置都只有一个分类"。
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await store.setSource('hongguo');
+    await store.setDiscoverSections(['真人剧', '漫剧', 'AI 剧']);
+    final repository = StageRepository(perCategory: 2);
+    await tester.pumpWidget(
+      DuanjuApp(
+        repository: repository,
+        store: store,
+        initialTab: 1,
+        feedPlayerFactory: () => Player(platformPlayer: ScriptedPlayer()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('3 个入口'), findsOneWidget);
+    for (final name in ['真人剧', '漫剧', 'AI 剧']) {
+      expect(
+        find.byKey(ValueKey('discover-category-$name')),
+        findsOneWidget,
+        reason: '$name 被用户勾了却没显示',
+      );
+    }
     expect(tester.takeException(), isNull);
   });
 
