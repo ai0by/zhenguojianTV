@@ -93,6 +93,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   late final VoidCallback _stageRefresh = () => _refreshStage(rotate: true);
   late final VoidCallback _stageEditCategories = _editStage;
 
+  /// 多选下载入口（0.8.40）：从顶栏挪到「全部剧集」标题行。
+  ///
+  /// 同样缓存成稳定引用；是否真正渲染由 build 时按当前状态判断
+  /// （推荐模式 / 能不能下载），条件变化时传 null 即可。
+  late final VoidCallback _stageSelect = () =>
+      setState(() => _selectionMode = true);
+
   /// 当前生效的拼音/首字母关键词（0.8.4），空串表示没在用拼音搜索。
   ///
   /// 单独存一份而不是复用 `_search.text`：用户敲完 `hjdnz` 之后可能又手动
@@ -126,8 +133,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// 轮播角标的文案（`热榜` / `新上线` / `推荐`），跟着 [_rankedBillboard] 一起算。
   String _billboardLabel = '推荐';
 
-  /// 轮播的完整候选池与当前窗口起点：点「换一批」就往后挪 5 部。
-  List<Drama> _billboardPool = const [];
+  /// 轮播当前窗口的起点：点「换一批」就往后挪 5 部。
+  ///
+  /// 候选池本身不再单独存字段（0.8.40 清理）：窗口是 `_ensureStage` 里
+  /// 现算的，存一份 pool 从来没人读。
   int _billboardOffset = 0;
 
   /// 角标编号的起点（1 基）。窗口挪到第 2 批就是 6。
@@ -386,18 +395,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       for (final entry in _displayCategories)
         if (entry.id.isNotEmpty && !entry.id.startsWith('app:')) entry,
     ];
-    var available = [
+    // 0.8.40：远端分类（`category:`）和本地分类（`local:`）都要进候选。
+    //
+    // 之前只收 `category:` 前缀的，用户勾的分类如果只在本地缓存里有
+    // （远端分类菜单没有这个名字，`CatalogBrowser` 会补成 `local:X`），
+    // 就会被下面的 `byName.containsKey(name)` 直接丢掉 —— 用户看到的是
+    // "首页展示勾了 6 个，舞台上只出来 3 个"。
+    final remote = [
       for (final entry in entries)
         if (entry.id.startsWith('category:')) entry,
     ];
-    if (available.isEmpty) {
-      if (!allowLocal) return; // 等分类菜单回来再建，别先钉成本地分类。
-      available = entries;
+    // 分类菜单还没回来时先别建舞台，否则会把 `local:` 钉成最终 id。
+    if (remote.isEmpty && !allowLocal) return;
+    if (entries.isEmpty) return;
+    // 远端排前面：同名时取远端，点进去走网络分类能拿到更全的列表；
+    // 按名字去重，否则同名分类在候选池里出现两次、宫格里出两张一样的卡。
+    final available = <CatalogCategory>[];
+    final seenNames = <String>{};
+    for (final entry in [...remote, ...entries]) {
+      if (seenNames.add(entry.name)) available.add(entry);
     }
-    if (available.isEmpty) return;
     _stageBuilt = true;
 
-    final byName = {for (final entry in available) entry.name: entry};
+    final byName = <String, CatalogCategory>{
+      for (final entry in available) entry.name: entry,
+    };
     // 优先沿用上次挑中的分类（VIP 开关重算时走这条路），否则用用户勾选，
     // 再否则自动挑——本次会话内固定，别每帧都换。
     //
@@ -482,7 +504,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
 
     setState(() {
-      _billboardPool = billboard.pool;
       _billboardOffset = start;
       _billboardStartRank = start + 1;
       _billboard = window;
@@ -591,7 +612,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _stageBuilt = false;
       _stageNames = const [];
       _billboard = const [];
-      _billboardPool = const [];
       _billboardOffset = 0;
       _billboardStartRank = 1;
       _categoryCards = const [];
@@ -1404,7 +1424,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _stageBuilt = false;
       _stageNames = const [];
       _billboard = const [];
-      _billboardPool = const [];
       _billboardOffset = 0;
       _billboardStartRank = 1;
       _categoryCards = const [];
@@ -1961,27 +1980,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   : null,
               icon: const Icon(Icons.sort_rounded),
             ),
-          if (constraints.maxWidth >= 360)
-            IconButton(
-              key: const ValueKey('open-rankings'),
-              tooltip: '榜单',
-              onPressed: widget.store.sources.isEmpty ? null : _openRankings,
-              icon: const Icon(Icons.leaderboard_outlined),
-            ),
-          // 多选下载（0.8.3）：电视上隐藏。
+          // 0.8.40：榜单和多选下载从顶栏挪走了。
           //
-          // 电视只适合"挑一部看"，批量下载 20 部短剧是手机/电脑的活；
-          // 而且选择模式的确认按钮在电视上要跨整个内容区去够，容易误触。
-          if (!_showRecommendations &&
-              constraints.maxWidth >= 360 &&
-              widget.store.canDownload &&
-              widget.repository.supportsDownloads)
-            IconButton(
-              key: const ValueKey('select-catalog-dramas'),
-              tooltip: '多选下载',
-              onPressed: () => setState(() => _selectionMode = true),
-              icon: const Icon(Icons.checklist_rounded),
-            ),
+          // 榜单 → 筛选条的第一个 chip（0.8.41 从"条右端描边胶囊"改过来，
+          // `open-rankings`）；多选下载 → 「全部剧集」标题行
+          // （`select-catalog-dramas`）。
+          // 顶栏从此只剩：站源胶囊 + 刷剧 + 搜索 + 更多（宽屏再加排序）。
           IconButton(
             key: const ValueKey('toggle-search'),
             tooltip: _searchVisible ? '收起搜索' : '搜索',
@@ -2012,10 +2016,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               _refreshCatalog();
             } else if (value == 'sort') {
               _chooseCatalogView();
-            } else if (value == 'rankings') {
-              _openRankings();
-            } else if (value == 'select') {
-              setState(() => _selectionMode = true);
             } else if (value == 'sources') {
               _manageSources();
             } else if (value == 'settings') {
@@ -2099,15 +2099,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             // 0.8.38：窄屏把「排序与筛选」从顶栏图标挪到这里，顶栏只留
             // 榜单 / 多选 / 搜索 / 更多。超窄屏（<360）本来就放不下榜单和多选，
             // 它们也一起收进来——保持原有兜底行为。
+            // 0.8.40：榜单和多选下载在页面里都有常驻入口了（分类条右端 /
+            // 「全部剧集」标题行），菜单里不再重复一份。
             if (_tab == _discoverIndex && !_showRecommendations) ...[
               if (narrow)
                 const PopupMenuItem(value: 'sort', child: Text('排序与筛选')),
-              if (constraints.maxWidth < 360) ...[
-                const PopupMenuItem(value: 'rankings', child: Text('榜单')),
-                if (widget.store.canDownload &&
-                    widget.repository.supportsDownloads)
-                  const PopupMenuItem(value: 'select', child: Text('多选下载')),
-              ],
             ],
             if (widget.repository.supportsSourceManagement)
               const PopupMenuItem(value: 'sources', child: Text('站源管理')),
@@ -2366,6 +2362,59 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ],
   );
 
+  /// 「全部剧集」标题行（0.8.40）。
+  ///
+  /// 原来它是 `DiscoverStage.footerLabel`，跟着舞台一起渲染 —— 舞台在搜索 /
+  /// 选分类 / 推荐模式下会隐藏，这一行也跟着消失。现在多选下载入口挂在这行
+  /// 右侧（用户要求"下载选择放在全部剧集处"），所以必须常驻。
+  ///
+  /// 限宽 860 居中，和舞台对齐；下面的剧库网格仍然整宽。
+  Widget _catalogHeader() {
+    final scheme = Theme.of(context).colorScheme;
+    final selectable =
+        !_showRecommendations &&
+        widget.store.canDownload &&
+        widget.repository.supportsDownloads;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 860),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 24, 16, 6),
+          child: Row(
+            children: [
+              Text(
+                '全部剧集',
+                style: TextStyle(
+                  fontSize: 17,
+                  height: 1.1,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -.3,
+                  color: scheme.onSurface,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Container(
+                  height: 1,
+                  color: scheme.outlineVariant.withValues(alpha: .6),
+                ),
+              ),
+              if (selectable) ...[
+                const SizedBox(width: 10),
+                StageAction(
+                  key: const ValueKey('select-catalog-dramas'),
+                  icon: Icons.checklist_rounded,
+                  label: '多选',
+                  onTap: _stageSelect,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   /// 「刷剧」主行动按钮（0.8.38）：品牌渐变胶囊，顶栏里唯一的强调色元素。
   ///
   /// 点按走 [_startFeed] 独立路由，返回键直接回发现页，不会在底层留下一个
@@ -2476,6 +2525,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           onCategory: _changeCategory,
           onRetry: () => _loadCategories(force: true),
           onEditSections: _editStage,
+          // 0.8.41：手机 / 桌面的榜单入口从"条右端的描边胶囊"改成筛选条的
+          // 第一个 chip（和分类 chip 同款圆角），电视仍用自己的
+          // `tv-catalog-rankings`。
+          onRankings: _openRankings,
+          rankingsEnabled: widget.store.sources.isNotEmpty,
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -2627,7 +2681,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                       categories: _categoryCards,
                                       featured: _featured,
                                       repository: widget.repository,
-                                      footerLabel: '全部剧集',
                                       active: active,
                                       onOpen: _stageOpen,
                                       onPlay: _stagePlay,
@@ -2637,6 +2690,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                     ),
                                   ),
                                 ),
+                              // 0.8.40：「全部剧集」标题行从舞台里搬出来，
+                              // 变成常驻 sliver —— 多选下载入口挂在这一行，
+                              // 而舞台在搜索 / 选分类 / 推荐模式下不出现，
+                              // 跟着舞台走会让多选入口时有时无。
+                              SliverToBoxAdapter(child: _catalogHeader()),
                               SliverPadding(
                                 padding: EdgeInsets.fromLTRB(
                                   padding,

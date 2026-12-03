@@ -56,7 +56,6 @@ class DiscoverStage extends StatelessWidget {
     required this.onCategory,
     required this.onEditCategories,
     required this.onRefresh,
-    required this.footerLabel,
     this.active = true,
   });
 
@@ -82,8 +81,10 @@ class DiscoverStage extends StatelessWidget {
   /// 「换一批」：换一组轮播（也顺带按最新缓存重算整块舞台）。
   final VoidCallback onRefresh;
 
-  /// 舞台末尾那条分隔线的文字，用来和下面的完整剧库区分开。
-  final String footerLabel;
+  /// 舞台末尾那条分隔线（原 `footerLabel`）0.8.40 搬到了 `home_screen`
+  /// 的 sliver 里。原因：多选下载入口挂在那一行右侧，而舞台在搜索 /
+  /// 选分类 / 推荐模式下不出现，跟着舞台走会让多选入口时有时无。
+  /// 现在那条「全部剧集」标题行是常驻的。
 
   /// 发现页当前是否在前台（0.8.39 性能）：IndexedStack 里所有页都活着，
   /// 切到别的 tab 后轮播定时器还每 6 秒翻页 + 重建整块卡，纯属白烧。
@@ -91,7 +92,6 @@ class DiscoverStage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     // 桌面上整屏铺开会把「一张海报 + 一段文字」拉成一条很宽的空白带，
     // 舞台限宽居中；下面的完整剧库网格仍然是整宽的。
     return Center(
@@ -128,30 +128,6 @@ class DiscoverStage extends StatelessWidget {
                 repository: repository,
                 onOpen: onOpen,
               ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 24, 16, 6),
-              child: Row(
-                children: [
-                  Text(
-                    footerLabel,
-                    style: TextStyle(
-                      fontSize: 17,
-                      height: 1.1,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -.3,
-                      color: scheme.onSurface,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Container(
-                      height: 1,
-                      color: scheme.outlineVariant.withValues(alpha: .6),
-                    ),
-                  ),
-                ],
-              ),
-            ),
           ],
         ),
       ),
@@ -1045,6 +1021,54 @@ class _StageHeader extends StatelessWidget {
             const Spacer(),
           ?action,
         ],
+      ),
+    );
+  }
+}
+
+/// 剧库标题行右侧的小动作胶囊（0.8.40）。
+///
+/// 尺寸和「调整」一致：图标 14 + 11.5 号字 + 半透明圆底，放在
+/// 「全部剧集」这条分隔线右边，不抢标题的视觉重量。
+class StageAction extends StatelessWidget {
+  const StageAction({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: Colors.transparent,
+      shape: const StadiumBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 5, 9, 5),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 14, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

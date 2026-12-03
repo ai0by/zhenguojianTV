@@ -155,24 +155,33 @@ void main() {
       );
       expect(find.byType(TextField), findsNothing);
       final coverTop = tester.getTopLeft(find.byType(DramaCover).first).dy;
-      expect(coverTop, lessThan(150));
+      // 0.8.40：「全部剧集」标题行从舞台内部搬到常驻 sliver —— 舞台不显示
+      // （本地缓存不足）时这行现在也在，多占约一行高度。320 那一组还带
+      // 2 倍字体，实测 169；390 / 1 倍字体是 151。断言本意是"首屏海报够
+      // 靠上"，按字体放大后的实际值放宽到 175 仍然钉得住。
+      expect(coverTop, lessThan(175));
       final switcher = find.byKey(const ValueKey('source-switch'));
       final rankings = find.byKey(const ValueKey('open-rankings'));
-      if (width >= 360) {
-        expect(rankings, findsOneWidget);
-        expect(
-          tester.getCenter(switcher).dy,
-          closeTo(tester.getCenter(rankings).dy, 2),
-        );
-      } else {
-        expect(rankings, findsNothing);
+      // 0.8.40：榜单从顶栏挪到分类条右端（`open-rankings` 这个 key 还在，
+      // 只是位置从 AppBar 换到了筛选条），所以两种宽度下它都应该存在。
+      expect(rankings, findsOneWidget);
+      // 顶栏这一行现在只剩：站源胶囊 + 刷剧 + 搜索 + 更多，站源和搜索
+      // 必然在同一行。
+      expect(
+        tester.getCenter(switcher).dy,
+        closeTo(
+          tester.getCenter(find.byKey(const ValueKey('toggle-search'))).dy,
+          2,
+        ),
+      );
+      if (width < 360) {
+        // 超窄屏仍有溢出菜单兜底（排序与筛选在里面）。
         final more = find.byTooltip('更多');
         expect(more, findsOneWidget);
         await tester.tap(more);
         await tester.pumpAndSettle();
-        final compactRankings = find.text('榜单');
-        expect(compactRankings, findsOneWidget);
-        Navigator.of(tester.element(compactRankings)).pop();
+        expect(find.text('设置与备份'), findsOneWidget);
+        Navigator.of(tester.element(find.text('设置与备份'))).pop();
         await tester.pumpAndSettle();
       }
       await tester.tap(find.byKey(const ValueKey('toggle-search')));

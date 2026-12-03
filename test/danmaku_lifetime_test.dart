@@ -1,5 +1,6 @@
 import 'package:duanju_app/danmaku_models.dart';
 import 'package:duanju_app/danmaku_overlay.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -90,5 +91,42 @@ void main() {
     );
     expect(flights, isNotEmpty);
     expect(flights.every((f) => f.lifetimeMs == danmakuLifetimeMs), isTrue);
+  });
+
+  test('密集段落不再被 4 行上限丢掉大半弹幕', () {
+    // 0.8.40 回归：弹幕层原来把行数硬 clamp 到 4 行，热门剧高潮段落
+    // （30 秒 120 条）实测只能排下 49 条，丢了近六成 —— 用户看到的就是
+    // "弹幕偶尔不出来"。放开到 8 行后能排下 97 条。
+    //
+    // 这里钉住"别退回 4 行"：同一批数据下 8 行的落地率必须明显高于 4 行。
+    final items = [
+      for (var i = 0; i < 120; i++)
+        DanmakuItem(id: '$i', text: '第$i条弹幕内容', timeMs: i * 250),
+    ];
+    int planned(int rows) => planDanmaku(
+      items,
+      width: 390,
+      rows: rows,
+      measure: (text) => 16.0 * text.runes.length,
+    ).length;
+
+    expect(planned(8), greaterThanOrEqualTo(90));
+    expect(planned(8), greaterThan(planned(4) + 30));
+  });
+
+  test('emoji 与文字分段渲染，emoji 略小一号', () {
+    // 官方表情是小图，跟文字同高；这边是展开后的 Unicode emoji，混在
+    // 白色描边字里基线会跳。切成单独 span 并缩到 0.92 倍。
+    const style = TextStyle(fontSize: 16, color: Color(0xFFFFFFFF));
+    final spans = danmakuSpans('哈哈哈😂这个[狗头]真的🐶', style);
+    expect(spans.length, greaterThan(1));
+    expect(spans.any((s) => s.style?.fontSize == 16), isTrue);
+    expect(
+      spans.any((s) => (s.style?.fontSize ?? 0) < 16),
+      isTrue,
+      reason: 'emoji 段应该被缩小',
+    );
+    // 拼回去文字不能丢。
+    expect(spans.map((s) => s.text).join(), '哈哈哈😂这个[狗头]真的🐶');
   });
 }

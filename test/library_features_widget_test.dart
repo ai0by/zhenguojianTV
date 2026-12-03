@@ -201,7 +201,13 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('select-catalog-dramas')));
+      // 0.8.40：多选入口从顶栏挪到「全部剧集」标题行右侧，要先滚到那里。
+      final selectEntry = find.byKey(
+        const ValueKey('select-catalog-dramas'),
+      );
+      await tester.ensureVisible(selectEntry);
+      await tester.pumpAndSettle();
+      await tester.tap(selectEntry);
       await tester.pump();
       await tester.tap(find.byKey(ValueKey(first.id)));
       await tester.tap(find.byKey(ValueKey(second.id)));

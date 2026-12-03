@@ -102,6 +102,34 @@ class StageRepository extends FixtureRepository {
   }
 }
 
+/// 远端分类菜单只有三个，但本地剧库里还有只在缓存里存在的分类。
+///
+/// 0.8.40 回归用：用户在「首页展示」里勾的这 3 个"本地分类"，以前会被
+/// `_ensureStage` 里"只收 `category:` 前缀"的过滤直接丢掉。
+class LocalOnlyRepository extends StageRepository {
+  LocalOnlyRepository({super.perCategory = 4});
+
+  static const localNames = ['都市', '逆袭', '甜宠'];
+
+  @override
+  Future<CatalogPage> cached(String source, {String category = ''}) async {
+    final base = await super.cached(source, category: category);
+    return CatalogPage([
+      ...base.items,
+      for (final name in localNames)
+        for (var index = 0; index < perCategory; index++)
+          Drama(
+            id: 'hongguo:local:$name:$index',
+            source: 'hongguo',
+            title: '$name第$index部',
+            category: name,
+            episodes: 30,
+            heat: '${(perCategory - index) * 8}万',
+          ),
+    ]);
+  }
+}
+
 void main() {
   Future<LocalStore> mount(
     WidgetTester tester,
@@ -152,6 +180,19 @@ void main() {
     expect(find.text('值得一看'), findsOneWidget);
 
     // 舞台末尾的分隔标题，用来和下面的完整剧库区分开。
+    // 0.8.40：这行从舞台里搬到了常驻 sliver，390×844 下在折叠线以下，
+    // 懒构建要滚一下才出现。页面里有两个 Scrollable（分类条横滑 + 主列表），
+    // 必须显式指定主列表那个。
+    await tester.scrollUntilVisible(
+      find.text('全部剧集'),
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byType(CustomScrollView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
     expect(find.text('全部剧集'), findsOneWidget);
     // 刷新（换一批）按钮必须在：顶栏在 390 宽上挤不下第四个图标，所以它挂在
     // 轮播卡右下角（0.8.38 用户要求"加一个刷新按钮"）。
@@ -306,6 +347,44 @@ void main() {
 
     expect(find.text('3 个入口'), findsOneWidget);
     for (final name in ['真人剧', '漫剧', 'AI 剧']) {
+      expect(
+        find.byKey(ValueKey('discover-category-$name')),
+        findsOneWidget,
+        reason: '$name 被用户勾了却没显示',
+      );
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('locally cached categories picked by the user still show up', (
+    tester,
+  ) async {
+    // 0.8.40 回归：远端分类菜单只有 真人剧 / 漫剧 / AI 剧 三个，本地剧库里
+    // 还有 都市 / 逆袭 / 甜宠 三个"只在缓存里存在"的分类。用户勾了 6 个，
+    // 旧版 `available` 只收 `category:` 前缀的远端分类，另外 3 个被
+    // `byName.containsKey(name)` 丢掉 —— "勾 6 个只显示 3 个"。
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await store.setSource('hongguo');
+    const picked = ['真人剧', '漫剧', 'AI 剧', '都市', '逆袭', '甜宠'];
+    await store.setDiscoverSections(picked);
+    await tester.pumpWidget(
+      DuanjuApp(
+        repository: LocalOnlyRepository(),
+        store: store,
+        initialTab: 1,
+        feedPlayerFactory: () => Player(platformPlayer: ScriptedPlayer()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('6 个入口'), findsOneWidget);
+    for (final name in picked) {
       expect(
         find.byKey(ValueKey('discover-category-$name')),
         findsOneWidget,

@@ -22,6 +22,55 @@ class DanmakuFlight {
   final int lifetimeMs;
 }
 
+/// 弹幕行与行之间的最小横向间距（0.8.40）。
+///
+/// 原来是 24px：手机上只有 4 行时看着还行，但行数放开到 8 行后 24px 会让
+/// 同屏能塞的条数少一半，密集段落看起来"没什么弹幕"。官方弹幕的横向
+/// 间距大约是半个字，12px 在 16px 字号下既不会叠字也不显稀。
+const _danmakuGap = 12.0;
+
+/// 同屏最多同时存在的弹幕条数（0.8.40）。
+///
+/// 原来 24 条是配合"只有 4 行"定的；行数放开后热点剧的高潮段落会被这条
+/// 卡住，表现为"这段弹幕突然没了"。
+const _danmakuMaxOnScreen = 40;
+
+/// 连续 emoji（含变体选择符 / 零宽连接符 / 国旗区段码）。
+///
+/// 官方 App 的表情是图片，Flutter 这边拿到的是 `expandDanmakuEmoji` 展开
+/// 出来的 Unicode emoji，混在白色描边文字里大小和基线都不一致，看着"怪"。
+/// 单独切出来用略小一号的字号渲染，彩色 emoji 自己带色、不加描边，
+/// 视觉上更接近官方那种"小图标"。
+final _danmakuEmojiRun = RegExp(
+  r'[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}'
+  r'\u{FE0F}\u{200D}\u{1F1E6}-\u{1F1FF}]+',
+  unicode: true,
+);
+
+List<TextSpan> danmakuSpans(String text, TextStyle style) {
+  final spans = <TextSpan>[];
+  var index = 0;
+  for (final match in _danmakuEmojiRun.allMatches(text)) {
+    if (match.start > index) {
+      spans.add(
+        TextSpan(text: text.substring(index, match.start), style: style),
+      );
+    }
+    final size = style.fontSize ?? 16;
+    spans.add(
+      TextSpan(
+        text: match.group(0),
+        style: style.copyWith(fontSize: size * .92),
+      ),
+    );
+    index = match.end;
+  }
+  if (index < text.length) {
+    spans.add(TextSpan(text: text.substring(index), style: style));
+  }
+  return spans;
+}
+
 List<DanmakuFlight> planDanmaku(
   List<DanmakuItem> items, {
   required double width,
@@ -40,7 +89,7 @@ List<DanmakuFlight> planDanmaku(
       maxLifetimeMs < minLifetimeMs) {
     return const [];
   }
-  final lanes = List<DanmakuFlight?>.filled(rows.clamp(1, 4), null);
+  final lanes = List<DanmakuFlight?>.filled(rows.clamp(1, 8), null);
   final sorted = items.toList()..sort((a, b) => a.timeMs.compareTo(b.timeMs));
   final seen = <String>{};
   final flights = <DanmakuFlight>[];
@@ -58,7 +107,7 @@ List<DanmakuFlight> planDanmaku(
                   item.timeMs - flight.item.timeMs < flight.lifetimeMs,
             )
             .length >=
-        24) {
+        _danmakuMaxOnScreen) {
       continue;
     }
     final runes = item.text.runes;
@@ -80,7 +129,7 @@ List<DanmakuFlight> planDanmaku(
       final initialGap =
           (width + previous.width) * gap / previous.lifetimeMs -
               previous.width;
-      if (initialGap < 24) return false;
+      if (initialGap < _danmakuGap) return false;
       // 退场前本条不能追上上一条；按各自速度算重叠期末尾的间距。
       final overlapMs = math.min(
         (previous.lifetimeMs - gap).toDouble(),
@@ -91,7 +140,7 @@ List<DanmakuFlight> planDanmaku(
       final previousSpeed = (width + previous.width) / previous.lifetimeMs;
       final currentSpeed = (width + size) / flightLifetime;
       final endGap = initialGap + (previousSpeed - currentSpeed) * overlapMs;
-      return endGap >= 24;
+      return endGap >= _danmakuGap;
     });
     if (lane < 0) continue;
     final flight = DanmakuFlight(item, text, lane, size, flightLifetime);
@@ -160,15 +209,26 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
           );
           final fontSize = widget.spacious ? 26.0 : width < 600 ? 16.0 : 20.0;
           final scaler = MediaQuery.textScalerOf(context);
-          final rowHeight = scaler.scale(fontSize) * 1.5;
-          final rows = ((height * .55 - 8) / rowHeight).floor().clamp(0, 4);
+          final rowHeight = scaler.scale(fontSize) * 1.45;
+          // 0.8.40：原来硬 clamp 到 4 行，竖屏弹幕只占屏幕上方 14%，
+          // 密集段落里绝大部分弹幕在 lane 判定那步就被丢掉了 —— 用户看到
+          // 的就是"弹幕偶尔不出来"。官方红果竖屏大约铺 6–8 行，这里放开到 8。
+          final rows = ((height * .55 - 8) / rowHeight).floor().clamp(0, 8);
+          // 0.8.40：字体加粗一档，投影改四向实心描边。
+          //
+          // 原来的 w600 + blurRadius 3 的投影在视频画面上糊成一团虚边，
+          // 用户反馈"字体有点怪"。官方是白色粗体 + 黑色硬描边，这里用四个
+          // 方向各 1px、零模糊的阴影模拟，边缘清晰、字也立得住。
           final style = TextStyle(
             fontSize: fontSize,
-            fontWeight: FontWeight.w600,
+            fontWeight: FontWeight.w700,
             color: Colors.white,
             height: 1.2,
             shadows: const [
-              Shadow(color: Colors.black, blurRadius: 3, offset: Offset(1, 1)),
+              Shadow(color: Color(0xCC000000), offset: Offset(-1, 0)),
+              Shadow(color: Color(0xCC000000), offset: Offset(1, 0)),
+              Shadow(color: Color(0xCC000000), offset: Offset(0, -1)),
+              Shadow(color: Color(0xCC000000), offset: Offset(0, 1)),
             ],
           );
           return Center(
@@ -208,7 +268,9 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
                         maxLifetimeMs: widget.maxLifetimeMs,
                         measure: (text) {
                           final painter = TextPainter(
-                            text: TextSpan(text: text, style: style),
+                            text: TextSpan(
+                              children: danmakuSpans(text, style),
+                            ),
                             textDirection: TextDirection.ltr,
                             textScaler: scaler,
                             maxLines: 1,
@@ -385,8 +447,8 @@ class _DanmakuMotionState extends State<_DanmakuMotion>
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: _motion,
     child: RepaintBoundary(
-      child: Text(
-        widget.flight.text,
+      child: Text.rich(
+        TextSpan(children: danmakuSpans(widget.flight.text, widget.style)),
         style: widget.style,
         textScaler: widget.scaler,
         textDirection: TextDirection.ltr,

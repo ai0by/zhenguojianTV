@@ -99,12 +99,20 @@ class SourceSwitchPill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            icon ?? (tv ? Icons.live_tv_rounded : Icons.dns_rounded),
-            size: tv ? 18 : 17,
-            color: enabled ? colors.primary : colors.onSurfaceVariant,
-          ),
-          SizedBox(width: tv ? 8 : 7),
+          // 0.8.40：手机上去掉前置图标。
+          //
+          // 原来放的是 `Icons.dns_rounded`（服务器机柜），17px 下就是一块
+          // 灰方块，用户反馈"站源处仍显示一个框"——看着像占位符，反而把
+          // 「站源」两个字压没了。现在只留文字 + 下箭头，一眼就是下拉框。
+          // 电视保留图标：遥控器焦点环里有个图形锚点更好认。
+          if (tv) ...[
+            Icon(
+              icon ?? Icons.live_tv_rounded,
+              size: 18,
+              color: enabled ? colors.primary : colors.onSurfaceVariant,
+            ),
+            const SizedBox(width: 8),
+          ],
           Flexible(
             child: Text(
               displayLabel,

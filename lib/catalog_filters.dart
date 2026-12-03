@@ -27,6 +27,8 @@ class CatalogFilters extends StatefulWidget {
     this.error,
     this.trailing,
     this.onEditSections,
+    this.onRankings,
+    this.rankingsEnabled = true,
   });
 
   final List<CatalogCategory> categories;
@@ -40,6 +42,16 @@ class CatalogFilters extends StatefulWidget {
 
   /// 打开「首页展示分类」多选面板（0.8.38）。为空则不显示这个入口。
   final VoidCallback? onEditSections;
+
+  /// 榜单入口（0.8.41）：做成筛选条的**第一个 chip**。
+  ///
+  /// 0.8.40 它是个描边胶囊挂在筛选条最右端，和分类 chip 不同款，像硬贴
+  /// 上去的异物（用户原话"放在那太难看"）。改成同款 chip 后视觉统一，
+  /// 又比塞进「分类」面板里少一层点击。为空则不显示。
+  final VoidCallback? onRankings;
+
+  /// 榜单入口是否可点（没有站源时置灰）。
+  final bool rankingsEnabled;
 
   @override
   State<CatalogFilters> createState() => _CatalogFiltersState();
@@ -117,6 +129,11 @@ class _CatalogFiltersState extends State<CatalogFilters> {
         padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
         child: Row(
           children: [
+            // 0.8.41：榜单和分类并排钉在左边（用户要的版式），分类 chips
+            // 在右边单独横滑 —— 两个入口永远可见，不会被滑走。
+            if (widget.onRankings != null) _rankingsChip(context),
+            _allCategoriesButton(context),
+            const SizedBox(width: 8),
             Expanded(
               // 右端渐隐：暗示"右边还有分类可以滑"，比硬切一刀干净。
               child: ShaderMask(
@@ -153,31 +170,70 @@ class _CatalogFiltersState extends State<CatalogFilters> {
               ),
             if (widget.trailing != null) widget.trailing!,
             const SizedBox(width: 4),
-            _allCategoriesButton(context),
-            const SizedBox(width: 4),
           ],
         ),
       ),
     );
   }
 
-  /// 右侧固定的「分类」入口：打开底部面板看全部分类。
+  /// 榜单入口 chip（0.8.41）。
   ///
-  /// 用描边而不是填充底：这条导航条整体是"轻"的（chips 都是描边胶囊），
-  /// 这里跟着描边才不会变成一个抢眼的实心块；只有当前选中了具体分类时
-  /// 才点亮成品牌色，提示"筛选已生效"。
+  /// 用户选定的版式：**强调色描边 + 淡强调色底 + 强调色图标文字**，和右边
+  /// 的「分类」并排。所以它不能和分类 chips 一样是灰描边——那样只是个多了
+  /// 图标的普通 chip，认不出是"另一个维度的入口"。
+  Widget _rankingsChip(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final enabled = widget.rankingsEnabled;
+    final accent = enabled
+        ? scheme.primary
+        : scheme.onSurfaceVariant.withValues(alpha: .38);
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: ChoiceChip(
+        key: const ValueKey('open-rankings'),
+        avatar: Icon(Icons.leaderboard_rounded, size: 15, color: accent),
+        label: const Text('榜单'),
+        selected: false,
+        showCheckmark: false,
+        visualDensity: VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: const StadiumBorder(),
+        side: BorderSide(
+          color: enabled
+              ? scheme.primary.withValues(alpha: .55)
+              : scheme.outlineVariant.withValues(alpha: .5),
+        ),
+        backgroundColor: enabled
+            ? scheme.primary.withValues(alpha: .12)
+            : Colors.transparent,
+        labelStyle: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: accent,
+        ),
+        onSelected: enabled ? (_) => widget.onRankings?.call() : null,
+      ),
+    );
+  }
+
+  /// 左侧固定的「分类」入口：打开底部面板看全部分类。
+  ///
+  /// 0.8.41 起改成**淡填充胶囊**（原来是描边）：它现在和强调色的「榜单」
+  /// 并排成一组，两个都该读作"按钮"而不是"筛选 chip"；描边会让它混进
+  /// 右边的分类 chip 里。当前选中了具体分类时再点亮成品牌色。
   Widget _allCategoriesButton(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final hasFilter = widget.category.isNotEmpty && widget.category != 'all';
+    final foreground = hasFilter ? scheme.primary : scheme.onSurface;
     return Material(
       color: hasFilter
           ? scheme.primary.withValues(alpha: .14)
-          : Colors.transparent,
+          : scheme.onSurface.withValues(alpha: .07),
       shape: StadiumBorder(
         side: BorderSide(
           color: hasFilter
               ? scheme.primary.withValues(alpha: .55)
-              : scheme.outline.withValues(alpha: .7),
+              : Colors.transparent,
         ),
       ),
       clipBehavior: Clip.antiAlias,
@@ -192,7 +248,7 @@ class _CatalogFiltersState extends State<CatalogFilters> {
               Icon(
                 Icons.grid_view_rounded,
                 size: 15,
-                color: hasFilter ? scheme.primary : scheme.onSurfaceVariant,
+                color: foreground,
               ),
               const SizedBox(width: 4),
               Text(
@@ -200,7 +256,7 @@ class _CatalogFiltersState extends State<CatalogFilters> {
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
-                  color: hasFilter ? scheme.primary : scheme.onSurfaceVariant,
+                  color: foreground,
                 ),
               ),
             ],
