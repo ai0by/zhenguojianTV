@@ -13,17 +13,18 @@ import (
 )
 
 // medusaStatus 是 x-medusa 消息字段 21 —— 服务端用它判别请求来自哪套 SDK 档位，
-// 会随官方版本切换（历史：377 模拟器 / 369 真机 / 312 官方 7.4.5.32）。
+// 会随官方版本切换（历史：377 模拟器 / 369 真机 / 312 旧版 7.4.5.32）。
 // 服务端只接受当前档位的值，带错值一律 HTTP 200 + 0 字节，且不区分签名对错。
 //
 // 做成运行时可改（atomic）有两个用途：
 //  1. 远程签名档热更新：不下发代码，只切换这个状态字与同档常量；
 //  2. 真网 A/B 探针：一次编译内对比多个候选值。
 //
-// 默认 312 与 0.8.34 一致，未配置时行为不变。
+// 2026-12-04 起默认 369（真机状态字）。312 已被服务端静默拒绝，见
+// defaultSigningProfile 的注释与真网 A/B 结论。
 var medusaStatus atomic.Int64
 
-func init() { medusaStatus.Store(312) }
+func init() { medusaStatus.Store(369) }
 
 // MedusaStatus 返回当前 x-medusa 字段 21 的状态字。
 func MedusaStatus() int64 { return medusaStatus.Load() }

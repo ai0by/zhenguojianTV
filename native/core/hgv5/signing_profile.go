@@ -62,8 +62,12 @@ type SigningProfile struct {
 	QueryTS     bool   `json:"queryTs"`     // query 是否带 ts
 }
 
-// 默认档：与 0.8.34 取流实现逐字节一致（gorgon 0x40/0x01、medusa21=312、
+// 默认档：与 0.8.34 取流实现逐字节一致（gorgon 0x40/0x01、medusa21=369、
 // field24 的 un_h=11、license 646637794）。这样未下发远程配置时行为完全不变。
+//
+// 2026-12-04：medusa21 从 312 改为 369。服务端 11-23 起只认真机状态字 369，
+// 312（7.4.5.32 旧值）会让取流恒回 HTTP 200 + 空正文。真网 A/B 实测：
+// 同一集 312 六秒空 model，369 一点四秒拿到真实地址（openhongguo v0.4.1 同结论）。
 var defaultSigningProfile = SigningProfile{
 	Name:        "current",
 	License:     "646637794",
@@ -74,7 +78,7 @@ var defaultSigningProfile = SigningProfile{
 	SDKCode:     0x040a0300,
 	GorgonHi:    0x40,
 	GorgonLo:    0x01,
-	Medusa21:    312,
+	Medusa21:    369,
 	Field24:     `{"cmr":16777216,"cmr2":16777216,"un_h":11,"vpn":0,"kd":0,"dyn":"","do":1,"tk":true}`,
 	DeviceTag7:  0,
 	Envelope:    "official", // 2026-11-25 起服务端只认完整画像

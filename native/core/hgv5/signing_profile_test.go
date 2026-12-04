@@ -15,7 +15,7 @@ func TestSigningProfileDefaultMatchesLegacyHardcode(t *testing.T) {
 	if p.SignKey != "b23c2a470a20d105dc3f8c4438f8272ed46d6c89ffdcdedd5108698d26e9489d" {
 		t.Fatal("默认档 signKey 漂移")
 	}
-	if p.Medusa21 != 312 || p.Path != "/novel/player/multi_video_model/player/v1" || !p.GzipBody || p.DeviceLevel != 1 || p.DrScene != "player" {
+	if p.Medusa21 != 369 || p.Path != "/novel/player/multi_video_model/player/v1" || !p.GzipBody || p.DeviceLevel != 1 || p.DrScene != "player" {
 		t.Fatalf("默认档线格式漂移：%+v", p)
 	}
 	if p.DeviceTag7 != 0 {
@@ -49,7 +49,7 @@ func TestApplySigningProfileRoundTrip(t *testing.T) {
 	if err := SelectSigningProfile("current"); err != nil {
 		t.Fatal(err)
 	}
-	if ActiveSigningProfile().Name != defaultSigningProfile.Name || MedusaStatus() != 312 {
+	if ActiveSigningProfile().Name != defaultSigningProfile.Name || MedusaStatus() != 369 {
 		t.Fatal("切回默认档失败")
 	}
 }
