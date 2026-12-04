@@ -23,4 +23,4 @@ jobs:
           HONGGUO_LIVE_PROBE: '1'
           HONGGUO_PROBE_DUMP: '1'
         run: |
-          go test ./core -run 'TestHongguoLiveProbeDetailTmp|TestHongguoLiveProbePlaybackTmp' -v -count=1 -timeout 25m
+          go test ./core -run 'TestHongguoLiveProbeMedusaTmp' -v -count=1 -timeout 25m
