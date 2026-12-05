@@ -53,6 +53,13 @@ const hongguoDeviceRegisterTimeout = 6 * time.Second
 // 直接把上次的错误抛给用户，避免"点一次播、转 36 秒、再点还转 36 秒"。
 const hongguoDeviceRetryCooldown = 2 * time.Minute
 
+// hongguoDeviceResetCooldown 是「风控换设备」的最小间隔。
+//
+// 详情是逐部调用的：一次列表里十几部同时回 110001 时，如果每部都换设备，
+// 就是十几发注册连发 —— 实测短时间连续注册会直接回 HTTP 444，等于把
+// 唯一的恢复手段也打掉。15 秒内只换一台，其余请求用当前设备重试。
+const hongguoDeviceResetCooldown = 15 * time.Second
+
 // errHongguoDeviceUnregistered 表示游客设备没注册成功。
 //
 // 这种情况下取流接口必然返回空正文，公开片源与网页链路也只会给 10 秒预告
@@ -312,4 +319,23 @@ func (downloader *Downloader) resetHongguoDevice(ctx context.Context) error {
 	client.deviceErr = nil
 	client.mu.Unlock()
 	return downloader.ensureHongguoDevice(ctx)
+}
+
+// resetHongguoDeviceThrottled 是风控场景下的换设备，带频率限制。
+//
+// 返回 true 表示这次**真的**换了设备（调用方可以立刻重发一次）；
+// 返回 false 表示还在冷却期内、设备没动（重发没有意义，别浪费预算）。
+// 冷却只按「尝试换」计时，注册失败也算一次，避免注册接口抖动时被连续打。
+func (downloader *Downloader) resetHongguoDeviceThrottled(ctx context.Context) (bool, error) {
+	client := downloader.hongguoClient()
+	client.mu.Lock()
+	cooling := !client.deviceResetAfter.IsZero() && time.Now().Before(client.deviceResetAfter)
+	if !cooling {
+		client.deviceResetAfter = time.Now().Add(hongguoDeviceResetCooldown)
+	}
+	client.mu.Unlock()
+	if cooling {
+		return false, nil
+	}
+	return true, downloader.resetHongguoDevice(ctx)
 }

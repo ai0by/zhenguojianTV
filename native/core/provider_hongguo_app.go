@@ -95,6 +95,10 @@ type hongguoAppClient struct {
 	// 直接返回上次的错误，用户立刻看到原因而不是转圈。
 	deviceRetryAfter time.Time
 	deviceErr        error
+	// deviceResetAfter 限制「风控换设备」的频率（见 resetHongguoDeviceThrottled）。
+	// 详情是逐部调用的，一次「列表全 110001」会连发十几部，不做节流就会
+	// 打出十几发设备注册，实测那样会直接回 HTTP 444。
+	deviceResetAfter time.Time
 	baseURL          string
 	state            hongguoCatalogState
 	details          map[string]hongguoDetailEntry
@@ -205,6 +209,21 @@ func hongguoCatalogHasMore(state *hongguoCatalogState) bool {
 	return false
 }
 
+// errHongguoRiskControl 是服务端**风控**拒绝（实测业务码 110001）。
+//
+// 它既不是签名失配（那回 403 或空正文），也不是内容下架：2026-12-05 实测，
+// 同一台设备连发 6 部详情全部 110001（2.7 秒内全失败），几秒后同一份代码
+// 再跑 5/6 正常；上一轮 6 部里也有 2 部 110001、换设备救回 1 部。
+// 也就是说这是**概率性状态**，换域名 / 换设备就能过，不能当终态直接返回。
+var errHongguoRiskControl = errors.New("红果 App 接口触发风控")
+
+// hongguoRiskControlCodes 是实测「换维度能救」的风控业务码。
+//
+// 只放实测过的：110001（video_detail 概率性拒绝）。其它非 0 码
+// （会话失效、内容下架、参数错）仍是终态 —— 重试只会白烧预算，
+// 还会把目录侧「丢掉失效会话再重来」的恢复路径拖慢。
+var hongguoRiskControlCodes = map[string]bool{"110001": true}
+
 func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, path string, extra url.Values, payload any) (map[string]any, error) {
 	// 这条链路的所有重试都由自己管，因此不参与 host 级封禁统计
 	// （红果 App 接口的 4xx 基本是签名随机失配，不是站点封禁）。
@@ -290,6 +309,12 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 	// 403 / 网络错误保持短抖动（0.8.21 实测 403 换一套签名立即重试通常就过，
 	// 它不落在失败窗里）。
 	emptyRetry := false
+	// 风控（110001）单独计数：它和空正文共用同一条「换域名 → 换 device_id →
+	// 退避」的恢复阶梯，但预算要分开 —— 空正文在已注册设备上有 5 次，
+	// 风控 3 次足够（实测第 2 次基本就过），再多只会拖长首屏等待。
+	riskCount := 0
+	riskBudget := 3
+	riskRetry := false
 	// 0.8.24：**空正文两次就换备用域名**。
 	//
 	// 上游按域名做灰度：主域对某台设备持续回空正文时，备用域往往还是通的
@@ -308,7 +333,7 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 			// 身份，每次只留 250ms 间隔。实测这条路比"原地跨窗退避"快得多 ——
 			// 空正文几乎都是「这个身份或这个域名被拒」，换掉就通，等没用。
 			wait := providerQuickRetryDelay()
-			if emptyRetry {
+			if emptyRetry || riskRetry {
 				if !usedFallback {
 					activeBase = "https://" + hongguoAppFallbackHost
 					usedFallback = true
@@ -320,8 +345,8 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 						query.Set("device_id", deviceID)
 					}
 				} else {
-					// 域名和身份都换过了还空 → 才开始跨窗退避
-					wait = hongguoAppRetryDelay(emptyCount)
+					// 域名和身份都换过了还失败 → 才开始跨窗退避
+					wait = hongguoAppRetryDelay(emptyCount + riskCount)
 				}
 			}
 			select {
@@ -331,6 +356,7 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 			}
 		}
 		emptyRetry = false
+		riskRetry = false
 		request, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(activeBase, "/")+path, bytes.NewReader(body))
 		if err != nil {
 			return nil, err
@@ -423,7 +449,19 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 		}
 		code := firstNonEmpty(mapString(result, "code", "Code", "status_code"), mapString(nestedMap(result, "BaseResp"), "StatusCode"))
 		if code != "" && code != "0" {
-			// 非 0 的 code 是**真的业务结果**（会话失效、内容下架、被限流），
+			// 风控码（实测 110001）是概率性状态：同一份代码同一台设备，
+			// 一分钟内可能 6/6 全拒、也可能 5/6 正常。它和空正文一样靠
+			// 「换域名 / 换 device_id」恢复，所以走同一条阶梯，只是预算更小。
+			if hongguoRiskControlCodes[code] {
+				lastErr = fmt.Errorf("%w（%s）", errHongguoRiskControl, truncate(code, 20))
+				riskCount++
+				riskRetry = true
+				if riskCount >= riskBudget {
+					return nil, lastErr
+				}
+				continue
+			}
+			// 其它非 0 的 code 是**真的业务结果**（会话失效、内容下架、被限流），
 			// 不是签名失配 —— 签名那一发失败时服务端回的是 403 或空正文，
 			// 那两条已经在上面重试过了。所以这里不重试：重试既救不回来，又会
 			// 让目录侧"丢掉失效会话再重来"这条恢复路径多绕两圈。

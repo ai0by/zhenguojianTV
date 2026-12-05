@@ -47,7 +47,17 @@ func (downloader *Downloader) hongguoAppDetail(ctx context.Context, seriesID str
 	pending := &hongguoDetailCall{done: make(chan struct{})}
 	client.pending[seriesID] = pending
 	client.mu.Unlock()
-	result, err := downloader.hongguoAppRequest(ctx, http.MethodPost, "/novel/player/video_detail/v1/", nil, map[string]any{"series_id": seriesID})
+	payload := map[string]any{"series_id": seriesID}
+	result, err := downloader.hongguoAppRequest(ctx, http.MethodPost, "/novel/player/video_detail/v1/", nil, payload)
+	if err != nil && errors.Is(err, errHongguoRiskControl) {
+		// 请求内已经换过域名和 device_id 仍被判风控：换一台**真注册过的**
+		// 设备再来一次。2026-12-05 实测，110001 的两部里这样救回一部；
+		// 而整批 6/6 被拒时，几分钟后同样的代码自己就恢复了 —— 说明它
+		// 不是终态，值得花这一发。冷却期内不重发（见 throttled）。
+		if reset, resetErr := downloader.resetHongguoDeviceThrottled(ctx); reset && resetErr == nil {
+			result, err = downloader.hongguoAppRequest(ctx, http.MethodPost, "/novel/player/video_detail/v1/", nil, payload)
+		}
+	}
 	var entry hongguoDetailEntry
 	if err == nil {
 		entry, err = parseHongguoAppDetail(result, seriesID)
