@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 0.8.10：同 drawable/launch_background.xml，v21 用同一份浅色底。 -->
+<!-- 0.8.41：同 drawable/launch_background.xml，v21 用同一份白底。 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@color/splash_background" />
 </layer-list>

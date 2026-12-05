@@ -8,8 +8,15 @@ import 'package:duanju_app/tv_splash.dart';
 
 import 'fixtures.dart';
 
+/// 从开屏里取图标 widget 用的图片源。
+ImageProvider<Object>? splashImageProvider(WidgetTester tester) {
+  final images = tester.widgetList<Image>(find.byType(Image));
+  if (images.isEmpty) return null;
+  return images.first.image;
+}
+
 void main() {
-  testWidgets('TV 开屏渲染自绘深色开屏，不再用浅色位图', (tester) async {
+  testWidgets('TV 开屏是白底 + 应用图标，不再是深色光晕', (tester) async {
     final ready = ValueNotifier<bool>(false);
     await tester.pumpWidget(
       AppLayout(
@@ -20,13 +27,17 @@ void main() {
       ),
     );
 
-    // TV 自绘开屏在树上：应用名 + 标语 + 明确的加载提示。
     expect(find.byType(TvSplashSurface), findsOneWidget);
     expect(find.text('正在准备片库…'), findsOneWidget);
-    expect(find.text('好片随心看'), findsOneWidget);
+
+    // 白底：开屏最外层的 DecoratedBox 必须是 splashCanvas。
+    final canvas = tester
+        .widgetList<DecoratedBox>(find.byType(DecoratedBox))
+        .where((box) => box.decoration == const BoxDecoration(color: splashCanvas));
+    expect(canvas, isNotEmpty, reason: '开屏底色必须是白底');
   });
 
-  testWidgets('手机开屏也用同一套自绘品牌开屏，不再弹旧位图', (tester) async {
+  testWidgets('手机开屏与 TV 完全同源', (tester) async {
     final ready = ValueNotifier<bool>(false);
     await tester.pumpWidget(
       AppLayout(
@@ -37,10 +48,39 @@ void main() {
       ),
     );
 
-    // 0.8.36：手机和 TV 完全统一，旧成品位图的分支已删除。
     expect(find.byType(TvSplashSurface), findsOneWidget);
     expect(find.text('正在准备片库…'), findsOneWidget);
-    expect(find.text('好片随心看'), findsOneWidget);
+  });
+
+  // 0.8.41：图标图里已经写着「真果鉴TV」，下面再写一遍就是重复。
+  // 用户对上一版的评价是"有点丑"，名字重两遍是主因之一。
+  testWidgets('开屏不再在图标下面重复一遍应用名', (tester) async {
+    final ready = ValueNotifier<bool>(false);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppSplash(ready: ready, child: const SizedBox.expand()),
+      ),
+    );
+
+    expect(find.text(appName), findsNothing, reason: '应用名只出现在图标图里');
+    expect(find.text('好片随心看'), findsNothing, reason: '上一版的标语已删除');
+  });
+
+  // 预载与渲染必须是同一个 provider，否则缓存键不一致，图标会被解码两次。
+  testWidgets('开屏图标走 splashIconProvider，与预载同一个源', (tester) async {
+    final ready = ValueNotifier<bool>(false);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppSplash(ready: ready, child: const SizedBox.expand()),
+      ),
+    );
+
+    final provider = splashImageProvider(tester);
+    expect(provider, isNotNull);
+    expect(provider, splashIconProvider());
+    final resize = provider! as ResizeImage;
+    expect((resize.imageProvider as AssetImage).assetName, splashIconAsset);
+    expect(splashIconAsset, 'assets/brand/app_icon.png');
   });
 
   testWidgets('开屏里不再引用 assets/splash 下的旧位图', (tester) async {
@@ -86,8 +126,8 @@ void main() {
     );
     final backdrop = tester
         .widgetList<ColoredBox>(find.byType(ColoredBox))
-        .where((box) => box.color == const Color(0xFF0D0E13));
-    expect(backdrop, isNotEmpty, reason: '底色要与原生 launch_background 一致');
+        .where((box) => box.color == splashCanvas);
+    expect(backdrop, isNotEmpty, reason: '底色要与原生 launch_background 一致（白底）');
   });
 
   testWidgets('初始化失败页也不再复用旧开屏视觉', (tester) async {

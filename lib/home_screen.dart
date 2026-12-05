@@ -1928,10 +1928,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     BuildContext context,
     BoxConstraints constraints,
   ) {
-    // 0.8.38：窄屏顶栏只留「榜单 / 搜索 / 更多」三个动作，排序和多选收进
-    // 溢出菜单。之前手机上顶栏一次摆 5~6 个图标，配合左边两个胶囊挤成一片，
-    // 用户评价"像一坨"。宽屏（平板 / 桌面）仍有足够空间，保持全展开。
-    final narrow = constraints.maxWidth < 480;
+    // 0.8.38：窄屏顶栏只留「搜索 / 更多」两个动作，排序和多选收进页面内。
+    // 之前手机上顶栏一次摆 5~6 个图标，配合左边两个胶囊挤成一片，
+    // 用户评价"像一坨"。0.8.41 起排序与筛选也搬进「全部剧集」标题行，
+    // 顶栏不再按宽度分叉。
     return [
       if (_selectionMode) ...[
         TextButton(
@@ -1969,23 +1969,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             icon: const Icon(Icons.sync_rounded),
           ),
         if (_tab == _discoverIndex) ...[
-          if (!_showRecommendations && constraints.maxWidth >= 360 && !narrow)
-            IconButton(
-              tooltip: '排序与筛选 · ${widget.store.catalogView.sort.label}',
-              onPressed: _chooseCatalogView,
-              color:
-                  widget.store.catalogView.sort != CatalogSort.source ||
-                      widget.store.catalogView.release.isNotEmpty
-                  ? Theme.of(context).colorScheme.primary
-                  : null,
-              icon: const Icon(Icons.sort_rounded),
-            ),
-          // 0.8.40：榜单和多选下载从顶栏挪走了。
-          //
-          // 榜单 → 筛选条的第一个 chip（0.8.41 从"条右端描边胶囊"改过来，
-          // `open-rankings`）；多选下载 → 「全部剧集」标题行
-          // （`select-catalog-dramas`）。
-          // 顶栏从此只剩：站源胶囊 + 刷剧 + 搜索 + 更多（宽屏再加排序）。
+          // 0.8.41：排序与筛选从顶栏（以及窄屏的溢出菜单）搬到「全部剧集」
+          // 标题行，做成常驻胶囊 `open-catalog-view`。顶栏只留搜索 / 更多，
+          // 手机和宽屏的顶栏结构终于一致了。
           IconButton(
             key: const ValueKey('toggle-search'),
             tooltip: _searchVisible ? '收起搜索' : '搜索',
@@ -2014,8 +2000,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           onSelected: (value) {
             if (value == 'update') {
               _refreshCatalog();
-            } else if (value == 'sort') {
-              _chooseCatalogView();
             } else if (value == 'sources') {
               _manageSources();
             } else if (value == 'settings') {
@@ -2101,10 +2085,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             // 它们也一起收进来——保持原有兜底行为。
             // 0.8.40：榜单和多选下载在页面里都有常驻入口了（分类条右端 /
             // 「全部剧集」标题行），菜单里不再重复一份。
-            if (_tab == _discoverIndex && !_showRecommendations) ...[
-              if (narrow)
-                const PopupMenuItem(value: 'sort', child: Text('排序与筛选')),
-            ],
+            // 0.8.41：排序与筛选也搬到「全部剧集」标题行（`open-catalog-view`），
+            // 溢出菜单里不再留这一项 —— 否则同一功能两处入口，窄屏还会多一层。
             if (widget.repository.supportsSourceManagement)
               const PopupMenuItem(value: 'sources', child: Text('站源管理')),
             const PopupMenuItem(value: 'users', child: Text('用户管理')),
@@ -2324,10 +2306,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
         // PiP 时不包 CallbackShortcuts：Esc 要留给 WindowsPip 退出小窗，
         // 不能被这里的「返回上一页」吃掉。
-        if (pip || !television && !_selectionMode) return scaffold;
+        if (pip) return scaffold;
+        // 0.8.41：**外层结构必须与是否多选无关**。
+        //
+        // 以前非多选时直接 `return scaffold`，进多选才套 PopScope +
+        // CallbackShortcuts —— 一进多选，整棵 Scaffold 子树被重建，
+        // CustomScrollView 的 ScrollPosition 跟着丢（没有 PageStorageKey），
+        // 表现就是「点一下多选，列表跳回顶部」。现在两种状态包同样的两层，
+        // 只改 canPop，滚动位置不再受影响。
         return PopScope(
           // 电视（0.8.1）：所有返回都先交给 `_televisionBack` 逐层退让。
-          // 手机保持原行为：不在选择模式时直接交给系统退出。
+          // 手机：不在多选时直接交给系统退出。
           canPop: !_selectionMode && !television,
           onPopInvokedWithResult: (didPop, result) {
             if (didPop) return;
@@ -2362,24 +2351,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ],
   );
 
-  /// 「全部剧集」标题行（0.8.40）。
+  /// 「全部剧集」标题行（0.8.40；0.8.41 起钉在顶部，并接管排序与筛选）。
   ///
   /// 原来它是 `DiscoverStage.footerLabel`，跟着舞台一起渲染 —— 舞台在搜索 /
   /// 选分类 / 推荐模式下会隐藏，这一行也跟着消失。现在多选下载入口挂在这行
   /// 右侧（用户要求"下载选择放在全部剧集处"），所以必须常驻。
+  ///
+  /// 0.8.41：
+  /// - 变成 `SliverPersistentHeader(pinned: true)` —— 滑过之后「全部剧集」这一行
+  ///   停在顶部不动，用户在多选/排序时始终看得见入口；
+  /// - 排序与筛选从顶栏图标 / 溢出菜单搬到这里，做成常驻胶囊（当前排序直接
+  ///   写在按钮上，筛选生效时点亮品牌色）。
   ///
   /// 限宽 860 居中，和舞台对齐；下面的剧库网格仍然整宽。
   Widget _catalogHeader() {
     final scheme = Theme.of(context).colorScheme;
     final selectable =
         !_showRecommendations &&
+        !_selectionMode &&
         widget.store.canDownload &&
         widget.repository.supportsDownloads;
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 860),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 24, 16, 6),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Row(
             children: [
               Text(
@@ -2399,16 +2395,131 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   color: scheme.outlineVariant.withValues(alpha: .6),
                 ),
               ),
+              const SizedBox(width: 8),
+              _catalogViewChip(),
               if (selectable) ...[
-                const SizedBox(width: 10),
-                StageAction(
-                  key: const ValueKey('select-catalog-dramas'),
-                  icon: Icons.checklist_rounded,
-                  label: '多选',
-                  onTap: _stageSelect,
-                ),
+                const SizedBox(width: 6),
+                _selectDramasChip(),
               ],
             ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 标题行固定高度：随字体缩放自适应，避免大字号下被裁。
+  double _catalogHeaderExtent(BuildContext context) {
+    final scaler = MediaQuery.textScalerOf(context);
+    final title = scaler.scale(17) * 1.1;
+    // 胶囊 = 图标/文字行高 + 上下各 5 的内边距 + 1px 描边。
+    final chip = max(scaler.scale(11.5) * 1.35, 14) + 12;
+    return max(title, chip) + 18;
+  }
+
+  /// 窄屏 / 大字号时按钮只留图标，避免标题行溢出。
+  bool get _denseCatalogHeader {
+    final scaled = MediaQuery.textScalerOf(context).scale(11.5);
+    return MediaQuery.sizeOf(context).width < 360 || scaled > 17;
+  }
+
+  /// 排序与筛选入口（0.8.41：从顶栏 / 溢出菜单搬到「全部剧集」旁边）。
+  ///
+  /// 常态是淡填充胶囊，显示当前排序（默认「默认顺序」）；排序非默认或筛了
+  /// 剧集状态时整颗点亮品牌色，用户一眼能看出"列表被改过"。
+  Widget _catalogViewChip() {
+    final scheme = Theme.of(context).colorScheme;
+    final view = widget.store.catalogView;
+    final filtered = view.release.isNotEmpty;
+    final active = view.sort != CatalogSort.source || filtered;
+    final dense = _denseCatalogHeader;
+    final label = filtered && view.sort == CatalogSort.source
+        ? '已筛选'
+        : view.sort.label;
+    final foreground = active ? scheme.primary : scheme.onSurfaceVariant;
+    return Material(
+      key: const ValueKey('open-catalog-view'),
+      color: Colors.transparent,
+      shape: const StadiumBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: _chooseCatalogView,
+        child: Ink(
+          decoration: BoxDecoration(
+            color: active
+                ? scheme.primary.withValues(alpha: .12)
+                : scheme.onSurface.withValues(alpha: .07),
+            borderRadius: BorderRadius.circular(999),
+            border: active
+                ? Border.all(color: scheme.primary.withValues(alpha: .5))
+                : null,
+          ),
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: dense ? 7 : 9, vertical: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.tune_rounded, size: 14, color: foreground),
+                if (!dense) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: foreground,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 多选下载入口（0.8.40：从顶栏挪到「全部剧集」标题行）。
+  ///
+  /// 0.8.41：和排序胶囊同一套视觉；点它只切换选择态，**不动滚动位置**。
+  Widget _selectDramasChip() {
+    final scheme = Theme.of(context).colorScheme;
+    final dense = _denseCatalogHeader;
+    return Material(
+      key: const ValueKey('select-catalog-dramas'),
+      color: Colors.transparent,
+      shape: const StadiumBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: _stageSelect,
+        child: Ink(
+          decoration: BoxDecoration(
+            color: scheme.onSurface.withValues(alpha: .07),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: dense ? 7 : 9, vertical: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.checklist_rounded,
+                  size: 14,
+                  color: scheme.onSurfaceVariant,
+                ),
+                if (!dense) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    '多选',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
       ),
@@ -2694,7 +2805,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               // 变成常驻 sliver —— 多选下载入口挂在这一行，
                               // 而舞台在搜索 / 选分类 / 推荐模式下不出现，
                               // 跟着舞台走会让多选入口时有时无。
-                              SliverToBoxAdapter(child: _catalogHeader()),
+                              // 0.8.41：改成 pinned —— 滑过之后这一行停在顶部，
+                              // 多选 / 排序入口始终在手边。
+                              SliverPersistentHeader(
+                                pinned: true,
+                                delegate: _CatalogHeaderDelegate(
+                                  extent: _catalogHeaderExtent(context),
+                                  background:
+                                      Theme.of(context).scaffoldBackgroundColor,
+                                  divider: Theme.of(
+                                    context,
+                                  ).colorScheme.outlineVariant,
+                                  child: _catalogHeader(),
+                                ),
+                              ),
                               SliverPadding(
                                 padding: EdgeInsets.fromLTRB(
                                   padding,
@@ -2855,6 +2979,50 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _catalogTile(items[index], focusNode: node, onFocus: onFocus),
     );
   }
+}
+
+/// 「全部剧集」标题行的吸顶 sliver（0.8.41）。
+///
+/// 高度固定（随字体缩放由 [_HomeScreenState._catalogHeaderExtent] 算），
+/// 内容滚到它下面时铺一层不透明底色，否则海报会从标题后面透出来；
+/// `overlapsContent` 为真时补一条细分割线，滚动状态一眼可辨。
+class _CatalogHeaderDelegate extends SliverPersistentHeaderDelegate {
+  _CatalogHeaderDelegate({
+    required this.extent,
+    required this.background,
+    required this.divider,
+    required this.child,
+  });
+
+  final double extent;
+  final Color background;
+  final Color divider;
+  final Widget child;
+
+  @override
+  double get minExtent => extent;
+
+  @override
+  double get maxExtent => extent;
+
+  @override
+  Widget build(BuildContext context, double shrinkOffset, bool overlaps) =>
+      DecoratedBox(
+        decoration: BoxDecoration(
+          color: background,
+          border: overlaps
+              ? Border(bottom: BorderSide(color: divider, width: 1))
+              : null,
+        ),
+        child: child,
+      );
+
+  @override
+  bool shouldRebuild(covariant _CatalogHeaderDelegate old) =>
+      old.extent != extent ||
+      old.background != background ||
+      old.divider != divider ||
+      old.child != child;
 }
 
 /// 站源选择弹窗（0.6.11 新增）。

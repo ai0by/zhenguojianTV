@@ -1,0 +1,182 @@
+import 'package:duanju_app/home_screen.dart';
+import 'package:duanju_app/local_store.dart';
+import 'package:duanju_app/main.dart';
+import 'package:duanju_app/models.dart';
+import 'package:duanju_app/tv_splash.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'fixtures.dart';
+
+/// 0.8.41 的发现页交互回归：
+/// 1. 开屏从第一帧就在，不再"先黑几秒"；
+/// 2. 「全部剧集」标题行吸顶；
+/// 3. 点「多选」不再把列表拉回顶部；
+/// 4. 排序与筛选搬到标题行（`open-catalog-view`）。
+class _ManyDramasRepository extends FixtureRepository {
+  _ManyDramasRepository() {
+    cachedPages['hongguo'] = CatalogPage(
+      [
+        for (var index = 0; index < 60; index++)
+          Drama(
+            id: 'hongguo:$index',
+            source: 'hongguo',
+            title: '合成剧集 $index',
+            episodes: 2,
+          ),
+      ],
+      page: 1,
+      hasMore: false,
+    );
+  }
+
+  @override
+  bool get supportsDownloads => true;
+
+  @override
+  Future<CatalogPage> catalog(
+    String source, {
+    int page = 1,
+    String query = '',
+    String category = '',
+    bool force = false,
+  }) async => cachedPages[source] ?? CatalogPage([]);
+}
+
+void main() {
+  void viewport(WidgetTester tester, Size size, {double scale = 1}) {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = scale;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+  }
+
+  Future<LocalStore> create() async {
+    SharedPreferences.setMockInitialValues({});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await store.setSource('hongguo');
+    return store;
+  }
+
+  Future<void> mount(WidgetTester tester) async {
+    final store = await create();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          repository: _ManyDramasRepository(),
+          store: store,
+          initialTab: 1,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+  }
+
+  ScrollPosition positionOf(WidgetTester tester) => tester
+      .state<ScrollableState>(
+        find
+            .descendant(
+              of: find.byType(CustomScrollView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      )
+      .position;
+
+  testWidgets('开屏第一帧就在，初始化完成后才淡出', (tester) async {
+    viewport(tester, const Size(390, 844));
+    SharedPreferences.setMockInitialValues({});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    final ready = ValueNotifier<bool>(false);
+
+    await tester.pumpWidget(
+      DuanjuApp(
+        repository: FixtureRepository(),
+        bootstrapError: '合成初始化失败',
+        shellReady: ready,
+      ),
+    );
+    await tester.pump();
+
+    // 初始化还没完成：开屏已经在画（品牌动画 + 加载条），而不是纯黑。
+    expect(find.byType(TvSplashSurface), findsOneWidget);
+    expect(find.text('正在准备片库…'), findsOneWidget);
+
+    ready.value = true;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1200));
+    // 0.8.41：白底开屏淡出改成 320ms（原来是 240ms），这里要多等一点。
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(TvSplashSurface), findsNothing);
+    expect(find.text('初始化失败'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('全部剧集标题行滚过之后吸在顶部', (tester) async {
+    viewport(tester, const Size(390, 844));
+    await mount(tester);
+
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -900));
+    await tester.pump();
+    final pinnedTop = tester.getTopLeft(find.text('全部剧集')).dy;
+    expect(pinnedTop, lessThan(120));
+
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -400));
+    await tester.pump();
+    expect(
+      tester.getTopLeft(find.text('全部剧集')).dy,
+      closeTo(pinnedTop, .5),
+      reason: '吸顶后继续滚动，标题行不能跟着走',
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('点「多选」不改变列表位置', (tester) async {
+    viewport(tester, const Size(390, 844));
+    await mount(tester);
+
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -700));
+    await tester.pump();
+    final before = positionOf(tester).pixels;
+    expect(before, greaterThan(0));
+
+    await tester.tap(find.byKey(const ValueKey('select-catalog-dramas')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(
+      positionOf(tester).pixels,
+      closeTo(before, .5),
+      reason: '进入多选只切换状态，不能重建滚动视图导致跳回顶部',
+    );
+    expect(find.byKey(const ValueKey('cancel-catalog-selection')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('排序与筛选入口在标题行，点击打开面板', (tester) async {
+    viewport(tester, const Size(390, 844));
+    await mount(tester);
+
+    final entry = find.byKey(const ValueKey('open-catalog-view'));
+    expect(entry, findsOneWidget);
+    await tester.tap(entry);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('排序与筛选'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('320 宽 + 2 倍字体下标题行不溢出', (tester) async {
+    viewport(tester, const Size(320, 640), scale: 2);
+    await mount(tester);
+    expect(tester.takeException(), isNull);
+    expect(find.text('全部剧集'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+}

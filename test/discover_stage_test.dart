@@ -179,6 +179,11 @@ void main() {
     // 3. 图文混排：通栏大卡 + 信息行。
     expect(find.text('值得一看'), findsOneWidget);
 
+    // 舞台是读本地缓存的，不该为此多发目录请求。
+    // 0.8.41：断言放在滚动之前 —— 「全部剧集」标题行改成吸顶后，
+    // scrollUntilVisible 的行程会顺带触发正常的翻页（page 2），
+    // 那是列表分页而不是舞台在打目录接口。
+    expect(repository.pages, [1]);
     // 舞台末尾的分隔标题，用来和下面的完整剧库区分开。
     // 0.8.40：这行从舞台里搬到了常驻 sliver，390×844 下在折叠线以下，
     // 懒构建要滚一下才出现。页面里有两个 Scrollable（分类条横滑 + 主列表），
@@ -197,8 +202,6 @@ void main() {
     // 刷新（换一批）按钮必须在：顶栏在 390 宽上挤不下第四个图标，所以它挂在
     // 轮播卡右下角（0.8.38 用户要求"加一个刷新按钮"）。
     expect(find.byKey(const ValueKey('discover-refresh')), findsOneWidget);
-    // 舞台是读本地缓存的，不该为此多发目录请求。
-    expect(repository.pages, [1]);
     expect(tester.takeException(), isNull);
   });
 

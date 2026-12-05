@@ -7,12 +7,12 @@
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
     </style>
-    <!-- 0.8.36：开屏改为深色自绘（与首页同色），冷启动这一屏也用深色底 +
-         浅色状态栏图标，否则白字一闪再切到深色开屏，观感很跳。 -->
+    <!-- 0.8.41：开屏改为白底应用图标，冷启动这一屏也用白底 +
+         深色状态栏图标，否则白底上压着一排白字，什么都看不见。 -->
     <style name="LaunchTheme" parent="AppSystemBarTheme">
         <item name="android:windowBackground">@drawable/launch_background</item>
-        <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
     </style>
     <style name="NormalTheme" parent="AppSystemBarTheme" />
 </resources>

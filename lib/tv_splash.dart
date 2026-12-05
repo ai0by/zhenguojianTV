@@ -1,24 +1,32 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 import 'app_build.dart';
 
-/// 品牌开屏（TV 0.8.34 引入，0.8.36 起手机也统一用它）。
+/// 品牌开屏（0.8.41 重做：白底 + 应用图标本身）。
 ///
-/// 为什么彻底不再用 assets/splash/splash_phone.jpg / splash_tv.jpg：
-/// - 那两张是浅色底（#FEF5F5 / #FDF7F7），而手机竖滑流与 TV 首页都是深色主题，
-///   开屏淡出时从白跳到黑，观感很跳；
-/// - 1920×1080 的位图用 BoxFit.cover 铺到各种电视比例（含过扫描）上，
-///   logo 显得小、边缘被裁，看起来像"一张小图被强行拉大"；
-/// - 只有一条 96×2 的加载线，电视远距离观看几乎看不见。
+/// ## 视觉
+/// 用户对 0.8.34 那版深色橙光晕开屏的评价是"有点丑"，并要求"换成我们已有
+/// 图标的风格，白底风格"。所以这里直接**复用应用图标本身**（`assets/brand/
+/// app_icon.png`，白底 + 红色胶片 logo + 「真果鉴TV」+ 红色波浪），不再自造
+/// 一套光晕视觉：
+/// - 纯白底 + 一层静态暖光，图标作为圆角卡片居中浮起；
+/// - 图标里已经有应用名，所以**下面不再重复打一遍 appName**（0.8.34 那版
+///   在 logo 图下面又写了一次「真果鉴TV」，名字重了两遍，是"丑"的主因之一）；
+/// - 图标下方只有一条细进度线和一行灰色提示，克制、干净。
 ///
-/// 这一版与 Windows 开屏同源（深色底 + 品牌橙光晕 + 位图 logo），按屏幕宽度
-/// 自动切「大屏 / 窄屏」两套尺寸：电视居中放大、远距离可辨；手机缩小留白，
-/// 不再有那张浅色成品图。深色底直接衔接主界面，不再有深浅跳变。
+/// ## 流畅度（本次重点）
+/// 0.8.34 那版每帧 `AnimatedBuilder` 重建**整棵 Stack**：全屏径向渐变、暗角、
+/// 带 `BoxShadow` 的 logo、加载条全都要重画，而且光晕呼吸靠每帧改
+/// `blurRadius` 和渐变 alpha —— 电视盒子的 GPU 上就是持续的掉帧。
 ///
-/// 仍然只用位图 logo（assets/logo.jpg），不复刻 0.8.25 那套矢量 Path —— 矢量
-/// 在渐变/遮罩上还原不准，0.8.27 已经回滚过一次。
+/// 现在拆成三层，各管各的：
+/// 1. **静态层**：白底 + 暖光渐变，只画一次，永不重绘；
+/// 2. **进场层**：`ScaleTransition` 作用在 `RepaintBoundary` 包住的图标卡片上，
+///    是纯图层变换（GPU 合成），不重建 widget、不重绘像素；560ms 跑完就停；
+/// 3. **循环层**：只有那条进度线在动，`RepaintBoundary` 把它限制在
+///    136×3 / 300×4 的小矩形里，每帧重绘面积可以忽略。
+///
+/// 进场结束后整棵树不再产生任何 build/layout，只剩一个几十像素的线在重绘。
 class TvSplashSurface extends StatefulWidget {
   const TvSplashSurface({super.key});
 
@@ -26,24 +34,60 @@ class TvSplashSurface extends StatefulWidget {
   State<TvSplashSurface> createState() => _TvSplashSurfaceState();
 }
 
-// 与首页主背景/卡片同色系，保证开屏→首页无缝衔接。
-const _backdrop = Color(0xFF0D0E13);
-const _brand = Color(0xFFFF765F);
-const _brandDeep = Color(0xFFB8332A);
+/// 开屏底色。与 Android `splash_background`、`_BootstrapBackdrop` 三处同色。
+const splashCanvas = Color(0xFFFFFFFF);
+
+/// 品牌红取自图标渐变里最深的一档，保证进度线跟图标是同一套红。
+const _brand = Color(0xFFE1000A);
+const _track = Color(0xFFF4E6E5);
+const _caption = Color(0xFF8E8E93);
+const _hairline = Color(0xFFF1E7E6);
+
+/// 开屏图标资源。1024² 白底 PNG，由 `assets/brand/app_icon.svg` 栅格化而来。
+const splashIconAsset = 'assets/brand/app_icon.png';
+
+/// 解码宽度。
+///
+/// 电视端图标 264dp、手机 168dp；按电视 2x 屏算需要 528px，取 640 留余量。
+/// 图标本身是大色块，640 已经看不出与 1024 原图的差别，内存却从
+/// 1024²×4=4MB 降到 640²×4=1.6MB。
+/// **预载与渲染必须用同一个 provider**，否则缓存键不一致，等于解码两次。
+const _iconDecodeWidth = 640;
+
+/// 开屏图标的图片源（预载与渲染共用）。
+ImageProvider<Object> splashIconProvider() =>
+    ResizeImage(AssetImage(splashIconAsset), width: _iconDecodeWidth);
 
 class _TvSplashSurfaceState extends State<TvSplashSurface>
     with TickerProviderStateMixin {
-  /// 进场：logo 与文字错峰淡入上浮。
+  /// 进场：一次性，跑完自动停，之后不再有帧回调。
   late final AnimationController _intro = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 1000),
+    duration: const Duration(milliseconds: 560),
   )..forward();
 
-  /// 循环：光晕呼吸 + 加载条流光，开屏淡出才停。
+  /// 循环：只驱动进度线。
   late final AnimationController _loop = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 3200),
+    duration: const Duration(milliseconds: 1500),
   )..repeat();
+
+  /// 图标卡片：.92 → 1.0，前 90% 时间走完，收尾缓。
+  late final Animation<double> _cardScale = Tween<double>(
+    begin: .92,
+    end: 1,
+  ).animate(
+    CurvedAnimation(
+      parent: _intro,
+      curve: const Interval(0, .9, curve: Curves.easeOutCubic),
+    ),
+  );
+
+  /// 文字与进度线：后 70% 时间淡入，避免和图标抢。
+  late final Animation<double> _textFade = CurvedAnimation(
+    parent: _intro,
+    curve: const Interval(.3, 1, curve: Curves.easeOut),
+  );
 
   @override
   void dispose() {
@@ -52,219 +96,176 @@ class _TvSplashSurfaceState extends State<TvSplashSurface>
     super.dispose();
   }
 
-  double get _pulse => 0.5 + 0.5 * math.sin(_loop.value * 2 * math.pi);
-
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      // 电视/平板走大屏尺寸，手机走窄屏尺寸。600 是常见的折叠屏/小平板分界。
+      // 电视 / 平板走大屏尺寸，手机走窄屏尺寸。600 是常见的折叠屏/小平板分界。
       final compact = constraints.maxWidth < 600;
+      final cardSize = compact ? 168.0 : 264.0;
+      final lineWidth = compact ? 148.0 : 340.0;
+      final lineHeight = compact ? 3.0 : 4.0;
       return DecoratedBox(
-        decoration: const BoxDecoration(color: _backdrop),
-        child: AnimatedBuilder(
-          animation: Listenable.merge([_intro, _loop]),
-          builder: (context, _) => Stack(
-            fit: StackFit.expand,
-            children: [
-              // 品牌橙径向光晕：从中心往外散，缓慢呼吸。
-              DecoratedBox(
+        decoration: const BoxDecoration(color: splashCanvas),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // ── 静态层：一层暖光，只画一次 ──────────────────────────────
+            // 纯白满屏在电视上会显得空，这里垫一层极淡的品牌暖光把图标托起来。
+            // 注意：**不能**让它随动画呼吸，全屏渐变每帧重绘就是 0.8.34 卡顿的来源。
+            const IgnorePointer(
+              child: DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: RadialGradient(
-                    center: Alignment(0, compact ? -.18 : -.12),
-                    radius: 0.95,
-                    colors: [
-                      _brand.withValues(alpha: .15 + .08 * _pulse),
-                      _brandDeep.withValues(alpha: .06 + .04 * _pulse),
-                      Colors.transparent,
-                    ],
-                    stops: const [0, .45, 1],
+                    center: Alignment(0, -.06),
+                    radius: .62,
+                    colors: [Color(0xFFFFF0EE), Color(0x00FFFFFF)],
                   ),
                 ),
               ),
-              // 上下暗角，让居中品牌区更聚焦。
-              const DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Color(0x33000000),
-                      Colors.transparent,
-                      Color(0x55000000),
-                    ],
-                    stops: [0, .4, 1],
+            ),
+            // ── 主体 ────────────────────────────────────────────────
+            Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ScaleTransition(
+                    scale: _cardScale,
+                    child: RepaintBoundary(child: _SplashIcon(size: cardSize)),
                   ),
-                ),
-              ),
-              // 居中品牌区。
-              Center(
-                child: _TvBrandIntro(
-                  intro: _intro.value,
-                  pulse: _pulse,
-                  compact: compact,
-                ),
-              ),
-              // 底部加载条 + 提示（电视远距离也看得清）。
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: compact ? 52 : 64,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SizedBox(
-                      width: compact ? 220 : 340,
-                      height: 4,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(2),
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            final total = constraints.maxWidth;
-                            final seg = total * .32;
-                            final head =
-                                (_loop.value * 1.35 - .35).clamp(0.0, 1.0);
-                            final x = (head * (total + seg) - seg)
-                                .clamp(0.0, total);
-                            return Stack(
-                              children: [
-                                ColoredBox(
-                                  color: Colors.white.withValues(alpha: .12),
-                                ),
-                                Positioned(
-                                  left: x,
-                                  width: seg,
-                                  top: 0,
-                                  bottom: 0,
-                                  child: const ColoredBox(color: _brand),
-                                ),
-                              ],
-                            );
-                          },
-                        ),
-                      ),
+                  SizedBox(height: compact ? 38 : 52),
+                  FadeTransition(
+                    opacity: _textFade,
+                    child: _SplashProgressLine(
+                      width: lineWidth,
+                      height: lineHeight,
+                      animation: _loop,
                     ),
-                    SizedBox(height: compact ? 14 : 18),
-                    Text(
+                  ),
+                  SizedBox(height: compact ? 16 : 24),
+                  FadeTransition(
+                    opacity: _textFade,
+                    child: Text(
                       '正在准备片库…',
                       style: TextStyle(
-                        color: Colors.white.withValues(alpha: .55 + .15 * _pulse),
-                        fontSize: compact ? 12 : 16,
-                        letterSpacing: compact ? 2 : 3,
+                        color: _caption,
+                        fontSize: compact ? 12.5 : 18,
+                        letterSpacing: compact ? 1.5 : 3,
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       );
     },
   );
 }
 
-class _TvBrandIntro extends StatelessWidget {
-  const _TvBrandIntro({
-    required this.intro,
-    required this.pulse,
-    required this.compact,
-  });
+/// 居中的应用图标卡片。
+///
+/// 阴影是**静态常量**：0.8.34 那版把 `blurRadius` 跟着呼吸动画改，等于每帧
+/// 重新算一次模糊；这里一次性栅格化进 `RepaintBoundary` 的图层里。
+class _SplashIcon extends StatelessWidget {
+  const _SplashIcon({required this.size});
 
-  final double intro;
-  final double pulse;
-  final bool compact;
-
-  static double _ease(double t) =>
-      Curves.easeOutCubic.transform(t.clamp(0.0, 1.0));
+  final double size;
 
   @override
   Widget build(BuildContext context) {
-    final logo = _ease((intro - .02) / .5);
-    final title = _ease((intro - .18) / .5);
-    final caption = _ease((intro - .34) / .5);
-    final logoSize = compact ? 132.0 : 200.0;
-    final logoRadius = compact ? 30.0 : 46.0;
-    final titleSize = compact ? 34.0 : 64.0;
-    final captionSize = compact ? 13.0 : 20.0;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Opacity(
-          opacity: logo,
-          child: Transform.scale(
-            scale: .88 + .12 * logo,
-            child: Container(
-              width: logoSize,
-              height: logoSize,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(logoRadius),
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(0xFFFF664F)
-                        .withValues(alpha: .28 + .12 * pulse),
-                    blurRadius: (compact ? 38 : 60) + 20 * pulse,
-                    spreadRadius: compact ? 2 : 4,
+    final radius = BorderRadius.circular(size * .26);
+    return Semantics(
+      label: appName,
+      image: true,
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          borderRadius: radius,
+          // 白图标落在白底上，没有描边就分不清边界，会被当成"图片浮在空中"。
+          border: Border.all(color: _hairline),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x14000000),
+              blurRadius: 26,
+              offset: Offset(0, 10),
+            ),
+            BoxShadow(
+              color: Color(0x0A000000),
+              blurRadius: 4,
+              offset: Offset(0, 1),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: radius,
+          child: Image(
+            image: splashIconProvider(),
+            fit: BoxFit.cover,
+            // 512 → 148/232 是缩小，mipmap 双线性比默认的 low 干净得多。
+            filterQuality: FilterQuality.medium,
+            errorBuilder: (context, error, stack) =>
+                const ColoredBox(color: _brand),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 细进度线：一条 38% 宽的品牌红片段从左往右匀速扫过。
+///
+/// 外面包了 `RepaintBoundary`，所以整个开屏循环播放期间，每帧真正重绘的
+/// 只有这一小块矩形。
+class _SplashProgressLine extends StatelessWidget {
+  const _SplashProgressLine({
+    required this.width,
+    required this.height,
+    required this.animation,
+  });
+
+  final double width;
+  final double height;
+  final Animation<double> animation;
+
+  @override
+  Widget build(BuildContext context) {
+    final segment = width * .38;
+    return RepaintBoundary(
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(height / 2),
+          child: Stack(
+            children: [
+              const Positioned.fill(child: ColoredBox(color: _track)),
+              Positioned.fill(
+                child: AnimatedBuilder(
+                  animation: animation,
+                  // 用 Transform.translate 移动而不是改 left/width：不触发布局。
+                  builder: (context, child) => Transform.translate(
+                    offset: Offset(
+                      animation.value * (width + segment) - segment,
+                      0,
+                    ),
+                    child: child,
                   ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(logoRadius),
-                child: Image.asset(
-                  'assets/logo.jpg',
-                  fit: BoxFit.cover,
-                  cacheWidth: compact ? 280 : 400,
-                  errorBuilder: (context, error, stack) => const DecoratedBox(
-                    decoration: BoxDecoration(color: _brandDeep),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: SizedBox(
+                      width: segment,
+                      height: height,
+                      child: const ColoredBox(color: _brand),
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
           ),
         ),
-        SizedBox(height: compact ? 26 : 40),
-        Opacity(
-          opacity: title,
-          child: Transform.translate(
-            offset: Offset(0, (compact ? 12 : 20) * (1 - title)),
-            child: Text(
-              appName,
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: titleSize,
-                height: 1.05,
-                fontWeight: FontWeight.w800,
-                letterSpacing: compact ? 1 : 2,
-              ),
-            ),
-          ),
-        ),
-        SizedBox(height: compact ? 14 : 22),
-        Opacity(
-          opacity: caption,
-          child: Transform.translate(
-            offset: Offset(0, (compact ? 8 : 14) * (1 - caption)),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(
-                  width: compact ? 24 : 40,
-                  height: 2,
-                  child: ColoredBox(color: _brand),
-                ),
-                SizedBox(width: compact ? 10 : 18),
-                Text(
-                  '好片随心看',
-                  style: TextStyle(
-                    color: const Color(0xFFD8D3D8),
-                    fontSize: captionSize,
-                    letterSpacing: compact ? 4 : 8,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
+      ),
     );
   }
 }

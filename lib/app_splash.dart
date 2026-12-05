@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'tv_splash.dart';
-import 'windows_splash.dart';
 
 /// 开屏页（启动画面）。
 ///
@@ -71,7 +70,11 @@ class _AppSplashState extends State<AppSplash> {
   /// 等透明度走完 0 才真正摘掉，避免深色开屏硬切到深色主界面。
   bool _visible = true;
 
-  static const _fadeDuration = Duration(milliseconds: 240);
+  /// 淡出时长。
+  ///
+  /// 0.8.41 开屏改成白底后，淡出是"白 → 深色主界面"，240ms 太急，观感上是
+  /// 一次闪白；拉到 320ms 并改成 easeInOut，是一段能看清的溶解。
+  static const _fadeDuration = Duration(milliseconds: 320);
 
   @override
   void initState() {
@@ -129,7 +132,7 @@ class _AppSplashState extends State<AppSplash> {
             child: AnimatedOpacity(
               opacity: _dismissed ? 0 : 1,
               duration: _fadeDuration,
-              curve: Curves.easeOut,
+              curve: Curves.easeInOut,
               onEnd: () {
                 if (!_dismissed || !mounted) return;
                 setState(() => _visible = false);
@@ -142,33 +145,24 @@ class _AppSplashState extends State<AppSplash> {
   }
 }
 
-/// Windows 桌面版用满屏横版动画开屏（[WindowsSplashSurface]）。
+/// 把开屏要用的图标提前解进图片缓存。
 ///
-/// 判据是 `defaultTargetPlatform`，widget 测试里恒为 false，不会冒出额外的
-/// 动画节点或 timer。手机 / TV / 其它桌面统一走 [TvSplashSurface] 品牌开屏。
-bool get windowsCinematicSplash =>
-    !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
-
-/// 把开屏需要的 logo 提前解进图片缓存。
+/// 这是"开屏不闪"的关键一步：图片解码是异步的，不预加载的话 Flutter 首帧
+/// 画出来时图标还没就绪，用户看到的是"一层纯白 → 突然出现图标"的硬切。
 ///
-/// 这是"开屏不闪"的关键一步：`Image.asset` 的解码是异步的，不预加载的话
-/// Flutter 首帧画出来时图片还没就绪，用户看到的是"一层纯色 → 突然出现整张图"
-/// 的硬切，也就是反馈里的"闪了一下"。
+/// 0.8.41 修掉一个隐性失效：这里原来用裸 `AssetImage('assets/logo.jpg')`
+/// 预载，而 widget 侧用 `cacheWidth:` 解码 —— 两者的缓存键不一样，预载根本
+/// 没命中，图标实际被**解码了两次**。现在两边都走 [splashIconProvider]，
+/// 保证是同一个 provider。
 ///
-/// 在 `runApp` 之前调用，期间原生启动窗口显示同色底（splash_background），
-/// 所以多等的这一百来毫秒观感上就是"开屏图慢慢显出来"，不会跳。
-///
-/// 0.8.36：旧的两张成品位图已经彻底删除，三端开屏共用同一张 `assets/logo.jpg`，
-/// 所以这里不再按平台 / 横竖屏分支，永远只预载这一张。
-Future<void> precacheSplashImage(bool television) async {
-  // 参数保留是为了兼容 main.dart 的既有调用；television 与平台都不再影响预载。
-  final provider = const AssetImage('assets/logo.jpg');
+/// 调用方已改成 `runApp` 之后再 `unawaited(...)`，所以这里即便慢也不再挡首帧。
+Future<void> precacheSplashImage() async {
   final completer = Completer<void>();
   void finish() {
     if (!completer.isCompleted) completer.complete();
   }
 
-  final stream = provider.resolve(ImageConfiguration.empty);
+  final stream = splashIconProvider().resolve(ImageConfiguration.empty);
   stream.addListener(
     ImageStreamListener(
       (image, synchronous) => finish(),
@@ -179,36 +173,25 @@ Future<void> precacheSplashImage(bool television) async {
   await completer.future.timeout(const Duration(seconds: 2), onTimeout: () {});
 }
 
-/// 开屏页视觉：三端统一的一套自绘品牌开屏。
+/// 开屏页视觉：**三端统一**的白底图标开屏（[TvSplashSurface]）。
 ///
-/// 0.8.36 起**完全丢弃**了以前那两张浅色成品位图（splash_phone.jpg /
-/// splash_tv.jpg）和它们配套的细加载线，手机上也不再"二选一横竖图"：
-/// - TV / 手机：[TvSplashSurface]，按屏幕宽度自动切大屏 / 窄屏尺寸；
-/// - Windows：[WindowsSplashSurface]，桌面版横版动画。
+/// 0.8.41 起 Windows 不再单独走横版动画开屏（`windows_splash.dart` 已删除）：
+/// 那版是深墨底 + 橙光晕 + 右侧胶片带 + 横扫流光，每帧一次全屏 `CustomPaint`，
+/// 既跟"白底图标"的新视觉打架，也是桌面上肉眼可见的掉帧点。新的白底开屏是
+/// 居中的一张圆角图标卡片，任何窗口比例下都不裁元素，没必要再分平台。
 ///
-/// 状态栏图标统一用亮色（深色底），与原生冷启动底色一致，不再有深浅跳变。
+/// 状态栏图标改成**深色**：白底上再放浅色图标就看不见了。
 class _SplashSurface extends StatelessWidget {
   const _SplashSurface();
 
   @override
-  Widget build(BuildContext context) {
-    if (windowsCinematicSplash) {
-      return const AnnotatedRegion<SystemUiOverlayStyle>(
-        value: SystemUiOverlayStyle(
-          statusBarColor: Colors.transparent,
-          statusBarIconBrightness: Brightness.light,
-          statusBarBrightness: Brightness.dark,
-        ),
-        child: WindowsSplashSurface(),
-      );
-    }
-    return const AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle(
-        statusBarColor: Colors.transparent,
-        statusBarIconBrightness: Brightness.light,
-        statusBarBrightness: Brightness.dark,
-      ),
-      child: TvSplashSurface(),
-    );
-  }
+  Widget build(BuildContext context) => const AnnotatedRegion<SystemUiOverlayStyle>(
+    value: SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.dark,
+      statusBarBrightness: Brightness.light,
+      systemNavigationBarIconBrightness: Brightness.dark,
+    ),
+    child: TvSplashSurface(),
+  );
 }

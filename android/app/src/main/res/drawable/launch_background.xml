@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 0.8.36：开屏底色与 Flutter 品牌自绘开屏（深色 #0D0E13）同色。
-     原生冷启动窗口到 Flutter 首帧之间不再闪旧的浅色位图。 -->
+<!-- 0.8.41：开屏底色与 Flutter 白底图标开屏（tv_splash.dart 的 splashCanvas）
+     同色。原生冷启动窗口到 Flutter 首帧之间不再闪一下深色。 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@color/splash_background" />
 </layer-list>

@@ -21,6 +21,7 @@ import 'profiles_screen.dart';
 import 'media_library.dart';
 import 'package_smoke.dart';
 import 'lan_controller.dart';
+import 'tv_splash.dart';
 import 'vertical_feed_screen.dart';
 import 'windows_chrome.dart';
 import 'windows_pip.dart';
@@ -76,15 +77,14 @@ Future<void> main(List<String> arguments) async {
     await runPackageSmoke(arguments);
     return;
   }
-  // 0.8.11：开屏图先解进图片缓存，再起界面。
+  // 0.8.41：**先起界面，再预热开屏图**。
   //
-  // 不预加载的话，Flutter 首帧画出来时 `Image.asset` 还没解码完，用户看到的是
-  // "一层纯色 → 整张图突然出现"的硬切，就是反馈里的"开屏闪了一下"。
-  // 这段等待期间原生启动窗口显示的是同色底（`splash_background`），
-  // 所以观感上只是开屏图稍微晚一点点出现，不会跳。
-  final device = await AppDevice.detect();
-  await precacheSplashImage(device.television);
+  // 以前这里 `await precacheSplashImage(...)` 之后才 runApp，图片解码（最坏
+  // 2 秒超时）整段都落在原生启动窗口上 —— 用户看到的就是"点开先黑几秒"。
+  // 现在 Flutter 第一帧立刻画白底图标开屏（TvSplashSurface），图标在后台
+  // 解码完自然出现，首帧不再是空白。
   runApp(const AppBootstrap());
+  unawaited(precacheSplashImage());
 }
 
 class AppBootstrap extends StatefulWidget {
@@ -101,6 +101,13 @@ class _AppBootstrapState extends State<AppBootstrap>
   /// 首页是否已拿到第一批可播放视频（控制开屏页淡出）。
   final _feedReady = ValueNotifier<bool>(false);
 
+  /// 应用外壳是否就绪（本地存储 + 原生核心初始化完成，或已确定失败）。
+  ///
+  /// 0.8.41：开屏从「初始化完成后才挂上」改成「第一帧就在」，由这个信号
+  /// 决定何时淡出。之前 `store == null` 期间只画纯色底，用户看到的是
+  /// "点开黑几秒，然后才出现加载动画"。
+  final _shellReady = ValueNotifier<bool>(false);
+
   LocalStore? store;
   Object? error;
   AppDevice device = const AppDevice();
@@ -109,6 +116,7 @@ class _AppBootstrapState extends State<AppBootstrap>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _feedReady.dispose();
+    _shellReady.dispose();
     LanController.current?.dispose();
     LanController.current = null;
     MediaLibrary.current?.dispose();
@@ -154,8 +162,7 @@ class _AppBootstrapState extends State<AppBootstrap>
   Future<void> _initialize() async {
     setState(() {
       error = null;
-    });
-    try {
+    });    try {
       final preferences = await SharedPreferences.getInstance();
       device = await AppDevice.detect();
       await repository.initialize();
@@ -233,6 +240,9 @@ class _AppBootstrapState extends State<AppBootstrap>
           error = failure;
         });
       }
+    } finally {
+      // 成功或失败都要放行：失败时开屏淡出，露出「初始化失败 + 重新打开」。
+      _shellReady.value = true;
     }
   }
 
@@ -246,6 +256,7 @@ class _AppBootstrapState extends State<AppBootstrap>
     version: device.version,
     navigatorKey: navigator,
     feedReady: _feedReady,
+    shellReady: _shellReady,
   );
 }
 
@@ -261,6 +272,7 @@ class DuanjuApp extends StatelessWidget {
     this.navigatorKey,
     this.feedPlayerFactory,
     this.feedReady,
+    this.shellReady,
     this.initialTab,
   });
   final AppRepository repository;
@@ -279,6 +291,12 @@ class DuanjuApp extends StatelessWidget {
 
   /// 首页是否已就绪（控制开屏页）。为空时不开开屏页（如测试）。
   final ValueNotifier<bool>? feedReady;
+
+  /// 应用外壳是否就绪（本地存储 / 原生核心初始化完成）。
+  ///
+  /// 0.8.41：有它就说明开屏要在**第一帧**就挂上，等这个信号为真才淡出；
+  /// 为空时退回旧行为（只有 [feedReady] 可用时按固定时长播放）。
+  final ValueNotifier<bool>? shellReady;
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
@@ -338,94 +356,100 @@ class DuanjuApp extends StatelessWidget {
         ),
       );
     },
-    home: store != null
-        ? store!.locked
-              ? ProfilesScreen(store: store!, locked: true)
-              : _withSplash(
-                  HomeScreen(
-                    key: ValueKey(
-                      'profile-${store!.profile.id}-${store!.profileEpoch}',
-                    ),
-                    repository: repository,
-                    store: store!,
-                    // Windows 桌面落地页直接是「发现」（剧库海报墙），不进
-                    // 手机端那套上来就自动播的竖滑流。测试显式传 initialTab
-                    // 时以测试为准；判据用 windowsDesktopUI（测试环境恒为
-                    // false），现有断言不受影响。
-                    initialTab: initialTab ?? (windowsDesktopUI ? 1 : null),
-                    feedPlayerFactory: feedPlayerFactory,
-                    onFeedReady: feedReady == null
-                        ? null
-                        : () => feedReady!.value = true,
-                  ),
-                )
-        // 0.8.38：初始化等待期只留一层深色底，不放任何 logo / icon / 转圈，
-        // 保证冷启动全程只有 [AppSplash] 那**一段**品牌动画。
-        : bootstrapError == null
-        ? const _BootstrapBackdrop()
-        : Scaffold(
-            body: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(32),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '初始化失败',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 18),
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      bootstrapError!,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 13, color: Colors.grey),
-                    ),
-                    const SizedBox(height: 24),
-                    FilledButton(
-                      onPressed: onRetry,
-                      child: const Text('重新打开'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
+    home: _homeShell(),
   );
 
-  /// 用开屏页盖住主界面，等首页有视频可播后再淡出。
+  /// 应用根页面 + 开屏。
   ///
-  /// 测试或未注入就绪信号时直接返回主界面（不显示开屏页）。
-  Widget _withSplash(Widget child) {
-    final ready = feedReady;
-    if (ready == null) return child;
-    // 0.8.36：手机落地页也从竖滑流改成「发现」，不再有 onFeedReady 回调，
-    // 继续等 ready 会让每次冷启动都白走满硬超时。开屏统一按固定时长播放。
+  /// 0.8.41：开屏改成**从第一帧就挂上**，而不是等初始化完成后再套一层。
+  /// 冷启动序列变成「原生白色窗口 → 白底图标开屏（图标 + 加载条 + 正在准备片库）
+  /// → 首页」，中间不再有一段纯黑；开屏动画全程只启动一次，不会重播。
+  ///
+  /// 判断依据：
+  /// - 有 [shellReady]（正式启动）：等它置位（初始化成功或失败）再淡出；
+  /// - 只有 [feedReady]（旧调用 / 测试）：沿用固定时长播放；
+  /// - 都没有：直接返回内容，不显示开屏。
+  Widget _homeShell() {
+    final shell = _shellContent();
+    final ready = shellReady ?? feedReady;
+    if (ready == null) return shell;
     return AppSplash(
       ready: ready,
-      child: child,
-      waitForReady: false,
-      minimumDuration: const Duration(milliseconds: 1500),
-      timeout: const Duration(milliseconds: 2600),
+      // shellReady 一路等到初始化结束（本地库 + 原生核心就绪），
+      // feedReady 那条老路径不等，保持 0.8.36 的固定时长行为。
+      waitForReady: shellReady != null,
+      minimumDuration: const Duration(milliseconds: 1100),
+      // 兜底：初始化卡死时也不能永远停在开屏上。
+      timeout: const Duration(seconds: 20),
+      child: shell,
+    );
+  }
+
+  Widget _shellContent() {
+    final current = store;
+    if (current != null) {
+      if (current.locked) return ProfilesScreen(store: current, locked: true);
+      return HomeScreen(
+        key: ValueKey('profile-${current.profile.id}-${current.profileEpoch}'),
+        repository: repository,
+        store: current,
+        // Windows 桌面落地页直接是「发现」（剧库海报墙），不进
+        // 手机端那套上来就自动播的竖滑流。测试显式传 initialTab
+        // 时以测试为准；判据用 windowsDesktopUI（测试环境恒为
+        // false），现有断言不受影响。
+        initialTab: initialTab ?? (windowsDesktopUI ? 1 : null),
+        feedPlayerFactory: feedPlayerFactory,
+        onFeedReady: feedReady == null ? null : () => feedReady!.value = true,
+      );
+    }
+    if (bootstrapError == null) return const _BootstrapBackdrop();
+    return Scaffold(
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '初始化失败',
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 18),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                bootstrapError!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 13, color: Colors.grey),
+              ),
+              const SizedBox(height: 24),
+              FilledButton(
+                onPressed: onRetry,
+                child: const Text('重新打开'),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
 
-/// 原生核心初始化期间的等待底色（0.8.38）。
+/// 原生核心初始化期间垫在最底层的一块底色（0.8.38，0.8.41 起被开屏盖住）。
 ///
-/// 这里**只画一层纯色**，故意什么都不放。
+/// 这里**只画一层纯色**，不放 logo / icon / 转圈。
 ///
 /// 0.8.37 曾在这一层放了一张带橙色光晕的 logo 方图，结果冷启动会连着看到
 /// 两个"开屏"：先是这张静态 logo，然后才是 [AppSplash] 的品牌开屏动画——
 /// 用户直接开骂"为什么开屏动画有两个，把这图标删了，直接用第二段动画不行吗"。
 ///
-/// 所以这里彻底留白：颜色与原生 `launch_background` 完全一致（`#0D0E13`），
-/// 冷启动序列变成「原生深色 → 深色 → 品牌开屏动画 → 首页」，视觉上只有
-/// **一段**动画，中间那层深色用户根本察觉不到。
+/// 0.8.41 起开屏从第一帧就挂在它上面，所以用户根本看不到这一层；保留它是
+/// 为了开屏淡出的那 320ms 里不露出未绘制的黑。
+///
+/// 0.8.41：开屏换成白底后，这一层必须跟着变白 —— 它要与
+/// Android `splash_background`、`splashCanvas` 三处同色，否则淡出时会闪一下。
 class _BootstrapBackdrop extends StatelessWidget {
   const _BootstrapBackdrop();
 
   @override
-  Widget build(BuildContext context) =>
-      const ColoredBox(color: Color(0xFF0D0E13));
+  Widget build(BuildContext context) => const ColoredBox(color: splashCanvas);
 }
