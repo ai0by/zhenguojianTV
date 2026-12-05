@@ -19,6 +19,12 @@ func TestHongguoRoundProbeTmp(t *testing.T) {
 
 	t.Logf("[ROUND] 签名档=%s medusa21=%d", hgv5.ActiveSigningProfile().Name, hgv5.MedusaStatus())
 
+	// 生产链路进目录前会先 ensureHongguoDevice，探针必须一致，否则拿到的是
+	// 「未注册设备」的空正文预算（3 次），和生产行为不同。
+	if err := d.ensureHongguoDevice(context.Background()); err != nil {
+		t.Logf("[ROUND] 设备注册失败：%v", err)
+	}
+
 	// ---- 1. 目录 ----
 	catCtx, catCancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer catCancel()
@@ -32,7 +38,16 @@ func TestHongguoRoundProbeTmp(t *testing.T) {
 			"online_time": []string{}, "creation_status": []string{},
 		},
 	}
-	result, err := d.hongguoAppRequest(catCtx, http.MethodPost, "/reading/distribution/category/landpage/v/", nil, payload)
+	var result map[string]any
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		result, err = d.hongguoAppRequest(catCtx, http.MethodPost, "/reading/distribution/category/landpage/v/", nil, payload)
+		if err == nil {
+			break
+		}
+		t.Logf("[ROUND] 目录第 %d 次失败：%v", attempt+1, err)
+		time.Sleep(2 * time.Second)
+	}
 	if err != nil {
 		t.Fatalf("[ROUND] 目录接口失败：%v", err)
 	}
