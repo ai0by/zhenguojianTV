@@ -16,4 +16,4 @@ jobs:
         working-directory: native
         env:
           HONGGUO_LIVE_PROBE: '1'
-        run: go test ./core -run 'TestHongguoRoundProbeTmp' -v -count=1 -timeout 25m
+        run: go test ./core -run 'TestHongguoRoundProbeTmp|TestHongguoV5LiveThroughProduction|TestHongguoV5LiveResolveEntry' -v -count=1 -timeout 25m
