@@ -59,8 +59,9 @@ func TestHongguoRoundProbeTmp(t *testing.T) {
 	}
 	for i := 0; i < limit; i++ {
 		drama := items[i]
+		seriesID := strings.TrimPrefix(drama.ID, "hongguo:")
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-		entry, derr := d.hongguoAppDetail(ctx, drama.ID)
+		entry, derr := d.hongguoAppDetail(ctx, seriesID)
 		cancel()
 		if derr != nil {
 			t.Logf("[ROUND] 集数 FAIL series=%s title=%q err=%v", drama.ID, drama.Title, derr)
@@ -70,8 +71,8 @@ func TestHongguoRoundProbeTmp(t *testing.T) {
 		if len(entry.Chapters) > 0 {
 			first = strings.TrimPrefix(entry.Chapters[0].VideoURL, "hongguo-cenc://")
 		}
-		t.Logf("[ROUND] 集数 OK series=%s title=%q 集数=%d first=%s", drama.ID, entry.Drama.Title, len(entry.Chapters), first)
-		okList = append(okList, okSeries{id: drama.ID, title: entry.Drama.Title, chapters: len(entry.Chapters), firstVid: first})
+		t.Logf("[ROUND] 集数 OK series=%s title=%q 集数=%d first=%s", seriesID, entry.Drama.Title, len(entry.Chapters), first)
+		okList = append(okList, okSeries{id: seriesID, title: entry.Drama.Title, chapters: len(entry.Chapters), firstVid: first})
 	}
 	t.Logf("[ROUND] 集数小结：%d/%d 成功", len(okList), limit)
 
