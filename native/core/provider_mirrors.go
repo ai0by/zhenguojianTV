@@ -16,7 +16,24 @@ import (
 // raw.githubusercontent.com because the latter is frequently slow or blocked on
 // some networks. If this document cannot be fetched, providerBaseCandidates
 // simply falls back to the built-in addresses compiled into the APK.
-const providerMirrorConfigURL = "https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@main/config/source_mirrors.json"
+const providerMirrorConfigPath = "gh/ai0by/zhenguojianTV@main/config/source_mirrors.json"
+
+// providerMirrorConfigURL 是首选地址，也是诊断文案里展示的那条。
+const providerMirrorConfigURL = "https://cdn.jsdelivr.net/" + providerMirrorConfigPath
+
+// providerMirrorConfigURLs 是真正依次尝试的地址池。
+//
+// 单地址会让「改配置不发版」在国内直接失效：2026-12 实测 cdn.jsdelivr.net
+// 被 RST（直连、走代理都是 TLS 握手被重置），同一份内容从 fastly.jsdelivr.net
+// 可以直连拿到。三条线路内容一致，谁先回用谁。
+//
+// fastly 排第一是因为它在国内可用、海外也是 jsDelivr 的正式 POP；
+// cdn.jsdelivr.net 留在后面，它是官方默认域名，别处网络可能反而更快。
+var providerMirrorConfigURLs = []string{
+	"https://fastly.jsdelivr.net/" + providerMirrorConfigPath,
+	providerMirrorConfigURL,
+	"https://gcore.jsdelivr.net/" + providerMirrorConfigPath,
+}
 
 type providerMirrorDocument struct {
 	Version    int                 `json:"version"`
@@ -135,33 +152,22 @@ func (d *Downloader) remoteProviderMirrors(ctx context.Context) map[string][]str
 	}
 	providerMirrorCache.Unlock()
 
-	fetchCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	// 依次换线路，第一条通就停。国内 cdn.jsdelivr.net 是快速 RST（不是干等超时），
+	// 所以串行兜底的代价只有几百毫秒，而且成功一次能缓存 6 小时。
+	// 这里不做并发抢：多路同时打会把限速器配额吃掉，收益也很小。
+	fetchCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, providerMirrorConfigURL, nil)
-	if err != nil {
-		return nil
+	var sources map[string][]string
+	var ttl time.Duration
+	for _, endpoint := range providerMirrorConfigURLs {
+		if fetchCtx.Err() != nil {
+			break
+		}
+		sources, ttl = d.fetchProviderMirrorDocument(fetchCtx, endpoint)
+		if len(sources) > 0 {
+			break
+		}
 	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", userAgent)
-	resp, err := d.doCatalogRequestWithTimeout(req, 2500*time.Millisecond)
-	if err != nil {
-		providerMirrorCache.Lock()
-		providerMirrorCache.expires = now.Add(10 * time.Minute)
-		providerMirrorCache.Unlock()
-		return nil
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		providerMirrorCache.Lock()
-		providerMirrorCache.expires = now.Add(10 * time.Minute)
-		providerMirrorCache.Unlock()
-		return nil
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1))
-	if err != nil || len(body) > 64<<10 {
-		return nil
-	}
-	sources, ttl := parseProviderMirrorDocument(body)
 	if len(sources) == 0 {
 		providerMirrorCache.Lock()
 		providerMirrorCache.expires = now.Add(10 * time.Minute)
@@ -174,6 +180,35 @@ func (d *Downloader) remoteProviderMirrors(ctx context.Context) map[string][]str
 	providerMirrorCache.expires = now.Add(ttl)
 	providerMirrorCache.Unlock()
 	return sources
+}
+
+// fetchProviderMirrorDocument 从单条 CDN 线路拉取并解析镜像文档。
+// 任何失败（连不上、非 2xx、内容非法）都返回 nil，由调用方换线路。
+func (d *Downloader) fetchProviderMirrorDocument(ctx context.Context, endpoint string) (map[string][]string, time.Duration) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, 0
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", userAgent)
+	// 文档只有 1~2 KB，1.5 秒足够；给太长会让「被墙线路」把首屏拖住。
+	resp, err := d.doCatalogRequestWithTimeout(req, 1500*time.Millisecond)
+	if err != nil {
+		return nil, 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, 0
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1))
+	if err != nil || len(body) > 64<<10 {
+		return nil, 0
+	}
+	sources, ttl := parseProviderMirrorDocument(body)
+	if len(sources) == 0 {
+		return nil, 0
+	}
+	return sources, ttl
 }
 
 // cachedProviderMirrorOrigin 只读取已缓存的远程镜像，不触发网络请求。

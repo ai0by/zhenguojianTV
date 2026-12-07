@@ -151,7 +151,9 @@ func TestNativeCoverRedirectAndBoundedDiskCache(t *testing.T) {
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		if r.Header.Get("Referer") != "https://huangguoai.com/" {
+		// Referer 跟着黄果AI 当前基址走（见 nativeCoverReferer）；基址兜底已是
+		// 线路池第一条。这里只守住「重定向后 Referer 不丢」这个语义。
+		if r.Header.Get("Referer") != huangguoAIBaseMirrors[0]+"/" {
 			t.Error("redirect lost the source referer")
 		}
 		if r.URL.Path == "/redirect" {

@@ -14,6 +14,29 @@ func TestProviderMirrorConfigUsesJsDelivr(t *testing.T) {
 	}
 }
 
+func TestProviderMirrorConfigHasReachableFallbacks(t *testing.T) {
+	// cdn.jsdelivr.net 在国内被 RST，单地址会让「改配置不发版」失效。
+	// fastly 线路 2026-12 实测可直连，必须留在池子里。
+	if len(providerMirrorConfigURLs) < 2 {
+		t.Fatalf("镜像配置只有一条线路: %#v", providerMirrorConfigURLs)
+	}
+	joined := strings.Join(providerMirrorConfigURLs, " ")
+	for _, want := range []string{"cdn.jsdelivr.net", "fastly.jsdelivr.net"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("缺少 %s 线路: %#v", want, providerMirrorConfigURLs)
+		}
+	}
+	// 国内可达的那条排第一，否则每次冷启动都要先白等一条被 RST 的线路。
+	if !strings.Contains(providerMirrorConfigURLs[0], "fastly.jsdelivr.net") {
+		t.Fatalf("首选线路不是国内可用的那条: %#v", providerMirrorConfigURLs)
+	}
+	for _, endpoint := range providerMirrorConfigURLs {
+		if !strings.HasSuffix(endpoint, "/config/source_mirrors.json") {
+			t.Fatalf("兜底线路路径不一致: %q", endpoint)
+		}
+	}
+}
+
 func TestHuangguoVideoBuiltinUsesCurrentTheaterEndpoint(t *testing.T) {
 	if huangguoVideoBaseURL != "https://huangguo.video" {
 		t.Fatalf("unexpected Huangguo theater fallback: %q", huangguoVideoBaseURL)
