@@ -35,7 +35,10 @@ func (d *Downloader) providerBaseURL(source string) string {
 	var configured, fallback string
 	switch source {
 	case sourceHuangguoAI:
-		configured, fallback = d.cfg.HuangguoAIURL, huangguoAIBaseURL
+		// 兜底用线路池第一条而不是官方域名：huangguoai.com 在国内被 DNS 污染，
+		// 远程镜像配置拉不到时（jsDelivr 被墙）退回它等于整个站源不可用。
+		// 播放入口（fetchHgPlayMedia）是单地址请求、不参与多候选竞速，最吃这个值。
+		configured, fallback = d.cfg.HuangguoAIURL, huangguoAIBaseMirrors[0]
 	case sourceHuangguoVideo:
 		configured, fallback = d.cfg.HuangguoVideoURL, huangguoVideoBaseURL
 	case sourceHuangdou:
@@ -89,9 +92,9 @@ func providerSourceForURL(raw string) string {
 	}
 	host := strings.ToLower(parsed.Hostname())
 	switch {
-	case host == "huangguoai.com" || strings.HasSuffix(host, ".ediayikma.cc") || strings.HasSuffix(host, ".agdkczeyx.cc"):
+	case host == "huangguoai.com" || strings.HasSuffix(host, ".ediayikma.cc") || strings.HasSuffix(host, ".agdkczeyx.cc") || strings.HasSuffix(host, ".dfyywnzli.cc"):
 		return sourceHuangguoAI
-	case host == "huangguo.video" || host == "huangguoai.fit":
+	case host == "huangguo.video" || host == "huangguoai.fit" || huangguoVideoMirrorHost(host):
 		return sourceHuangguoVideo
 	case huangdouMirrorHost(host):
 		return sourceHuangdou
@@ -145,6 +148,8 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 	switch source {
 	case sourceHuangguoAI:
 		mirrors = huangguoAIBaseMirrors
+	case sourceHuangguoVideo:
+		mirrors = huangguoVideoBaseMirrors
 	case sourceHuangdou:
 		mirrors = huangdouBaseMirrors
 	case sourceDuanju51:
@@ -292,30 +297,47 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 		}
 	}
 	if chapter.PageURL != "" && (chapter.Source == sourceHuangguoAI || chapter.Source == sourceHuangguoVideo) {
-		responses := &playbackResponseURLs{}
-		pageContext := context.WithValue(ctx, playbackResponseURLsKey{}, responses)
-		// 存量任务里保存的 PageURL 可能指向已经失效或被 WAF 拦下的旧域名
-		// （黄果旧站 huangguo.video 现在直接 404，黄果 AI 又频繁换镜像）。
-		// 先按当前站源基址重新拼接主机，失败再退回原地址，否则换域名之后
-		// 这些老任务会一直播放失败。
 		pageURL := d.providerPageURL(chapter.PageURL, chapter.Source)
-		body, err := d.fetchProviderText(pageContext, pageURL, media.Referer)
-		if err != nil && pageURL != chapter.PageURL {
-			pageURL = chapter.PageURL
-			body, err = d.fetchProviderText(pageContext, pageURL, media.Referer)
-		}
-		if err != nil {
-			return providerMedia{}, err
-		}
-		if actual, ok := responses.values.Load(pageURL); ok {
-			pageURL = actual.(string)
-		}
+		// 首选：按集取流接口（2026-11 改版后播放页 SSR 里 epPlaySrcs/videoSrc 恒为空，
+		// 地址改由前端运行时按集请求）。黄果AI 现役的是第二代 POST
+		// /api/videos/<id>/episodes/<ep>/playback → data.streams.main；
+		// 第一代 GET 在它这边只回一个 video_url 为空的壳，两代依次试。
+		// 黄果旧站没有这套接口，只对黄果AI 试。
 		if chapter.Source == sourceHuangguoAI {
-			media.URL = parseAIVideoURL(body, pageURL)
-		} else {
-			media.URL = parseDataHLS(body, pageURL)
+			if _, sourceID, valid := splitProviderDramaID(task.DramaID); valid {
+				base := strings.TrimRight(d.providerBaseURL(chapter.Source), "/")
+				if address := d.fetchHgPlayMedia(ctx, base, sourceID, hgPlayEpisodeNumber(chapter, task.Index), pageURL); address != "" {
+					media.URL = address
+					media.Referer = pageURL
+					chapter.PageURL = ""
+				}
+			}
 		}
-		media.Referer = pageURL
+		if chapter.PageURL != "" {
+			responses := &playbackResponseURLs{}
+			pageContext := context.WithValue(ctx, playbackResponseURLsKey{}, responses)
+			// 存量任务里保存的 PageURL 可能指向已经失效或被 WAF 拦下的旧域名
+			// （黄果旧站 huangguo.video 现在直接 404，黄果 AI 又频繁换镜像）。
+			// 先按当前站源基址重新拼接主机，失败再退回原地址，否则换域名之后
+			// 这些老任务会一直播放失败。
+			body, err := d.fetchProviderText(pageContext, pageURL, media.Referer)
+			if err != nil && pageURL != chapter.PageURL {
+				pageURL = chapter.PageURL
+				body, err = d.fetchProviderText(pageContext, pageURL, media.Referer)
+			}
+			if err != nil {
+				return providerMedia{}, err
+			}
+			if actual, ok := responses.values.Load(pageURL); ok {
+				pageURL = actual.(string)
+			}
+			if chapter.Source == sourceHuangguoAI {
+				media.URL = parseAIVideoURL(body, pageURL)
+			} else {
+				media.URL = parseDataHLS(body, pageURL)
+			}
+			media.Referer = pageURL
+		}
 	}
 	if !isProviderHTTPMediaURL(media.URL) {
 		return providerMedia{}, fmt.Errorf("%s 未返回有效播放地址，请刷新章节或确认站点访问权限", chapter.Source)

@@ -3,6 +3,9 @@
   "ttlSeconds": 3600,
   "sources": {
     "huangguoai": [
+      "https://thu.dfyywnzli.cc",
+      "https://pku.dfyywnzli.cc",
+      "https://fdu.dfyywnzli.cc",
       "https://huangguoai.com",
       "https://thu.agdkczeyx.cc",
       "https://ttvoij.ediayikma.cc",
@@ -14,7 +17,8 @@
       "https://ab9k3.ediayikma.cc"
     ],
     "huangguo-video": [
-      "https://huangguo.video"
+      "https://huangguo.video",
+      "https://huangguoai.world"
     ],
     "huangdou": [
       "https://tideember.cc",

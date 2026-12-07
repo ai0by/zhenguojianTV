@@ -368,9 +368,9 @@ func (d *Downloader) doCatalogRequestWithTimeout(request *http.Request, timeout 
 func (d *Downloader) doPreparedCatalogRequest(request *http.Request, timeout time.Duration, prepare func(*http.Request)) (*http.Response, error) {
 	if background, _ := request.Context().Value(backgroundCatalogKey{}).(bool); background && (timeout <= 0 || timeout > 8*time.Second) {
 		timeout = 8 * time.Second
-		// 黄果剧场（huangguoai.fit）经 Cloudflare，直连响应常需 10~25 秒；
-		// 按后台 8 秒上限会稳定误判超时，这里单独放宽。
-		if strings.HasSuffix(strings.ToLower(request.URL.Hostname()), "huangguoai.fit") {
+		// 黄果剧场（huangguoai.fit / huangguoai.world）经 Cloudflare，直连响应
+		// 常需 10~25 秒；按后台 8 秒上限会稳定误判超时，这里单独放宽。
+		if host := strings.ToLower(request.URL.Hostname()); strings.HasSuffix(host, "huangguoai.fit") || strings.HasSuffix(host, "huangguoai.world") {
 			timeout = 25 * time.Second
 		}
 	}

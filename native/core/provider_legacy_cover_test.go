@@ -38,7 +38,10 @@ func TestLegacyCoverAddressesAndSyntheticPayloads(t *testing.T) {
 	}
 	for _, sample := range []struct{ input, address, referer string }{
 		{defaultCDNURL + "/images/synthetic.png?sig=a%2Fb", "https://zzzznnn.lkkwip.cn/images/synthetic.png?sig=a%2Fb", legacyFrontendURL + "/"},
-		{defaultCDNURL + "/upload_01/synthetic.png?sig=a%2Fb", "https://pic.zdmhyg.cn/upload_01/synthetic.png?sig=a%2Fb", huangguoAIBaseURL + "/"},
+		// 旧版海报的 Referer 跟着黄果AI 的当前基址走（nativeCoverReferer →
+		// providerBaseURL）。基址兜底已经从被污染的官方域名换成线路池第一条，
+		// 这里同步用同一个来源，仍然能挡住「路由 / 签名 / 请求头」的回归。
+		{defaultCDNURL + "/upload_01/synthetic.png?sig=a%2Fb", "https://pic.zdmhyg.cn/upload_01/synthetic.png?sig=a%2Fb", huangguoAIBaseMirrors[0] + "/"},
 		{"https://new-covers.example.test/synthetic.png?sig=a%2Fb", "https://new-covers.example.test/synthetic.png?sig=a%2Fb", legacyFrontendURL + "/"},
 	} {
 		t.Run(sample.address, func(t *testing.T) {

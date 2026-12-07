@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"crypto/sha256"
 
 	"encoding/json"
 	"errors"
@@ -37,9 +36,31 @@ const (
 )
 
 var (
-	huangguoAIBaseURL     = "https://huangguoai.com"
-	huangguoAIBaseMirrors = []string{"https://huangguoai.com", "https://thu.agdkczeyx.cc", "https://ttvoij.ediayikma.cc", "https://thu.ediayikma.cc", "https://pku.ediayikma.cc", "https://fdu.ediayikma.cc"}
-	huangguoVideoBaseURL  = "https://huangguo.video"
+	huangguoAIBaseURL = "https://huangguoai.com"
+	// 黄果AI 镜像池与 config/source_mirrors.json 的 huangguoai 段保持一致。
+	// 官方 huangguoai.com 在国内被 DNS 污染（解析到 face:b00c 之类），实际能用的是
+	// 运营方那套 `<thu|pku|fdu>.<随机>.cc` 生成域名；2026-12 实测 dfyywnzli.cc
+	// 三个前缀都能直连、4 部剧走完 m3u8 → key → 分片。旧的 ediayikma.cc /
+	// agdkczeyx.cc 已经全部打不通，留作别的网络环境兜底，排在后面。
+	huangguoAIBaseMirrors = []string{
+		"https://thu.dfyywnzli.cc",
+		"https://pku.dfyywnzli.cc",
+		"https://fdu.dfyywnzli.cc",
+		"https://huangguoai.com",
+		"https://thu.agdkczeyx.cc",
+		"https://ttvoij.ediayikma.cc",
+		"https://thu.ediayikma.cc",
+		"https://pku.ediayikma.cc",
+		"https://fdu.ediayikma.cc",
+	}
+	huangguoVideoBaseURL = "https://huangguo.video"
+	// 黄果剧场线路池。官方发布页 https://huangguo-publish.com/ 只登记两条：
+	// huangguoai.world（标「国内直连线路 / 推荐」）与 huangguo.video（标「主站 /
+	// 海外、需代理」）。实测同一部剧在两条线路上返回的 master.m3u8 路径、分片
+	// 字节数完全一致，是同一套后端，所以只当镜像用、不做内容适配。
+	// 顺序沿用发布页的主次，靠 fetchProviderText 的多候选竞速自动挑能通的那条；
+	// 海外出口打 huangguo.video 更快，国内出口打 huangguoai.world 才通。
+	huangguoVideoBaseMirrors = []string{"https://huangguo.video", "https://huangguoai.world"}
 
 	// 黄豆镜像池与 config/source_mirrors.json 的 huangdou 段保持一致。
 	// 远程配置拉取失败时靠这份内置列表兜底，媒体代理也用它识别 Referer。
@@ -91,6 +112,26 @@ type providerEpisode struct {
 	HLS   string
 	// Locked 表示该集需要会员/金币，HLS 可能为空或是试看片段。
 	Locked bool
+}
+
+// huangguoVideoMirrorHost 判断主机是否属于黄果剧场线路池（含历史域名）。
+//
+// 不能只比对 huangguoVideoBaseURL：详情页可能在 huangguoai.world 上取到，
+// 里面的 m3u8 / key 也是同一主机的相对地址，而基址常量仍是 huangguo.video。
+// 少了这一条，/api/hls_key/ 的播放凭证分支就认不出请求属于黄果剧场。
+func huangguoVideoMirrorHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	host = strings.TrimPrefix(host, "www.")
+	if host == "huangguoai.fit" {
+		return true
+	}
+	for _, mirror := range huangguoVideoBaseMirrors {
+		parsed, err := url.Parse(mirror)
+		if err == nil && strings.EqualFold(parsed.Hostname(), host) {
+			return true
+		}
+	}
+	return false
 }
 
 // normalizeProviderSourceID 把站点给的剧集标识收敛成唯一写法。
@@ -152,7 +193,7 @@ func canonicalProviderSource(source string) string {
 	switch trimmed {
 	case "huangguo", "huangguoai", "huangguoai.com":
 		return sourceHuangguoAI
-	case "huangguo-video", "huangguo.video", "huangguoai.fit":
+	case "huangguo-video", "huangguo.video", "huangguoai.world", "www.huangguoai.world", "huangguoai.fit":
 		return sourceHuangguoVideo
 	case "huangdou":
 		return sourceHuangdou
@@ -663,10 +704,10 @@ func (d *Downloader) fetchProviderTextTimeout(ctx context.Context, rawURL, candi
 
 func providerURLCandidates(rawURL string) []string {
 	u, err := url.Parse(rawURL)
-	if err != nil || u.Hostname() != "huangguoai.com" {
+	if err != nil || u.Hostname() == "" || providerSourceForURL(rawURL) != sourceHuangguoAI {
 		return []string{rawURL}
 	}
-	out := make([]string, 0, len(huangguoAIBaseMirrors)+8)
+	out := make([]string, 0, len(huangguoAIBaseMirrors))
 	seen := map[string]bool{}
 	add := func(candidate string) {
 		if candidate == "" || seen[candidate] {
@@ -678,11 +719,10 @@ func providerURLCandidates(rawURL string) []string {
 	for _, mirror := range huangguoAIBaseMirrors {
 		add(rehostProviderURL(u, mirror))
 	}
-	// 生成镜像（哈希拼出的子域名）绝大多数不存在，串行尝试每个要白等 5 秒，
-	// 是"黄果AI 更新一次要好几分钟"的主要原因之一。只保留 2 个放最后兜底。
-	for _, generated := range generatedHuangguoAIMirrors(rawURL, 2) {
-		add(rehostProviderURL(u, generated))
-	}
+	// 以前这里还会拼 `<sha256 前 6 位>.ediayikma.cc` 之类的"生成镜像"兜底。
+	// 2026-12 实测 ediayikma.cc 整段已下线（8 个已知子域全部连不通），而新一
+	// 代线路是 thu/pku/fdu.dfyywnzli.cc 这种固定前缀，哈希拼出来的子域名一个
+	// 都不存在 —— 留着只会每次请求多白等两路，直接去掉。
 	if len(out) == 0 {
 		return []string{rawURL}
 	}
@@ -698,31 +738,6 @@ func rehostProviderURL(u *url.URL, mirror string) string {
 	copyURL.Scheme = mu.Scheme
 	copyURL.Host = mu.Host
 	return copyURL.String()
-}
-
-func generatedHuangguoAIMirrors(seed string, n int) []string {
-	if n <= 0 {
-		return nil
-	}
-	out := make([]string, 0, n)
-	seen := map[string]bool{}
-	for i := 0; len(out) < n && i < n*4; i++ {
-		sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%d", seed, i)))
-		hexText := fmt.Sprintf("%x", sum[:])
-		sub := strings.TrimLeft(hexText[:6], "0123456789")
-		if len(sub) < 4 {
-			sub = hexText[6:12]
-		}
-		if len(sub) > 6 {
-			sub = sub[:6]
-		}
-		if len(sub) < 3 || seen[sub] {
-			continue
-		}
-		seen[sub] = true
-		out = append(out, "https://"+sub+".ediayikma.cc")
-	}
-	return out
 }
 
 func providerRefererForURL(candidate, fallback string) string {
