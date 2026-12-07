@@ -37,8 +37,12 @@ const (
 	// 限制挡住。站源文件则按 index 条目里的 shard 字段分散到 catalog-sN 分支。
 	catalogSnapshotIndexBranch  = "catalog-v2"
 	catalogSnapshotLegacyBranch = "catalog"
-	catalogSnapshotIndexURL     = "https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@" + catalogSnapshotIndexBranch + "/index.json"
-	// 兜底：加速站代理 raw.githubusercontent。分支名由 catalogSnapshotURL 拼上。
+	// jsDelivr 两个官方入口都试：fastly 在国内普遍可达，cdn 在部分网络可用。
+	// 两边都失败再走 gh-proxy 代理 raw.githubusercontent。
+	catalogSnapshotFastlyBase = "https://fastly.jsdelivr.net/gh/ai0by/zhenguojianTV@"
+	catalogSnapshotCDNBase    = "https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@"
+	catalogSnapshotIndexURL   = catalogSnapshotFastlyBase + catalogSnapshotIndexBranch + "/index.json"
+	// 兜底：加速站代理 raw.githubusercontent。分支名由 catalogSnapshotURLs 拼上。
 	catalogSnapshotMirrorBase = "https://gh-proxy.org/https://raw.githubusercontent.com/ai0by/zhenguojianTV/"
 
 	// 单次下载超时（单个文件）。
@@ -190,21 +194,32 @@ func CatalogSnapshotSources() []string {
 	return sources
 }
 
-// catalogSnapshotURL 把 index 里的相对路径拼成可下载地址。
+// catalogSnapshotURLs 把 index 里的相对路径拼成一组按优先级排列的下载地址。
 //
 // branch 为空时回落到旧的 catalog 分支：老索引没有 shard 字段，旧版快照
 // 文件也还在那个分支上。新索引的每个站源条目都带 shard，jsDelivr 因此只
 // 需要处理一个小于 50MB 的分支，不会再整包 403。
-func catalogSnapshotURL(branch, file string, mirror bool) string {
+func catalogSnapshotURLs(branch, file string) []string {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
 		branch = catalogSnapshotLegacyBranch
 	}
 	file = strings.TrimPrefix(strings.TrimSpace(file), "/")
-	if !mirror {
-		return "https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@" + branch + "/" + file
+	path := branch + "/" + file
+	return []string{
+		catalogSnapshotFastlyBase + path,
+		catalogSnapshotCDNBase + path,
+		catalogSnapshotMirrorBase + path,
 	}
-	return catalogSnapshotMirrorBase + branch + "/" + file
+}
+
+// catalogSnapshotURL 保留单地址形式，便于单测断言；mirror=true 取最后一个兜底。
+func catalogSnapshotURL(branch, file string, mirror bool) string {
+	urls := catalogSnapshotURLs(branch, file)
+	if mirror {
+		return urls[len(urls)-1]
+	}
+	return urls[0]
 }
 
 func (engine *nativeEngine) catalogSnapshotPath(name string) string {
@@ -229,16 +244,16 @@ func (engine *nativeEngine) saveCatalogSnapshotState(state catalogSnapshotState)
 	_ = writeNativeCacheFile(engine.catalogSnapshotPath(catalogSnapshotStateName), body)
 }
 
-// fetchCatalogSnapshot 拉一段快照内容（先 jsDelivr，失败再走加速站）。
+// fetchCatalogSnapshot 拉一段快照内容（fastly → cdn → 加速站，逐个兜底）。
 func (engine *nativeEngine) fetchCatalogSnapshot(ctx context.Context, branch, file string, limit int64) ([]byte, error) {
 	var lastErr error
-	for _, mirror := range []bool{false, true} {
+	for _, url := range catalogSnapshotURLs(branch, file) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		// 每个请求单独限时：整轮预算 400 秒，但单个文件不该拖满整轮。
 		reqCtx, cancel := context.WithTimeout(ctx, catalogSnapshotTimeout)
-		body, err := engine.fetchCatalogSnapshotOnce(reqCtx, catalogSnapshotURL(branch, file, mirror), limit)
+		body, err := engine.fetchCatalogSnapshotOnce(reqCtx, url, limit)
 		cancel()
 		if err == nil {
 			return body, nil

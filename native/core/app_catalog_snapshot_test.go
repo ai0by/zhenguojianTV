@@ -119,8 +119,14 @@ func TestDecryptCatalogSnapshotRoundTrip(t *testing.T) {
 
 func TestCatalogSnapshotURLUsesShard(t *testing.T) {
 	if got, want := catalogSnapshotURL("catalog-s2", "sources/x.json.enc", false),
-		"https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@catalog-s2/sources/x.json.enc"; got != want {
+		"https://fastly.jsdelivr.net/gh/ai0by/zhenguojianTV@catalog-s2/sources/x.json.enc"; got != want {
 		t.Fatalf("jsDelivr 分片地址不对：%q", got)
+	}
+	if urls := catalogSnapshotURLs("catalog-s2", "sources/x.json.enc"); len(urls) != 3 ||
+		!strings.Contains(urls[0], "fastly.jsdelivr.net") ||
+		!strings.Contains(urls[1], "cdn.jsdelivr.net") ||
+		!strings.Contains(urls[2], "gh-proxy.org") {
+		t.Fatalf("下载地址优先级不对：%v", urls)
 	}
 	if got, want := catalogSnapshotURL("catalog-s2", "/sources/x.json.enc", true),
 		"https://gh-proxy.org/https://raw.githubusercontent.com/ai0by/zhenguojianTV/catalog-s2/sources/x.json.enc"; got != want {
@@ -128,7 +134,7 @@ func TestCatalogSnapshotURLUsesShard(t *testing.T) {
 	}
 	// 老索引没有 shard 字段时仍回落到 catalog 分支，旧快照不会读不到。
 	if got, want := catalogSnapshotURL("", "sources/x.json.enc", false),
-		"https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@catalog/sources/x.json.enc"; got != want {
+		"https://fastly.jsdelivr.net/gh/ai0by/zhenguojianTV@catalog/sources/x.json.enc"; got != want {
 		t.Fatalf("空 shard 的回落地址不对：%q", got)
 	}
 }
