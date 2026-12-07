@@ -41,6 +41,15 @@ NONCE_SIZE = 12
 # 单个站源快照上限，与 Go 侧 `catalogSnapshotMaxFile` 对齐。
 MAX_SOURCE_BYTES = 24 << 20
 
+# jsDelivr 对 GitHub 分支有一个 50 MB 的整包上限：只要分支里所有文件加起来
+# 超过它，连单个 180KB 的文件都会返回 "Package size exceeded"。catalog 分支
+# 已经 87 MB，必须把站源文件拆到多个分支。索引单独放一个极小的分支，客户端
+# 先读索引，再按每个条目的 shard 字段去对应分支取文件。
+INDEX_BRANCH = "catalog-v2"
+SHARD_BRANCH_PREFIX = "catalog-s"
+# 留 10 MB 余量：站点目录还会涨，40 MB 的软上限能再撑一段时间。
+SHARD_MAX_BYTES = 40 << 20
+
 
 def derive_key(secret: str = SECRET) -> bytes:
     """按 Go 侧同样的方式派生 32 字节密钥。"""
@@ -133,6 +142,36 @@ def content_digest(entries: dict) -> str:
         for source, entry in sorted(entries.items())
     ]
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def assign_shards(entries: dict, output_dir: Path) -> dict[str, str]:
+    """按文件大小把站源分配到多个分支，返回 `source -> branch`。
+
+    大文件优先（first-fit decreasing）可以让分片数接近最优，同时排序是确定性的：
+    同样一组输入永远得到同样的分片，避免每次定时增量都把所有站源挪到别的分支，
+    让客户端反复下载。单个文件超过软上限时独占一个分片，但仍受 50MB 硬上限约束。
+    """
+    rows: list[tuple[str, int]] = []
+    for source, entry in entries.items():
+        file = str(entry.get("file") or "")
+        path = output_dir / file
+        if not file or not path.is_file():
+            continue
+        rows.append((str(source), path.stat().st_size))
+    rows.sort(key=lambda row: (-row[1], row[0]))
+
+    result: dict[str, str] = {}
+    index = 1
+    branch = f"{SHARD_BRANCH_PREFIX}{index}"
+    used = {branch: 0}
+    for source, size in rows:
+        if used[branch] > 0 and used[branch] + size > SHARD_MAX_BYTES:
+            index += 1
+            branch = f"{SHARD_BRANCH_PREFIX}{index}"
+            used[branch] = 0
+        used[branch] += size
+        result[source] = branch
+    return result
 
 
 def load_previous_items(output_dir: Path, source: str, key: bytes) -> list:
@@ -352,6 +391,17 @@ def build(input_dir: Path, output_dir: Path, merge: bool = False) -> dict:
 
     for source in sorted(set(entries) - produced):
         print(f"[keep] {source}: 本轮未产出，沿用上一轮快照")
+
+    # jsDelivr 的 50MB 限制是按整个分支算的。索引写 shard 字段，让新客户端
+    # 去对应分片分支取文件；旧客户端不认识这个字段，仍然从 catalog 分支取。
+    shards = assign_shards(entries, output_dir)
+    for source, branch in shards.items():
+        entries[source]["shard"] = branch
+    sizes: dict[str, int] = {}
+    for source, branch in shards.items():
+        sizes[branch] = sizes.get(branch, 0) + (output_dir / entries[source]["file"]).stat().st_size
+    for branch in sorted(sizes):
+        print(f"[shard] {branch}: {sum(1 for value in shards.values() if value == branch)} 个站源，{sizes[branch]} 字节")
 
     digest = content_digest(entries)
     # 内容没变就沿用上一版的 generatedAt：客户端靠它判断"这版我灌过没有"，

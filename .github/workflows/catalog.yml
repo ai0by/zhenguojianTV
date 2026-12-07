@@ -52,9 +52,18 @@ name: Build Catalog Snapshot
 #
 # 两种模式都保证「内容不变则产物逐字节不变」，没变化时下面的 `git diff` 直接跳过提交。
 #
-# 分支结构（由 scripts/build_catalog_snapshot.py 生成）：
-#   index.json                明文索引：版本 / 生成时间 / 每个站源的文件与 sha256
-#   sources/<站源>.json.enc   [12 字节 nonce][AES-256-GCM 密文]
+# 分支结构（由 scripts/build_catalog_snapshot.py + publish_catalog_shards.py 生成）：
+#   catalog-v2               只放 index.json，体积几 KB，jsDelivr 稳定可取
+#   catalog-s1 / s2 / ...    分片存放 sources/<站源>.json.enc，每片 < 40 MB
+#   catalog                  旧的全量分支，保留给旧客户端和下一轮增量合并兜底
+#
+# 为什么要分片（2026-12-07）：jsDelivr 对 GitHub 分支有 50 MB 的整包上限，
+# catalog 分支涨到 87 MB 后，连 180KB 的单个 .enc 都会 403（"Package size
+# exceeded"）。索引条目新增 shard 字段指向分片分支；新客户端读 catalog-v2，
+# 旧客户端不认识 shard，仍按 catalog 分支 + gh-proxy 兜底工作。
+#
+# index.json 仍是明文索引：版本 / 生成时间 / 每个站源的文件、sha256 与 shard。
+# sources/<站源>.json.enc 则是 [12 字节 nonce][AES-256-GCM 密文]。
 #
 # 注意：密钥随 APK 分发，加密只是"别让人随手把目录拖走"，不是安全边界。
 
@@ -238,21 +247,13 @@ jobs:
               raise SystemExit(1)
           PY
 
-      - name: Publish to catalog branch
+      - name: Publish snapshot branches
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          cd /tmp/catalog-out
-          git init -q .
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout -q -b catalog
-          git add -A
-          if git diff --cached --quiet; then
-            echo "快照内容没有变化，跳过提交"
-            exit 0
-          fi
-          git commit -q -m "chore(catalog): 更新剧集快照 $MODE $(date -u +%Y-%m-%dT%H:%MZ)"
-          # 强制推送单个提交：快照一天要变好几次，保留历史只会让仓库无限膨胀。
-          # jsDelivr 按分支名取最新，不影响 CDN。
-          git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" catalog
+          # 分片分支先推、旧全量分支其次、索引分支最后推：客户端先拿到新索引时，
+          # 它指向的分片必定已经更新完，不会读半新半旧的数据。
+          python3 scripts/publish_catalog_shards.py --output /tmp/catalog-out

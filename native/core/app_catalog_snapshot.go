@@ -33,10 +33,13 @@ import (
 // 不是安全边界**。真正的价值在于：一份快照由 CI 统一生成，所有客户端共享，
 // 不必各自去踩站源的限流。
 const (
-	// 快照索引。jsDelivr 走分支引用（边缘缓存 12 小时），够用且国内可达。
-	catalogSnapshotIndexURL = "https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@catalog/index.json"
-	// 兜底：加速站代理 raw.githubusercontent（同样指向 catalog 分支）。
-	catalogSnapshotMirrorBase = "https://gh-proxy.org/https://raw.githubusercontent.com/ai0by/zhenguojianTV/catalog/"
+	// 快照索引单独放在 catalog-v2 分支：只有几 KB，jsDelivr 不会被 50MB 整包
+	// 限制挡住。站源文件则按 index 条目里的 shard 字段分散到 catalog-sN 分支。
+	catalogSnapshotIndexBranch  = "catalog-v2"
+	catalogSnapshotLegacyBranch = "catalog"
+	catalogSnapshotIndexURL     = "https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@" + catalogSnapshotIndexBranch + "/index.json"
+	// 兜底：加速站代理 raw.githubusercontent。分支名由 catalogSnapshotURL 拼上。
+	catalogSnapshotMirrorBase = "https://gh-proxy.org/https://raw.githubusercontent.com/ai0by/zhenguojianTV/"
 
 	// 单次下载超时（单个文件）。
 	//
@@ -58,7 +61,10 @@ const (
 )
 
 type catalogSnapshotAsset struct {
-	File   string `json:"file"`
+	File string `json:"file"`
+	// Shard 是这个文件所在的分支（catalog-s1 / catalog-s2 / ...）。老索引没有
+	// 这个字段，留空时回落到 catalog 分支，保证旧快照仍可读取。
+	Shard  string `json:"shard,omitempty"`
 	SHA256 string `json:"sha256"`
 	Count  int    `json:"count"`
 }
@@ -106,7 +112,7 @@ func (engine *nativeEngine) nativeCatalogSnapshotInfo(ctx context.Context) (nati
 	// 各 20 秒，这里给 45 秒总预算（Dart 侧 `_call` 给 55 秒）。
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	body, err := engine.fetchCatalogSnapshot(ctx, "index.json", catalogSnapshotMaxIndex)
+	body, err := engine.fetchCatalogSnapshot(ctx, catalogSnapshotIndexBranch, "index.json", catalogSnapshotMaxIndex)
 	if err != nil {
 		return nativeCatalogSnapshotInfo{}, err
 	}
@@ -185,12 +191,20 @@ func CatalogSnapshotSources() []string {
 }
 
 // catalogSnapshotURL 把 index 里的相对路径拼成可下载地址。
-func catalogSnapshotURL(file string, mirror bool) string {
+//
+// branch 为空时回落到旧的 catalog 分支：老索引没有 shard 字段，旧版快照
+// 文件也还在那个分支上。新索引的每个站源条目都带 shard，jsDelivr 因此只
+// 需要处理一个小于 50MB 的分支，不会再整包 403。
+func catalogSnapshotURL(branch, file string, mirror bool) string {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		branch = catalogSnapshotLegacyBranch
+	}
 	file = strings.TrimPrefix(strings.TrimSpace(file), "/")
 	if !mirror {
-		return "https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@catalog/" + file
+		return "https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@" + branch + "/" + file
 	}
-	return catalogSnapshotMirrorBase + file
+	return catalogSnapshotMirrorBase + branch + "/" + file
 }
 
 func (engine *nativeEngine) catalogSnapshotPath(name string) string {
@@ -216,7 +230,7 @@ func (engine *nativeEngine) saveCatalogSnapshotState(state catalogSnapshotState)
 }
 
 // fetchCatalogSnapshot 拉一段快照内容（先 jsDelivr，失败再走加速站）。
-func (engine *nativeEngine) fetchCatalogSnapshot(ctx context.Context, file string, limit int64) ([]byte, error) {
+func (engine *nativeEngine) fetchCatalogSnapshot(ctx context.Context, branch, file string, limit int64) ([]byte, error) {
 	var lastErr error
 	for _, mirror := range []bool{false, true} {
 		if ctx.Err() != nil {
@@ -224,7 +238,7 @@ func (engine *nativeEngine) fetchCatalogSnapshot(ctx context.Context, file strin
 		}
 		// 每个请求单独限时：整轮预算 400 秒，但单个文件不该拖满整轮。
 		reqCtx, cancel := context.WithTimeout(ctx, catalogSnapshotTimeout)
-		body, err := engine.fetchCatalogSnapshotOnce(reqCtx, catalogSnapshotURL(file, mirror), limit)
+		body, err := engine.fetchCatalogSnapshotOnce(reqCtx, catalogSnapshotURL(branch, file, mirror), limit)
 		cancel()
 		if err == nil {
 			return body, nil
@@ -300,7 +314,7 @@ func decryptCatalogSnapshot(data []byte) ([]byte, error) {
 func (engine *nativeEngine) nativeSyncCatalogSnapshot(ctx context.Context, allowed []string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, catalogSnapshotTotalTimeout)
 	defer cancel()
-	body, err := engine.fetchCatalogSnapshot(ctx, "index.json", catalogSnapshotMaxIndex)
+	body, err := engine.fetchCatalogSnapshot(ctx, catalogSnapshotIndexBranch, "index.json", catalogSnapshotMaxIndex)
 	if err != nil {
 		return false, err
 	}
@@ -407,7 +421,7 @@ func coveredBy(have, wanted []string) bool {
 }
 
 func (engine *nativeEngine) seedCatalogSnapshot(ctx context.Context, source string, asset catalogSnapshotAsset) error {
-	raw, err := engine.fetchCatalogSnapshot(ctx, asset.File, catalogSnapshotMaxFile)
+	raw, err := engine.fetchCatalogSnapshot(ctx, asset.Shard, asset.File, catalogSnapshotMaxFile)
 	if err != nil {
 		return err
 	}

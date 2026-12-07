@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"path"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -65,6 +66,7 @@ func catalogSnapshotIndexForSourceForTest(t *testing.T, source string, payload [
 		"sources": map[string]any{
 			source: map[string]any{
 				"file":   "sources/" + source + ".json.enc",
+				"shard":  "catalog-s1",
 				"sha256": hex.EncodeToString(sum[:]),
 				"count":  2,
 			},
@@ -112,6 +114,76 @@ func TestDecryptCatalogSnapshotRoundTrip(t *testing.T) {
 	broken[len(broken)-1] ^= 0xff
 	if _, err := decryptCatalogSnapshot(broken); err == nil {
 		t.Fatal("被篡改的密文应该解密失败")
+	}
+}
+
+func TestCatalogSnapshotURLUsesShard(t *testing.T) {
+	if got, want := catalogSnapshotURL("catalog-s2", "sources/x.json.enc", false),
+		"https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@catalog-s2/sources/x.json.enc"; got != want {
+		t.Fatalf("jsDelivr 分片地址不对：%q", got)
+	}
+	if got, want := catalogSnapshotURL("catalog-s2", "/sources/x.json.enc", true),
+		"https://gh-proxy.org/https://raw.githubusercontent.com/ai0by/zhenguojianTV/catalog-s2/sources/x.json.enc"; got != want {
+		t.Fatalf("兜底分片地址不对：%q", got)
+	}
+	// 老索引没有 shard 字段时仍回落到 catalog 分支，旧快照不会读不到。
+	if got, want := catalogSnapshotURL("", "sources/x.json.enc", false),
+		"https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@catalog/sources/x.json.enc"; got != want {
+		t.Fatalf("空 shard 的回落地址不对：%q", got)
+	}
+}
+
+func TestNativeSyncCatalogSnapshotUsesAssetShard(t *testing.T) {
+	payload := catalogSnapshotPayloadForTest(t, []nativeDrama{
+		{ID: sourceHongguo + ":a", Source: sourceHongguo, Title: "分片剧 A"},
+	})
+	sum := sha256.Sum256(payload)
+	index, err := json.Marshal(map[string]any{
+		"version":     1,
+		"generatedAt": "2026-12-07T10:00:00Z",
+		"algorithm":   "aes-256-gcm",
+		"sources": map[string]any{
+			sourceHongguo: map[string]any{
+				"file":   "sources/" + sourceHongguo + ".json.enc",
+				"shard":  "catalog-s3",
+				"sha256": hex.EncodeToString(sum[:]),
+				"count":  1,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{
+		"index.json":                index,
+		sourceHongguo + ".json.enc": payload,
+	}
+	var sourceURLs []string
+	transport := func(request *http.Request) (*http.Response, error) {
+		name := path.Base(request.URL.Path)
+		body, ok := files[name]
+		if !ok {
+			return sourceFixtureResponse(request, http.StatusNotFound, "missing"), nil
+		}
+		if name != "index.json" {
+			sourceURLs = append(sourceURLs, request.URL.String())
+			// 故意只认 catalog-s3：客户端若忽略 shard 去 catalog 取，就会失败。
+			if !strings.Contains(request.URL.Path, "/catalog-s3/") {
+				return sourceFixtureResponse(request, http.StatusNotFound, "wrong shard"), nil
+			}
+		}
+		return sourceFixtureResponse(request, http.StatusOK, string(body)), nil
+	}
+	engine := reopenCatalogEngine(t, t.TempDir(), transport)
+	changed, err := engine.nativeSyncCatalogSnapshot(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("同步失败：%v", err)
+	}
+	if !changed {
+		t.Fatal("分片路径正确时应该灌库")
+	}
+	if len(sourceURLs) == 0 || !strings.Contains(sourceURLs[0], "@catalog-s3/") {
+		t.Fatalf("没有按 shard 取文件：%v", sourceURLs)
 	}
 }
 
