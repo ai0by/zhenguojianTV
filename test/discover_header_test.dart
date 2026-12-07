@@ -2,6 +2,7 @@ import 'package:duanju_app/home_screen.dart';
 import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/main.dart';
 import 'package:duanju_app/models.dart';
+import 'package:duanju_app/remote_widgets.dart';
 import 'package:duanju_app/tv_splash.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -178,5 +179,35 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('全部剧集'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  // 0.8.42：站源下拉和「刷剧」在同一行并排，必须等高。
+  //
+  // 原来站源是 minHeight 40 + 圆角 12 + 16px 字，刷剧是 33 + 全圆胶囊 + 13px
+  // 字，一行里高低不齐（用户反馈"站源的下拉框明显比刷剧高了"）。现在两边
+  // 共用 topBarChipHeight，外层再套 IntrinsicHeight + stretch 兜住大字号。
+  testWidgets('站源下拉与刷剧按钮等高（含 2 倍字号）', (tester) async {
+    for (final scale in [1.0, 2.0]) {
+      viewport(tester, const Size(390, 844), scale: scale);
+      await mount(tester);
+
+      final pill = tester.getRect(find.byKey(const ValueKey('source-switch')));
+      final chip = tester.getRect(
+        find.byKey(const ValueKey('discover-feed-entry')),
+      );
+      expect(
+        pill.height,
+        closeTo(chip.height, .01),
+        reason: 'scale=$scale：两个胶囊必须等高',
+      );
+      expect(
+        pill.top,
+        closeTo(chip.top, .01),
+        reason: 'scale=$scale：顶沿也要对齐，否则看着一高一低',
+      );
+      expect(pill.height, greaterThanOrEqualTo(topBarChipHeight - .01));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
   });
 }

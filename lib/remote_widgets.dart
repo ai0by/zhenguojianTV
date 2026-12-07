@@ -37,6 +37,16 @@ void _revealFocused(BuildContext context) {
   Scrollable.ensureVisible(context, alignmentPolicy: policy);
 }
 
+/// 顶栏胶囊的统一高度。
+///
+/// 站源下拉和「刷剧」在同一行并排，两者必须一样高。0.8.41 站源是 40、刷剧是
+/// 33，一行里高低不齐，用户反馈"站源的下拉框明显比刷剧高了"。
+///
+/// 这里给**两边都加同一个下限**，而不是把站源压到某个像素值：不同设备的系统
+/// 字体度量不一样，靠内容自然撑出来的高度会差 1–2px，用同一个下限才能保证
+/// 两端在任何字体下都对齐。字号放大时两者都超下限、各自长高，也不会裁字。
+const topBarChipHeight = 34.0;
+
 /// 「切换站源」胶囊入口（0.8.2）。
 ///
 /// 首页 AppBar 和榜单页 AppBar 原本都是"裸文字 + 下箭头"，问题一致：
@@ -80,21 +90,34 @@ class SourceSwitchPill extends StatelessWidget {
     // 0.8.10 起电视上本来就是这么做的（多站源拼成「黄果 · 红果 · 黄豆 3 源」
     // 会顶出胶囊），现在两端统一。`label` 仍然保留给无障碍朗读用。
     const displayLabel = '站源';
+    // 0.8.42：手机端和「刷剧」对齐。
+    //
+    // 原来是 minHeight 40 + 圆角 12 + 1px 描边 + 16px 字 —— 站在 13px 字、
+    // 全圆角、无描边的刷剧按钮旁边，读起来像个"输入框"而不是同一行的按钮，
+    // 而且高 7px。现在手机端统一成：同高（[topBarChipHeight]）、全圆胶囊、
+    // 去掉描边只留淡填充、字号降到 13（字重 w700，让刷剧的 w800 保持主次）。
     final pill = Container(
       // 用 minHeight + 内边距而不是固定 height：系统字体放大（textScale 2.0）
-      // 时固定高度会把标题裁掉，minHeight 能自然长高。
-      constraints: const BoxConstraints(minHeight: 40),
+      // 时固定高度会把文字裁掉，minHeight 能自然长高。
+      constraints: BoxConstraints(minHeight: tv ? 40 : topBarChipHeight),
       padding: EdgeInsets.symmetric(
-        horizontal: tv ? 12 : 10,
-        vertical: tv ? 5 : 4,
+        horizontal: tv ? 12 : 11,
+        vertical: tv ? 5 : 6,
       ),
       decoration: BoxDecoration(
-        color: colors.surfaceContainerHighest.withValues(alpha: tv ? .62 : .78),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: colors.outlineVariant.withValues(alpha: .55),
-          width: 1,
-        ),
+        color: tv
+            ? colors.surfaceContainerHighest.withValues(alpha: .62)
+            // 和下面「默认顺序 / 多选」那些胶囊同一档填充，整页读作一套控件。
+            : colors.onSurface.withValues(alpha: .07),
+        borderRadius: BorderRadius.circular(tv ? 12 : 999),
+        // 电视保留描边（焦点环之外还要有个静态边界）；手机不要描边，
+        // 否则又变回"输入框"的观感。
+        border: tv
+            ? Border.all(
+                color: colors.outlineVariant.withValues(alpha: .55),
+                width: 1,
+              )
+            : null,
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -118,9 +141,10 @@ class SourceSwitchPill extends StatelessWidget {
               displayLabel,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w800,
+              style: TextStyle(
+                fontSize: tv ? 16 : 13,
+                fontWeight: tv ? FontWeight.w800 : FontWeight.w700,
+                color: enabled ? null : colors.onSurfaceVariant,
               ),
             ),
           ),
@@ -131,7 +155,7 @@ class SourceSwitchPill extends StatelessWidget {
             const SizedBox(width: 2),
             Icon(
               Icons.expand_more_rounded,
-              size: 20,
+              size: tv ? 20 : 16,
               color: colors.onSurfaceVariant,
             ),
           ],
@@ -146,7 +170,7 @@ class SourceSwitchPill extends StatelessWidget {
       );
     }
     return InkWell(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(999),
       onTap: onPressed,
       child: pill,
     );

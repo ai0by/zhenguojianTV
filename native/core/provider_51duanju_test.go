@@ -259,6 +259,9 @@ func TestDuanju51ResolvePlaybackFetchesEpisodePage(t *testing.T) {
 	d := duanju51FixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		seen = append(seen, request.URL.Path+"?"+request.URL.RawQuery)
 		switch {
+		case strings.HasPrefix(request.URL.Path, "/api/videos/"):
+			// 取流接口不可用时必须退回页面解析，不能整集播不了。
+			return sourceFixtureResponse(request, http.StatusInternalServerError, "boom"), nil
 		case request.URL.Path == "/video/14194/ep-3/":
 			window := map[string]string{"2": "https://hls.example/ep2.m3u8", "3": third, "4": "https://hls.example/ep4.m3u8"}
 			return sourceFixtureResponse(request, http.StatusOK, duanju51DetailHTML(t, 3, window, third, "")), nil
@@ -290,8 +293,55 @@ func TestDuanju51ResolvePlaybackFetchesEpisodePage(t *testing.T) {
 	if !strings.Contains(media.Referer, "/video/14194/ep-3/") {
 		t.Errorf("Referer 应指向当前集页面，实际 %q", media.Referer)
 	}
-	if len(seen) != 2 || !strings.HasPrefix(seen[0], "/video/14194/ep-3/?") || !strings.Contains(seen[1], "ep3.m3u8") {
-		t.Errorf("请求链应为「当前集页面 → m3u8」，实际 %v", seen)
+	// 请求链：两代取流接口（都失败）→ 当前集页面 → m3u8。
+	if len(seen) != 4 ||
+		!strings.HasPrefix(seen[0], "/api/videos/14194/play?") ||
+		!strings.HasPrefix(seen[1], "/api/videos/14194/episodes/3/playback?") ||
+		!strings.HasPrefix(seen[2], "/video/14194/ep-3/?") ||
+		!strings.Contains(seen[3], "ep3.m3u8") {
+		t.Errorf("请求链应为「取流接口 → 当前集页面 → m3u8」，实际 %v", seen)
+	}
+}
+
+// 2026-12 改版后播放页 SSR 里的 epPlaySrcs/videoSrc 恒为空，地址改由
+// GET /api/videos/<id>/play?ep=N 下发。接口能出地址时不该再去抓页面。
+func TestDuanju51ResolvePlaybackPrefersPlayAPI(t *testing.T) {
+	const third = "https://hls.example/api-ep3.m3u8?auth_key=ddd&v=3"
+	var seen []string
+	d := duanju51FixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		seen = append(seen, request.URL.Path)
+		switch {
+		case request.URL.Path == "/api/videos/14194/play":
+			if request.URL.Query().Get("ep") != "3" || request.URL.Query().Get("playback_shell") != "1" {
+				t.Errorf("取流接口参数不对: %v", request.URL.RawQuery)
+			}
+			return sourceFixtureResponse(request, http.StatusOK,
+				`{"status":1,"msg":"","data":{"id":14194,"ep_num":3,"duration":253,"video_url":"`+third+`"}}`), nil
+		case strings.Contains(request.URL.Path, ".m3u8"):
+			return sourceFixtureResponse(request, http.StatusOK, "#EXTM3U\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n"), nil
+		default:
+			return sourceFixtureResponse(request, http.StatusNotFound, "missing"), nil
+		}
+	})
+	media, err := d.resolveProviderMedia(context.Background(), Task{
+		DramaID: "51duanju:14194",
+		Chapter: Chapter{
+			ID:             providerChapterID(sourceDuanju51, "14194", "3"),
+			Source:         sourceDuanju51,
+			Title:          "第3集",
+			VideoURL:       duanju51PlayPlaceholder("14194", 3),
+			CurrentEpisode: rawEpisode(3),
+		},
+		Index: 3, Total: 3,
+	})
+	if err != nil {
+		t.Fatalf("播放解析失败: %v", err)
+	}
+	if media.URL != third {
+		t.Errorf("应直接用接口下发的地址，实际 %q", media.URL)
+	}
+	if len(seen) != 2 || seen[0] != "/api/videos/14194/play" || !strings.Contains(seen[1], ".m3u8") {
+		t.Errorf("接口可用时不应再抓详情页，实际请求 %v", seen)
 	}
 }
 

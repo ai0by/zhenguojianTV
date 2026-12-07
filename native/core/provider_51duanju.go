@@ -285,7 +285,17 @@ func (d *Downloader) resolveDuanju51Playback(ctx context.Context, task Task) (pr
 	if source, dramaID, valid := splitProviderDramaID(task.DramaID); valid && source == sourceDuanju51 && duanju51NumericID(dramaID) {
 		sourceID = dramaID
 	}
+	base := strings.TrimRight(d.providerBaseURL(sourceDuanju51), "/")
 	path := duanju51DetailPath(sourceID, episode)
+	pageURL := base + path
+
+	// 首选：按集取流接口（2026-11 改版后页面 SSR 里 epPlaySrcs/videoSrc 恒为空）。
+	// 51 只认第一代 GET，黄果AI 那条走的是第二代 POST，这里两代都试。
+	if address := d.fetchHgPlayMedia(ctx, base, sourceID, episode, pageURL); address != "" {
+		return providerMedia{URL: address, Referer: pageURL}, nil
+	}
+
+	// 兜底：仍按页面解析，接口偶发不可用时不至于整集播不了。
 	body, err := d.fetchDuanju51Page(ctx, path)
 	if err != nil {
 		return providerMedia{}, err
@@ -299,7 +309,6 @@ func (d *Downloader) resolveDuanju51Playback(ctx context.Context, task Task) (pr
 	if !isProviderHTTPMediaURL(address) {
 		return providerMedia{}, fmt.Errorf("51短剧第%d集暂未返回可用播放地址", episode)
 	}
-	pageURL := strings.TrimRight(d.providerBaseURL(sourceDuanju51), "/") + path
 	// 只负责把地址换出来；m3u8 拉取、#EXTM3U 校验与时长解析交给公共尾部。
 	return providerMedia{URL: address, Referer: pageURL}, nil
 }

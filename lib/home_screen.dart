@@ -2340,15 +2340,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// 用户原话是"单调一个按钮上面，给人看的吗"。现在把它提到顶栏，紧挨站源胶囊，
   /// 做成品牌渐变的胶囊按钮——顶栏就两组东西：看什么（站源）、去刷剧（主行动），
   /// 内容区从分类条直接开始。
-  Widget _discoverHeader() => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Flexible(child: _sourceMenu()),
-      if (widget.store.sources.isNotEmpty) ...[
-        const SizedBox(width: 8),
-        _feedEntryChip(),
+  /// 发现页顶栏：站源下拉 + 「刷剧」。
+  ///
+  /// 0.8.42：外面套 `IntrinsicHeight` + `CrossAxisAlignment.stretch`，让两个
+  /// 胶囊**强制等高**。只靠各自的 minHeight 不够 —— 系统字体放大到 2 倍时，
+  /// 站源那侧的文字被父级行压到 22px、刷剧是 25px，两个胶囊就差 3px，
+  /// 一行里还是高低不齐。stretch 让它们各自拉伸到这一行的最大高度，
+  /// 任何字号下都严丝合缝。
+  Widget _discoverHeader() => IntrinsicHeight(
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Flexible(child: _sourceMenu()),
+        if (widget.store.sources.isNotEmpty) ...[
+          const SizedBox(width: 8),
+          _feedEntryChip(),
+        ],
       ],
-    ],
+    ),
   );
 
   /// 「全部剧集」标题行（0.8.40；0.8.41 起钉在顶部，并接管排序与筛选）。
@@ -2545,22 +2555,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       child: InkWell(
         onTap: _startFeed,
-        child: const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.play_arrow_rounded, size: 17, color: Colors.white),
-              SizedBox(width: 2),
-              Text(
-                '刷剧',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                  color: Colors.white,
+        // 0.8.42：和站源下拉用同一个高度下限（[topBarChipHeight]）。
+        // 内边距上下各 6，所以这里减 12 —— 两个胶囊必须一样高，否则
+        // 同一行里一高一低（用户反馈"站源比刷剧高"）。
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+              minHeight: topBarChipHeight - 12,
+            ),
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.play_arrow_rounded, size: 17, color: Colors.white),
+                SizedBox(width: 2),
+                Text(
+                  '刷剧',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
