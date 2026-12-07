@@ -58,6 +58,8 @@ type Downloader struct {
 	huangju                *huangjuAPIClient
 	soraniOnce             sync.Once
 	sorani                 *soraniAPIClient
+	jinguoOnce             sync.Once
+	jinguo                 *jinguoAPIClient
 	diagnostics            *diagnosticLog
 	apiMu                  sync.Mutex
 	apiBase                string
@@ -805,6 +807,18 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		result.HasMore = more
 		return result, nil
 	}
+	// 禁果（2026-12）：搜索走 /dramas?sort=latest&q=，与 HOME_FEED 目录分开。
+	if query != "" && source == sourceJinguo {
+		items, more, err := d.fetchJinguoCatalogPage(ctx, page, "", query)
+		if err != nil {
+			return result, err
+		}
+		for _, drama := range items {
+			result.Items = append(result.Items, nativeNormalize(drama))
+		}
+		result.HasMore = more
+		return result, nil
+	}
 	if query != "" {
 		if profile, found := maccmsProfileFor(source); found && profile.SearchURL != nil {
 			items, more, err := d.fetchMaccmsCatalogPage(ctx, source, page, query)
@@ -914,6 +928,8 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		items, result.HasMore, err = d.fetchSoraniCatalogPage(ctx, page, category, "")
 	case sourceHema:
 		items, result.HasMore, err = d.fetchHemaCatalogPage(ctx, page, category, "")
+	case sourceJinguo:
+		items, result.HasMore, err = d.fetchJinguoCatalogPage(ctx, page, category, "")
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
 		items, result.HasMore, err = d.fetchMaccmsCatalogPage(ctx, source, page, "")
@@ -982,6 +998,8 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchSoraniDetail(ctx, sourceID)
 	case sourceHema:
 		raw, chapters, err = engine.downloader.fetchHemaDetail(ctx, sourceID)
+	case sourceJinguo:
+		raw, chapters, err = engine.downloader.fetchJinguoDetail(ctx, sourceID)
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
 		raw, chapters, err = engine.downloader.fetchMaccmsDetail(ctx, source, sourceID)

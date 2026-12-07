@@ -18,6 +18,8 @@ class SourceSite {
       id == 'sorani' ||
       // 河马剧场（0.8.17）：搜索走 /seo/video/6007，index 就是页码。
       id == 'hema' ||
+      // 禁果（2026-12）：搜索走 /dramas?sort=latest&q=，与目录同一套 JSON。
+      id == 'jinguo' ||
       // 苹果CMS 采集站（0.8.11）：网果的搜索页被 WAF 拦死（返回"安全验证"），
       // 只走本地缓存搜索，所以不在这个列表里。
       id == 'huaguo' ||
@@ -34,6 +36,7 @@ class SourceSite {
     'ezdmw' ||
     'sorani' ||
     'hema' ||
+    'jinguo' ||
     'faguo' ||
     'wuguo' ||
     'jcydm' => true,
@@ -61,6 +64,8 @@ class SourceSite {
   static const sorani = SourceSite('sorani', '青空', '番剧 · 剧场 · 特摄');
   // 河马剧场（0.8.17）：网页只放出前 5 集，付费集走 App 门户接口取流。
   static const hema = SourceSite('hema', '河马', '短剧 · 全集合集');
+  // 禁果（2026-12）：JSON API，详情标了付费但实测全站可播，按集取 m3u8。
+  static const jinguo = SourceSite('jinguo', '禁果', '短剧 · 全站可播');
   // 苹果CMS 采集站（0.8.11）。四个站都是整部剧一个视频，只有发果按集拆开。
   static const huaguo = SourceSite('huaguo', '花果', '短剧 · 花生短剧');
   static const wangguo = SourceSite('wangguo', '网果', '短剧 · 短剧网');
@@ -103,6 +108,7 @@ class SourceSite {
     ezdmw,
     sorani,
     hema,
+    jinguo,
     huaguo,
     wangguo,
     faguo,
@@ -131,6 +137,7 @@ class SourceSite {
           ezdmw,
           sorani,
           hema,
+          jinguo,
           huaguo,
           wangguo,
           faguo,
@@ -157,6 +164,8 @@ class SourceSite {
     'huangju',
     '51duanju',
     'yeguo',
+    // 禁果（2026-12）：内容与 51 / 黄果同类，沿用黑洞开关，默认不展示。
+    'jinguo',
     // 黄果三入口（剧场 / AI / 旧版）都算黑洞；0.8.36 起它们展示上已拆开，
     // 但开关仍共用一个「黑洞」口令，避免用户只开一个却漏掉另外两个。
     'huangguo-video',

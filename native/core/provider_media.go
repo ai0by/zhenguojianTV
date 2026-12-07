@@ -59,6 +59,8 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = soraniSiteBaseURL
 	case sourceHema:
 		fallback = hemaSiteBaseURL
+	case sourceJinguo:
+		fallback = jinguoSiteBaseURL
 	case sourceHuaguo:
 		fallback = huaguoBaseURL
 	case sourceWangguo:
@@ -114,6 +116,8 @@ func providerSourceForURL(raw string) string {
 		return sourceSorani
 	case host == "kuaikaw.cn" || host == "www.kuaikaw.cn":
 		return sourceHema
+	case host == "jinguoduanju.app" || host == "www.jinguoduanju.app":
+		return sourceJinguo
 	case maccmsMirrorHost(host):
 		// 苹果CMS 采集站（花果 / 网果 / 发果 / 伍果），域名都登记在
 		// maccmsProfiles 里，加站只需要改那一张表。
@@ -266,6 +270,15 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	if chapter.Source == sourceHema && strings.HasPrefix(chapter.VideoURL, "hema-play://") {
 		var err error
 		media, err = d.resolveHemaMedia(ctx, task)
+		if err != nil {
+			return providerMedia{}, err
+		}
+	}
+	// 禁果（2026-12）：详情只给 episodeId，按集取 m3u8 必须带设备 token。
+	// 详情里存 jinguo-play:// 占位，避免把有时效的直链写进缓存。
+	if chapter.Source == sourceJinguo && strings.HasPrefix(chapter.VideoURL, "jinguo-play://") {
+		var err error
+		media, err = d.resolveJinguoPlayback(ctx, task)
 		if err != nil {
 			return providerMedia{}, err
 		}

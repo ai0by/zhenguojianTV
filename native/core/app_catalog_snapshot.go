@@ -167,6 +167,7 @@ func CatalogSnapshotSources() []string {
 		sourceEZDMW,
 		sourceSorani,
 		sourceHema,
+		sourceJinguo,
 		sourceHuaguo,
 		sourceWangguo,
 		sourceFaguo,

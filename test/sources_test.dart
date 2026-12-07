@@ -178,6 +178,18 @@ void main() {
     expect(hema.pagedSearch, isTrue);
   });
 
+  // 2026-12：禁果短剧。与 51 / 黄果同类，归黑洞源（默认不展示），
+  // 但站源本身可见、可搜索、可分页，历史记录里的 jinguo: 也能认出来。
+  test('jinguo source is registered as a blackhole source', () {
+    expect(SourceSite.isAvailable('jinguo'), isTrue);
+    expect(SourceSite.isBlackhole('jinguo'), isTrue);
+    expect(SourceSite.isHidden('jinguo'), isFalse);
+    final jinguo = SourceSite.byId('jinguo');
+    expect(jinguo.name, '禁果');
+    expect(jinguo.onlineSearch, isTrue);
+    expect(jinguo.pagedSearch, isTrue);
+  });
+
   // 0.8.25：接入两个番剧站（MX动漫 / 囧次元），并把青空隐藏。
   //
   // 青空的隐藏走 [SourceSite.hiddenIds]（与黑洞同一处过滤），**不能**塞进
