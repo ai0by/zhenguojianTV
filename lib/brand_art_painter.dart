@@ -160,18 +160,30 @@ class BrandPainter extends CustomPainter {
 /// - [BrandArt.icon] 带白底与文字的完整图标
 class BrandArt extends StatelessWidget {
   const BrandArt.mark({super.key, this.size = 64})
-      : _kind = _BrandKind.mark;
+      : _kind = _BrandKind.mark,
+        width = 200;
 
   const BrandArt.splash({super.key, required bool television})
       : _kind = television ? _BrandKind.splashTv : _BrandKind.splashPhone,
-        size = null;
+        size = null,
+        width = 200;
 
-  const BrandArt.icon({super.key, this.size = 96}) : _kind = _BrandKind.icon;
+  const BrandArt.icon({super.key, this.size = 96})
+      : _kind = _BrandKind.icon,
+        width = 200;
+
+  /// 应用图标里那枚「真果鉴TV」字标，按给定宽度等比缩放。
+  const BrandArt.wordmark({super.key, this.width = 200})
+      : _kind = _BrandKind.wordmark,
+        size = null;
 
   final _BrandKind _kind;
 
   /// 固定边长；为 null 表示铺满父级（开屏用）。
   final double? size;
+
+  /// [BrandArt.wordmark] 的目标宽度。
+  final double width;
 
   @override
   Widget build(BuildContext context) {
@@ -210,6 +222,12 @@ class BrandArt extends StatelessWidget {
           BoxFit.contain,
           Alignment.center,
         ),
+      _BrandKind.wordmark => (
+          brandWordmarkSize,
+          brandWordmarkBounds,
+          BoxFit.contain,
+          Alignment.center,
+        ),
     };
 
     final painter = BrandPainter(
@@ -221,6 +239,10 @@ class BrandArt extends StatelessWidget {
     );
 
     if (size == null) {
+      if (_kind == _BrandKind.wordmark) {
+        final ratio = brandWordmarkBounds.height / brandWordmarkBounds.width;
+        return CustomPaint(painter: painter, size: Size(width, width * ratio));
+      }
       return CustomPaint(painter: painter, size: Size.infinite);
     }
     return CustomPaint(
@@ -230,7 +252,7 @@ class BrandArt extends StatelessWidget {
   }
 }
 
-enum _BrandKind { mark, splashPhone, splashTv, icon }
+enum _BrandKind { mark, splashPhone, splashTv, icon, wordmark }
 
 /// 生成出来的 Path 只读复用：每次 build 重新构造几百段贝塞尔没有必要，
 /// 开屏又恰好是最在意首帧的地方。
@@ -244,6 +266,7 @@ List<BrandShape> _shapesFor(_BrandKind kind) => _shapeCache.putIfAbsent(
         _BrandKind.splashPhone => brandSplashPhoneShapes(),
         _BrandKind.splashTv => brandSplashTvShapes(),
         _BrandKind.icon => brandIconShapes(),
+        _BrandKind.wordmark => brandWordmarkShapes(),
       },
     );
 
@@ -254,5 +277,6 @@ List<BrandShape> _shapesFor(_BrandKind kind) => _shapeCache.putIfAbsent(
 /// 首帧就只剩一次 `drawPath`，用户看不到任何跳变。
 void warmUpBrandArt({bool television = false}) {
   _shapesFor(_BrandKind.mark);
+  _shapesFor(_BrandKind.wordmark);
   _shapesFor(television ? _BrandKind.splashTv : _BrandKind.splashPhone);
 }

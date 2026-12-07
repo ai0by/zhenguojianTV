@@ -81,8 +81,8 @@ Future<void> main(List<String> arguments) async {
   //
   // 以前这里 `await precacheSplashImage(...)` 之后才 runApp，图片解码（最坏
   // 2 秒超时）整段都落在原生启动窗口上 —— 用户看到的就是"点开先黑几秒"。
-  // 现在 Flutter 第一帧立刻画白底图标开屏（TvSplashSurface），图标在后台
-  // 解码完自然出现，首帧不再是空白。
+  // 现在 Flutter 第一帧立刻画暖白胶片开屏（TvSplashSurface），矢量 Path
+  // 在后台预热，首帧不再是空白。
   runApp(const AppBootstrap());
   unawaited(precacheSplashImage());
 }

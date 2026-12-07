@@ -1,32 +1,30 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
-import 'app_build.dart';
+import 'brand_art_painter.dart';
 
-/// 品牌开屏（0.8.41 重做：白底 + 应用图标本身）。
+/// 品牌开屏（0.8.42 重做：暖白胶片底 + 三角标 + 图标同款字标）。
 ///
 /// ## 视觉
-/// 用户对 0.8.34 那版深色橙光晕开屏的评价是"有点丑"，并要求"换成我们已有
-/// 图标的风格，白底风格"。所以这里直接**复用应用图标本身**（`assets/brand/
-/// app_icon.png`，白底 + 红色胶片 logo + 「真果鉴TV」+ 红色波浪），不再自造
-/// 一套光晕视觉：
-/// - 纯白底 + 一层静态暖光，图标作为圆角卡片居中浮起；
-/// - 图标里已经有应用名，所以**下面不再重复打一遍 appName**（0.8.34 那版
-///   在 logo 图下面又写了一次「真果鉴TV」，名字重了两遍，是"丑"的主因之一）；
-/// - 图标下方只有一条细进度线和一行灰色提示，克制、干净。
+/// 用户嫌 0.8.41 那版「纯白底 + 整张应用图标卡片」太丑，要求：
+/// - 背景别纯白，稍微有点东西，但别做会掉帧的动画；
+/// - 开屏只放三角标，不要外面那层白框；
+/// - 三角标小一点，下面用图标同款「真果鉴TV」字标（**TV 必须可见**）。
 ///
-/// ## 流畅度（本次重点）
-/// 0.8.34 那版每帧 `AnimatedBuilder` 重建**整棵 Stack**：全屏径向渐变、暗角、
-/// 带 `BoxShadow` 的 logo、加载条全都要重画，而且光晕呼吸靠每帧改
-/// `blurRadius` 和渐变 alpha —— 电视盒子的 GPU 上就是持续的掉帧。
+/// 所以这里改成：暖白底 + 左上淡珊瑚椭圆 + 底部双层红胶片波浪 + 两侧齿孔，
+/// 中心是 [BrandArt.mark] 矢量三角标，下面是 [BrandArt.wordmark] 矢量字标。
+/// 字标直接取自 `assets/brand/app_icon.svg` 的深灰「真果鉴」与红色「TV」
+/// 两组路径，不再用系统字体拼字 —— 之前漏掉红色 TV 那组路径，用户才会觉得
+/// 「只有真果鉴没有 TV」。
 ///
-/// 现在拆成三层，各管各的：
-/// 1. **静态层**：白底 + 暖光渐变，只画一次，永不重绘；
-/// 2. **进场层**：`ScaleTransition` 作用在 `RepaintBoundary` 包住的图标卡片上，
-///    是纯图层变换（GPU 合成），不重建 widget、不重绘像素；560ms 跑完就停；
-/// 3. **循环层**：只有那条进度线在动，`RepaintBoundary` 把它限制在
-///    136×3 / 300×4 的小矩形里，每帧重绘面积可以忽略。
+/// 手机 / 电视 / Windows 共用这一个 surface，只按宽度换尺寸。
 ///
-/// 进场结束后整棵树不再产生任何 build/layout，只剩一个几十像素的线在重绘。
+/// ## 流畅度
+/// - 背景是一次性 `CustomPaint`，`shouldRepaint=false`，不参与任何动画；
+/// - 三角标 + 字标是缓存好的矢量 Path，进场只做一次 scale/fade，跑完停；
+/// - 循环动画只剩那条 148×3 / 340×4 的进度线，`RepaintBoundary` 把重绘面积
+///   限制在几十像素里。
 class TvSplashSurface extends StatefulWidget {
   const TvSplashSurface({super.key});
 
@@ -35,28 +33,16 @@ class TvSplashSurface extends StatefulWidget {
 }
 
 /// 开屏底色。与 Android `splash_background`、`_BootstrapBackdrop` 三处同色。
-const splashCanvas = Color(0xFFFFFFFF);
+const splashCanvas = Color(0xFFFFF8F6);
 
-/// 品牌红取自图标渐变里最深的一档，保证进度线跟图标是同一套红。
 const _brand = Color(0xFFE1000A);
-const _track = Color(0xFFF4E6E5);
-const _caption = Color(0xFF8E8E93);
-const _hairline = Color(0xFFF1E7E6);
-
-/// 开屏图标资源。1024² 白底 PNG，由 `assets/brand/app_icon.svg` 栅格化而来。
-const splashIconAsset = 'assets/brand/app_icon.png';
-
-/// 解码宽度。
-///
-/// 电视端图标 264dp、手机 168dp；按电视 2x 屏算需要 528px，取 640 留余量。
-/// 图标本身是大色块，640 已经看不出与 1024 原图的差别，内存却从
-/// 1024²×4=4MB 降到 640²×4=1.6MB。
-/// **预载与渲染必须用同一个 provider**，否则缓存键不一致，等于解码两次。
-const _iconDecodeWidth = 640;
-
-/// 开屏图标的图片源（预载与渲染共用）。
-ImageProvider<Object> splashIconProvider() =>
-    ResizeImage(AssetImage(splashIconAsset), width: _iconDecodeWidth);
+const _track = Color(0xFFF6DAD7);
+const _caption = Color(0xFF9A8F8C);
+const _corner = Color(0xFFFFEDEA);
+const _halo = Color(0xFFFFEFEC);
+const _waveLight = Color(0xFFFFDAD6);
+const _waveRed = Color(0xFFF56A64);
+const _perforation = Color(0xFFF2C9C5);
 
 class _TvSplashSurfaceState extends State<TvSplashSurface>
     with TickerProviderStateMixin {
@@ -72,7 +58,7 @@ class _TvSplashSurfaceState extends State<TvSplashSurface>
     duration: const Duration(milliseconds: 1500),
   )..repeat();
 
-  /// 图标卡片：.92 → 1.0，前 90% 时间走完，收尾缓。
+  /// 三角标：.92 → 1.0，前 90% 时间走完，收尾缓。
   late final Animation<double> _cardScale = Tween<double>(
     begin: .92,
     end: 1,
@@ -83,7 +69,7 @@ class _TvSplashSurfaceState extends State<TvSplashSurface>
     ),
   );
 
-  /// 文字与进度线：后 70% 时间淡入，避免和图标抢。
+  /// 字标 / 进度线 / 文案：后 70% 时间淡入，避免和图标抢。
   late final Animation<double> _textFade = CurvedAnimation(
     parent: _intro,
     curve: const Interval(.3, 1, curve: Curves.easeOut),
@@ -99,9 +85,10 @@ class _TvSplashSurfaceState extends State<TvSplashSurface>
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      // 电视 / 平板走大屏尺寸，手机走窄屏尺寸。600 是常见的折叠屏/小平板分界。
+      // 600 是常见折叠屏 / 小平板分界：手机走紧凑尺寸，TV / Windows 走大屏尺寸。
       final compact = constraints.maxWidth < 600;
-      final cardSize = compact ? 168.0 : 264.0;
+      final markSize = compact ? 112.0 : 168.0;
+      final wordmarkWidth = compact ? 196.0 : 300.0;
       final lineWidth = compact ? 148.0 : 340.0;
       final lineHeight = compact ? 3.0 : 4.0;
       return DecoratedBox(
@@ -109,18 +96,10 @@ class _TvSplashSurfaceState extends State<TvSplashSurface>
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // ── 静态层：一层暖光，只画一次 ──────────────────────────────
-            // 纯白满屏在电视上会显得空，这里垫一层极淡的品牌暖光把图标托起来。
-            // 注意：**不能**让它随动画呼吸，全屏渐变每帧重绘就是 0.8.34 卡顿的来源。
+            // ── 静态层：暖白胶片底，只画一次 ──────────────────────────
             const IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: RadialGradient(
-                    center: Alignment(0, -.06),
-                    radius: .62,
-                    colors: [Color(0xFFFFF0EE), Color(0x00FFFFFF)],
-                  ),
-                ),
+              child: RepaintBoundary(
+                child: CustomPaint(painter: _SplashBackgroundPainter()),
               ),
             ),
             // ── 主体 ────────────────────────────────────────────────
@@ -130,9 +109,16 @@ class _TvSplashSurfaceState extends State<TvSplashSurface>
                 children: [
                   ScaleTransition(
                     scale: _cardScale,
-                    child: RepaintBoundary(child: _SplashIcon(size: cardSize)),
+                    child: RepaintBoundary(child: BrandArt.mark(size: markSize)),
                   ),
-                  SizedBox(height: compact ? 38 : 52),
+                  SizedBox(height: compact ? 18 : 26),
+                  FadeTransition(
+                    opacity: _textFade,
+                    child: RepaintBoundary(
+                      child: BrandArt.wordmark(width: wordmarkWidth),
+                    ),
+                  ),
+                  SizedBox(height: compact ? 54 : 72),
                   FadeTransition(
                     opacity: _textFade,
                     child: _SplashProgressLine(
@@ -163,55 +149,87 @@ class _TvSplashSurfaceState extends State<TvSplashSurface>
   );
 }
 
-/// 居中的应用图标卡片。
+/// 静态背景：暖白底 + 淡珊瑚椭圆 + 双层红胶片波浪 + 两侧齿孔。
 ///
-/// 阴影是**静态常量**：0.8.34 那版把 `blurRadius` 跟着呼吸动画改，等于每帧
-/// 重新算一次模糊；这里一次性栅格化进 `RepaintBoundary` 的图层里。
-class _SplashIcon extends StatelessWidget {
-  const _SplashIcon({required this.size});
-
-  final double size;
+/// 没有任何随时间变化的参数，`shouldRepaint` 永远是 false。
+class _SplashBackgroundPainter extends CustomPainter {
+  const _SplashBackgroundPainter();
 
   @override
-  Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(size * .26);
-    return Semantics(
-      label: appName,
-      image: true,
-      child: Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-          borderRadius: radius,
-          // 白图标落在白底上，没有描边就分不清边界，会被当成"图片浮在空中"。
-          border: Border.all(color: _hairline),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x14000000),
-              blurRadius: 26,
-              offset: Offset(0, 10),
-            ),
-            BoxShadow(
-              color: Color(0x0A000000),
-              blurRadius: 4,
-              offset: Offset(0, 1),
-            ),
-          ],
-        ),
-        child: ClipRRect(
-          borderRadius: radius,
-          child: Image(
-            image: splashIconProvider(),
-            fit: BoxFit.cover,
-            // 512 → 148/232 是缩小，mipmap 双线性比默认的 low 干净得多。
-            filterQuality: FilterQuality.medium,
-            errorBuilder: (context, error, stack) =>
-                const ColoredBox(color: _brand),
-          ),
-        ),
-      ),
+  void paint(Canvas canvas, Size size) {
+    final width = size.width;
+    final height = size.height;
+    if (width <= 0 || height <= 0) return;
+
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()..color = splashCanvas,
     );
+
+    // 左上角的淡珊瑚光斑、中心的衬底都只画一次，不做呼吸动画。
+    canvas.drawOval(
+      Rect.fromCenter(
+        center: Offset(width * 0.08, height * 0.18),
+        width: width * 1.05,
+        height: height * 0.78,
+      ),
+      Paint()..color = _corner,
+    );
+    final halo = math.min(width, height) * 0.34;
+    canvas.drawOval(
+      Rect.fromCircle(center: Offset(width / 2, height * 0.35), radius: halo),
+      Paint()..color = _halo,
+    );
+
+    final lightWave = Path()
+      ..moveTo(0, height * 0.73)
+      ..cubicTo(
+        width * 0.27,
+        height * 0.66,
+        width * 0.60,
+        height * 0.84,
+        width,
+        height * 0.75,
+      )
+      ..lineTo(width, height)
+      ..lineTo(0, height)
+      ..close();
+    canvas.drawPath(lightWave, Paint()..color = _waveLight);
+
+    final redWave = Path()
+      ..moveTo(0, height * 0.86)
+      ..cubicTo(
+        width * 0.37,
+        height * 0.79,
+        width * 0.67,
+        height * 0.94,
+        width,
+        height * 0.86,
+      )
+      ..lineTo(width, height)
+      ..lineTo(0, height)
+      ..close();
+    canvas.drawPath(redWave, Paint()..color = _waveRed);
+
+    // 胶片齿孔：静态、低对比，只给一点"胶片"暗示。
+    final holeWidth = math.max(2.0, width * 0.012);
+    final holeHeight = holeWidth * 2.2;
+    final holePaint = Paint()..color = _perforation;
+    for (final x in <double>[width * 0.045, width * 0.93]) {
+      for (final ratio in <double>[0.08, 0.15]) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(x, height * ratio, holeWidth, holeHeight),
+            Radius.circular(holeWidth / 2),
+          ),
+          holePaint,
+        );
+      }
+    }
   }
+
+  @override
+  bool shouldRepaint(covariant _SplashBackgroundPainter oldDelegate) => false;
 }
 
 /// 细进度线：一条 38% 宽的品牌红片段从左往右匀速扫过。

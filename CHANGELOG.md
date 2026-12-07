@@ -4,6 +4,17 @@
 
 > 每个 `### <版本> · <主题>` 小节会被 `Build APK` 工作流自动抓取，用来生成对应 Release 的发布说明，新增版本时请沿用这个标题格式。
 
+### 0.8.42 · 开屏品牌字标 + 51/黄果取流恢复 + 禁果与剧库分片
+
+- **开屏重做，红色 TV 这次真的在**：上一版只有 3 段深灰字形，红色 `TV` 那 2 段路径没带过来，所以看起来只有「真果鉴」。现在字标直接取自 `app_icon.svg` 的两组路径，共 5 段，深灰 `#101010` 写「真果鉴」、红色 `#ed0010` 写 `TV`；生成器也补上了 SVG `<g fill>` 继承，避免以后再把组色丢掉。
+- **开屏按你最后确认的方向落地**：暖白胶片底（不再是纯白），中心只放一枚小三角标，下面接图标同款品牌字标；删掉那层 APP 图标白框卡片，也不再重复应用名。手机 / TV / Windows 共用同一套，按宽度切尺寸：手机标 112、字标宽 196；TV / Windows 标 168、字标宽 300。
+- **开屏不卡**：背景是 `shouldRepaint=false` 的静态 `CustomPaint`，三角标与字标是预热并缓存的矢量 Path，进场只做一次 560ms scale/fade；循环动画只剩一条 148×3 / 340×4 的进度线，重绘面积被 `RepaintBoundary` 圈住。Android 原生启动窗口同步改成 `#FFF8F6`，冷启动不再闪白。
+- **51 / 黄果AI 恢复播放**：站点改版后 SSR 里的 `epPlaySrcs` / `videoSrc` 恒空，现在改为运行时按集请求两代接口（`GET .../play` 与 `POST .../playback`），拿到地址后再验 m3u8 / key / ts；黄果AI 的 `x-cdn-auth` 实测不需要透传，鉴权在 URL 参数里。
+- **黄果剧场与海外线路**：`huangguo.video` 继续走 preview-token，master playlist 会下钻到 `480p/index.m3u8` 再验 key / 分片；黄果AI 国内改走 dfyywnzli 三条 CDN 前缀，黄果剧场补 `huangguoai.world`，镜像配置改为 fastly → cdn → gcore 兜底。
+- **接入禁果**：设备注册、目录 / 搜索 / 详情 / 取流全链路落地；`channelCode` 与 `attributionToken` 必须传 `null`，传空串会被 429。首末集真网验证可播，并已纳入远程目录自动同步，快照里已有 602 条。
+- **剧库快照分片**：旧 `catalog` 单分支约 88MB，触发 jsDelivr 50MB 整包上限，连 180KB 的禁果文件也 403。现在 index 放 `catalog-v2`，源文件按确定性 first-fit 分到 `catalog-sN`，旧分支保留兼容；客户端按 index 的 `shard` 字段拉取，fastly / cdn / gh-proxy 三路兜底。jsDelivr 实测 index 与分片全部 200。
+- **验证**：Go 定向测试覆盖 `CatalogSnapshot` / `Jinguo` / `HgPlay`；Python 重新生成品牌 Path 并断言 5 段字标带 `#101010` 与 `#ed0010`；Dart 改动做括号 / 字符串静态配对检查。本地无 Flutter SDK，`flutter analyze` / `flutter test` 与 Android / Windows 出包以本次 Release 工作流为准。版本 `0.8.42+124`。
+
 ### 0.8.41 · 红果取流恢复 + 开屏重做 + 剧库吸顶
 
 - **红果又能取流了（这次是真修好了）**：上游在 11 月 23 日之后开始只认「真机」的签名状态字，我们一直在发的 `312` 会被回一个 HTTP 200 但**正文 0 字节**——看着像"接口通、就是没内容"，实际是被静默拒了。改成真机同款 `369` 之后，同一份代码在真网上连续多轮都是**集数 6/6、取流 6/6**，出片 0.6–1.3 秒，CENC key 16 字节齐全。发版前又跑了一轮三段式实测：目录 13 部、集数 6/6、取流 6/6，全部通过。

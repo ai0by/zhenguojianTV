@@ -8,7 +8,8 @@
 // 重新生成：
 //   python scripts/gen_brand_art.py \
 //     assets/brand/logo_mark.svg assets/brand/mobile_splash.svg \
-//     assets/brand/tv_splash.svg assets/brand/app_icon.svg > lib/brand_art.dart
+//     assets/brand/tv_splash.svg assets/brand/app_icon.svg \
+//     assets/brand/wordmark.svg > lib/brand_art.dart
 
 import 'package:flutter/painting.dart';
 
@@ -405,7 +406,8 @@ List<BrandShape> brandSplashPhoneShapes() => <BrandShape>[
     ..quadraticBezierTo(276.682, 1188.186, 277.833, 1181.625)
     ..quadraticBezierTo(278.984, 1175.064, 279.905, 1168.271)
     ..quadraticBezierTo(280.826, 1161.478, 281.133, 1155.612)
-    ..close()),
+    ..close(),
+    color: Color(0xFF101010)),
   BrandShape(Path()
     ..moveTo(373.049, 1236.97)
     ..lineTo(511.921, 1236.97)
@@ -457,7 +459,8 @@ List<BrandShape> brandSplashPhoneShapes() => <BrandShape>[
     ..lineTo(497.65, 1163.022)
     ..lineTo(497.65, 1230.023)
     ..lineTo(388.241, 1230.023)
-    ..close()),
+    ..close(),
+    color: Color(0xFF101010)),
   BrandShape(Path()
     ..moveTo(564.248, 1229.56)
     ..lineTo(627.162, 1229.56)
@@ -554,7 +557,8 @@ List<BrandShape> brandSplashPhoneShapes() => <BrandShape>[
     ..lineTo(551.818, 1162.868)
     ..lineTo(551.818, 1210.88)
     ..lineTo(530.335, 1210.88)
-    ..close()),
+    ..close(),
+    color: Color(0xFF101010)),
   BrandShape(Path()
     ..moveTo(685.45, 1154.15)
     ..lineTo(781.24, 1154.15)
@@ -564,7 +568,8 @@ List<BrandShape> brandSplashPhoneShapes() => <BrandShape>[
     ..lineTo(699.4, 1282.49)
     ..lineTo(720.79, 1181.12)
     ..lineTo(679.87, 1181.12)
-    ..close()),
+    ..close(),
+    color: Color(0xFFED0010)),
   BrandShape(Path()
     ..moveTo(785.89, 1154.15)
     ..lineTo(815.65, 1154.15)
@@ -573,7 +578,8 @@ List<BrandShape> brandSplashPhoneShapes() => <BrandShape>[
     ..lineTo(903.07, 1154.15)
     ..lineTo(846.34, 1282.49)
     ..lineTo(813.79, 1282.49)
-    ..close()),
+    ..close(),
+    color: Color(0xFFED0010)),
   BrandShape(Path()
     ..moveTo(243.7, 1353.17)
     ..cubicTo(408.31, 1290.86, 637.09, 1289, 837.04, 1347.59)
@@ -821,7 +827,8 @@ List<BrandShape> brandSplashTvShapes() => <BrandShape>[
     ..quadraticBezierTo(746.099, 678.698, 747.027, 673.407)
     ..quadraticBezierTo(747.955, 668.116, 748.697, 662.638)
     ..quadraticBezierTo(749.44, 657.16, 749.688, 652.429)
-    ..close()),
+    ..close(),
+    color: Color(0xFF101010)),
   BrandShape(Path()
     ..moveTo(823.814, 718.04)
     ..lineTo(935.808, 718.04)
@@ -873,7 +880,8 @@ List<BrandShape> brandSplashTvShapes() => <BrandShape>[
     ..lineTo(924.299, 658.405)
     ..lineTo(924.299, 712.438)
     ..lineTo(836.065, 712.438)
-    ..close()),
+    ..close(),
+    color: Color(0xFF101010)),
   BrandShape(Path()
     ..moveTo(978.006, 712.064)
     ..lineTo(1028.744, 712.064)
@@ -970,7 +978,8 @@ List<BrandShape> brandSplashTvShapes() => <BrandShape>[
     ..lineTo(967.982, 658.281)
     ..lineTo(967.982, 697)
     ..lineTo(950.658, 697)
-    ..close()),
+    ..close(),
+    color: Color(0xFF101010)),
   BrandShape(Path()
     ..moveTo(1075.75, 651.25)
     ..lineTo(1153, 651.25)
@@ -980,7 +989,8 @@ List<BrandShape> brandSplashTvShapes() => <BrandShape>[
     ..lineTo(1087, 754.75)
     ..lineTo(1104.25, 673)
     ..lineTo(1071.25, 673)
-    ..close()),
+    ..close(),
+    color: Color(0xFFED0010)),
   BrandShape(Path()
     ..moveTo(1156.75, 651.25)
     ..lineTo(1180.75, 651.25)
@@ -989,7 +999,8 @@ List<BrandShape> brandSplashTvShapes() => <BrandShape>[
     ..lineTo(1251.25, 651.25)
     ..lineTo(1205.5, 754.75)
     ..lineTo(1179.25, 754.75)
-    ..close()),
+    ..close(),
+    color: Color(0xFFED0010)),
   BrandShape(Path()
     ..moveTo(719.5, 811.75)
     ..cubicTo(852.25, 761.5, 1036.75, 760, 1198, 807.25)
@@ -1194,7 +1205,8 @@ List<BrandShape> brandIconShapes() => <BrandShape>[
     ..quadraticBezierTo(225.465, 691.598, 226.702, 684.543)
     ..quadraticBezierTo(227.94, 677.488, 228.93, 670.184)
     ..quadraticBezierTo(229.92, 662.88, 230.25, 656.572)
-    ..close()),
+    ..close(),
+    color: Color(0xFF101010)),
   BrandShape(Path()
     ..moveTo(329.085, 744.054)
     ..lineTo(478.41, 744.054)
@@ -1246,7 +1258,8 @@ List<BrandShape> brandIconShapes() => <BrandShape>[
     ..lineTo(463.065, 664.54)
     ..lineTo(463.065, 736.584)
     ..lineTo(345.42, 736.584)
-    ..close()),
+    ..close(),
+    color: Color(0xFF101010)),
   BrandShape(Path()
     ..moveTo(534.675, 736.086)
     ..lineTo(602.325, 736.086)
@@ -1343,7 +1356,8 @@ List<BrandShape> brandIconShapes() => <BrandShape>[
     ..lineTo(521.31, 664.374)
     ..lineTo(521.31, 716)
     ..lineTo(498.21, 716)
-    ..close()),
+    ..close(),
+    color: Color(0xFF101010)),
   BrandShape(Path()
     ..moveTo(665, 655)
     ..lineTo(768, 655)
@@ -1353,7 +1367,8 @@ List<BrandShape> brandIconShapes() => <BrandShape>[
     ..lineTo(680, 793)
     ..lineTo(703, 684)
     ..lineTo(659, 684)
-    ..close()),
+    ..close(),
+    color: Color(0xFFED0010)),
   BrandShape(Path()
     ..moveTo(773, 655)
     ..lineTo(805, 655)
@@ -1362,7 +1377,8 @@ List<BrandShape> brandIconShapes() => <BrandShape>[
     ..lineTo(899, 655)
     ..lineTo(838, 793)
     ..lineTo(803, 793)
-    ..close()),
+    ..close(),
+    color: Color(0xFFED0010)),
   BrandShape(Path()
     ..moveTo(190, 869)
     ..cubicTo(367, 802, 613, 800, 828, 863)
@@ -1398,4 +1414,252 @@ List<BrandShape> brandIconShapes() => <BrandShape>[
     ..close(),
     color: Color(0xFFFF544F),
     opacity: 0.8),
+];
+
+/// brandWordmark 的画布尺寸（取自 SVG viewBox）。
+const brandWordmarkSize = Size(780, 200);
+
+/// brandWordmark 内容的实际包围盒，用于居中缩放。
+const brandWordmarkBounds = Rect.fromLTRB(163.26, 655, 899, 815.102);
+
+List<BrandShape> brandWordmarkShapes() => <BrandShape>[
+  BrandShape(Path()
+    ..moveTo(247.905, 795.846)
+    ..lineTo(262.92, 780.242)
+    ..quadraticBezierTo(272.16, 782.732, 281.895, 785.969)
+    ..quadraticBezierTo(291.63, 789.206, 300.293, 792.526)
+    ..quadraticBezierTo(308.955, 795.846, 314.895, 798.834)
+    ..lineTo(294.765, 814.936)
+    ..quadraticBezierTo(289.485, 811.948, 281.895, 808.462)
+    ..quadraticBezierTo(274.305, 804.976, 265.56, 801.656)
+    ..quadraticBezierTo(256.815, 798.336, 247.905, 795.846)
+    ..close()
+    ..moveTo(164.745, 765.136)
+    ..lineTo(312.585, 765.136)
+    ..lineTo(312.585, 784.724)
+    ..lineTo(164.745, 784.724)
+    ..close()
+    ..moveTo(168.87, 666.864)
+    ..lineTo(308.625, 666.864)
+    ..lineTo(308.625, 686.784)
+    ..lineTo(168.87, 686.784)
+    ..close()
+    ..moveTo(209.955, 781.902)
+    ..lineTo(229.425, 796.012)
+    ..quadraticBezierTo(222.99, 799.83, 214.493, 803.482)
+    ..quadraticBezierTo(205.995, 807.134, 196.92, 810.205)
+    ..quadraticBezierTo(187.845, 813.276, 179.595, 815.102)
+    ..quadraticBezierTo(176.625, 811.616, 171.923, 806.802)
+    ..quadraticBezierTo(167.22, 801.988, 163.26, 798.668)
+    ..quadraticBezierTo(171.675, 797.008, 180.502, 794.269)
+    ..quadraticBezierTo(189.33, 791.53, 197.167, 788.21)
+    ..quadraticBezierTo(205.005, 784.89, 209.955, 781.902)
+    ..close()
+    ..moveTo(197.415, 711.684)
+    ..lineTo(276.285, 711.684)
+    ..lineTo(276.285, 724.798)
+    ..lineTo(197.415, 724.798)
+    ..close()
+    ..moveTo(197.415, 729.114)
+    ..lineTo(276.285, 729.114)
+    ..lineTo(276.285, 742.062)
+    ..lineTo(197.415, 742.062)
+    ..close()
+    ..moveTo(197.415, 746.71)
+    ..lineTo(276.285, 746.71)
+    ..lineTo(276.285, 759.658)
+    ..lineTo(197.415, 759.658)
+    ..close()
+    ..moveTo(185.7, 692.262)
+    ..lineTo(292.29, 692.262)
+    ..lineTo(292.29, 772.274)
+    ..lineTo(268.035, 772.274)
+    ..lineTo(268.035, 706.87)
+    ..lineTo(208.8, 706.87)
+    ..lineTo(208.8, 772.274)
+    ..lineTo(185.7, 772.274)
+    ..close()
+    ..moveTo(230.25, 656.572)
+    ..lineTo(255.495, 658.896)
+    ..quadraticBezierTo(254.175, 666.698, 252.608, 674.251)
+    ..quadraticBezierTo(251.04, 681.804, 249.555, 688.361)
+    ..quadraticBezierTo(248.07, 694.918, 246.585, 699.898)
+    ..lineTo(223.98, 697.242)
+    ..quadraticBezierTo(225.465, 691.598, 226.702, 684.543)
+    ..quadraticBezierTo(227.94, 677.488, 228.93, 670.184)
+    ..quadraticBezierTo(229.92, 662.88, 230.25, 656.572)
+    ..close(),
+    color: Color(0xFF101010)),
+  BrandShape(Path()
+    ..moveTo(329.085, 744.054)
+    ..lineTo(478.41, 744.054)
+    ..lineTo(478.41, 765.966)
+    ..lineTo(329.085, 765.966)
+    ..close()
+    ..moveTo(391.29, 672.84)
+    ..lineTo(416.865, 672.84)
+    ..lineTo(416.865, 814.77)
+    ..lineTo(391.29, 814.77)
+    ..close()
+    ..moveTo(385.35, 755.176)
+    ..lineTo(405.15, 763.808)
+    ..quadraticBezierTo(397.395, 773.934, 387, 782.981)
+    ..quadraticBezierTo(376.605, 792.028, 364.56, 799.166)
+    ..quadraticBezierTo(352.515, 806.304, 339.81, 810.952)
+    ..quadraticBezierTo(337.995, 807.964, 335.19, 804.229)
+    ..quadraticBezierTo(332.385, 800.494, 329.332, 796.925)
+    ..quadraticBezierTo(326.28, 793.356, 323.64, 790.866)
+    ..quadraticBezierTo(332.88, 788.21, 341.79, 784.475)
+    ..quadraticBezierTo(350.7, 780.74, 358.868, 776.009)
+    ..quadraticBezierTo(367.035, 771.278, 373.8, 766.049)
+    ..quadraticBezierTo(380.565, 760.82, 385.35, 755.176)
+    ..close()
+    ..moveTo(420.495, 753.682)
+    ..quadraticBezierTo(425.445, 759.16, 432.457, 764.472)
+    ..quadraticBezierTo(439.47, 769.784, 447.803, 774.432)
+    ..quadraticBezierTo(456.135, 779.08, 465.293, 782.898)
+    ..quadraticBezierTo(474.45, 786.716, 483.525, 789.372)
+    ..quadraticBezierTo(480.885, 791.696, 477.832, 795.348)
+    ..quadraticBezierTo(474.78, 799, 471.975, 802.818)
+    ..quadraticBezierTo(469.17, 806.636, 467.355, 809.79)
+    ..quadraticBezierTo(458.115, 806.138, 448.957, 801.075)
+    ..quadraticBezierTo(439.8, 796.012, 431.303, 789.87)
+    ..quadraticBezierTo(422.805, 783.728, 415.298, 776.673)
+    ..quadraticBezierTo(407.79, 769.618, 401.85, 761.982)
+    ..close()
+    ..moveTo(370.5, 709.692)
+    ..lineTo(370.5, 716.664)
+    ..lineTo(436.665, 716.664)
+    ..lineTo(436.665, 709.692)
+    ..close()
+    ..moveTo(370.5, 684.46)
+    ..lineTo(370.5, 691.266)
+    ..lineTo(436.665, 691.266)
+    ..lineTo(436.665, 684.46)
+    ..close()
+    ..moveTo(345.42, 664.54)
+    ..lineTo(463.065, 664.54)
+    ..lineTo(463.065, 736.584)
+    ..lineTo(345.42, 736.584)
+    ..close(),
+    color: Color(0xFF101010)),
+  BrandShape(Path()
+    ..moveTo(534.675, 736.086)
+    ..lineTo(602.325, 736.086)
+    ..lineTo(602.325, 752.686)
+    ..lineTo(534.675, 752.686)
+    ..close()
+    ..moveTo(517.68, 780.574)
+    ..lineTo(538.305, 774.1)
+    ..quadraticBezierTo(540.285, 777.752, 542.513, 782.151)
+    ..quadraticBezierTo(544.74, 786.55, 545.895, 789.538)
+    ..lineTo(524.115, 796.842)
+    ..quadraticBezierTo(523.29, 793.688, 521.392, 789.04)
+    ..quadraticBezierTo(519.495, 784.392, 517.68, 780.574)
+    ..close()
+    ..moveTo(597.21, 775.428)
+    ..lineTo(621.63, 779.246)
+    ..quadraticBezierTo(617.835, 786.384, 614.04, 792.775)
+    ..quadraticBezierTo(610.245, 799.166, 607.11, 803.814)
+    ..lineTo(587.97, 799.664)
+    ..quadraticBezierTo(589.785, 796.012, 591.517, 791.779)
+    ..quadraticBezierTo(593.25, 787.546, 594.735, 783.313)
+    ..quadraticBezierTo(596.22, 779.08, 597.21, 775.428)
+    ..close()
+    ..moveTo(508.11, 757.832)
+    ..lineTo(630.705, 757.832)
+    ..lineTo(630.705, 775.428)
+    ..lineTo(508.11, 775.428)
+    ..close()
+    ..moveTo(495.24, 791.862)
+    ..lineTo(640.935, 791.862)
+    ..lineTo(640.935, 811.284)
+    ..lineTo(495.24, 811.284)
+    ..close()
+    ..moveTo(555.96, 742.394)
+    ..lineTo(580.545, 742.394)
+    ..lineTo(580.545, 802.984)
+    ..lineTo(555.96, 802.984)
+    ..close()
+    ..moveTo(583.845, 671.512)
+    ..lineTo(643.41, 671.512)
+    ..lineTo(643.41, 691.432)
+    ..lineTo(583.845, 691.432)
+    ..close()
+    ..moveTo(579.225, 657.07)
+    ..lineTo(601.995, 662.216)
+    ..quadraticBezierTo(597.87, 675.828, 590.775, 688.195)
+    ..quadraticBezierTo(583.68, 700.562, 575.43, 708.53)
+    ..quadraticBezierTo(573.285, 706.538, 569.655, 704.048)
+    ..quadraticBezierTo(566.025, 701.558, 562.312, 699.151)
+    ..quadraticBezierTo(558.6, 696.744, 555.795, 695.25)
+    ..quadraticBezierTo(563.88, 688.61, 569.985, 678.401)
+    ..quadraticBezierTo(576.09, 668.192, 579.225, 657.07)
+    ..close()
+    ..moveTo(587.97, 700.894)
+    ..lineTo(601.5, 686.12)
+    ..quadraticBezierTo(606.285, 689.108, 612.308, 693.009)
+    ..quadraticBezierTo(618.33, 696.91, 624.105, 700.728)
+    ..quadraticBezierTo(629.88, 704.546, 633.51, 707.534)
+    ..lineTo(619.155, 724.3)
+    ..quadraticBezierTo(615.855, 721.146, 610.327, 717.079)
+    ..quadraticBezierTo(604.8, 713.012, 598.86, 708.696)
+    ..quadraticBezierTo(592.92, 704.38, 587.97, 700.894)
+    ..close()
+    ..moveTo(530.055, 657.402)
+    ..lineTo(553.65, 657.402)
+    ..lineTo(553.65, 719.486)
+    ..lineTo(530.055, 719.486)
+    ..close()
+    ..moveTo(566.19, 704.214)
+    ..lineTo(585.66, 714.174)
+    ..quadraticBezierTo(575.43, 724.134, 561.818, 731.521)
+    ..quadraticBezierTo(548.205, 738.908, 532.612, 744.137)
+    ..quadraticBezierTo(517.02, 749.366, 500.85, 752.852)
+    ..quadraticBezierTo(499.035, 748.37, 495.488, 742.892)
+    ..quadraticBezierTo(491.94, 737.414, 488.145, 733.43)
+    ..quadraticBezierTo(502.995, 731.106, 517.845, 727.205)
+    ..quadraticBezierTo(532.695, 723.304, 545.4, 717.577)
+    ..quadraticBezierTo(558.105, 711.85, 566.19, 704.214)
+    ..close()
+    ..moveTo(577.41, 712.846)
+    ..quadraticBezierTo(583.185, 716.166, 591.352, 719.237)
+    ..quadraticBezierTo(599.52, 722.308, 609.255, 724.881)
+    ..quadraticBezierTo(618.99, 727.454, 629.303, 729.446)
+    ..quadraticBezierTo(639.615, 731.438, 649.68, 732.766)
+    ..quadraticBezierTo(647.37, 734.924, 644.648, 738.327)
+    ..quadraticBezierTo(641.925, 741.73, 639.533, 745.216)
+    ..quadraticBezierTo(637.14, 748.702, 635.655, 751.358)
+    ..quadraticBezierTo(625.59, 749.532, 615.195, 746.71)
+    ..quadraticBezierTo(604.8, 743.888, 594.652, 740.236)
+    ..quadraticBezierTo(584.505, 736.584, 575.43, 732.185)
+    ..quadraticBezierTo(566.355, 727.786, 558.93, 722.972)
+    ..close()
+    ..moveTo(498.21, 664.374)
+    ..lineTo(521.31, 664.374)
+    ..lineTo(521.31, 716)
+    ..lineTo(498.21, 716)
+    ..close(),
+    color: Color(0xFF101010)),
+  BrandShape(Path()
+    ..moveTo(665, 655)
+    ..lineTo(768, 655)
+    ..lineTo(762, 684)
+    ..lineTo(729, 684)
+    ..lineTo(704, 793)
+    ..lineTo(680, 793)
+    ..lineTo(703, 684)
+    ..lineTo(659, 684)
+    ..close(),
+    color: Color(0xFFED0010)),
+  BrandShape(Path()
+    ..moveTo(773, 655)
+    ..lineTo(805, 655)
+    ..lineTo(822, 747)
+    ..lineTo(866, 655)
+    ..lineTo(899, 655)
+    ..lineTo(838, 793)
+    ..lineTo(803, 793)
+    ..close(),
+    color: Color(0xFFED0010)),
 ];

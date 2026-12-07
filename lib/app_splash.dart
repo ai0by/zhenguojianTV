@@ -1,9 +1,9 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'brand_art_painter.dart';
 import 'tv_splash.dart';
 
 /// 开屏页（启动画面）。
@@ -145,42 +145,26 @@ class _AppSplashState extends State<AppSplash> {
   }
 }
 
-/// 把开屏要用的图标提前解进图片缓存。
+/// 预热开屏用的矢量 Path。
 ///
-/// 这是"开屏不闪"的关键一步：图片解码是异步的，不预加载的话 Flutter 首帧
-/// 画出来时图标还没就绪，用户看到的是"一层纯白 → 突然出现图标"的硬切。
+/// 0.8.42 起开屏不再用 `app_icon.png`：位图有解码耗时，还带着一层我们不想要
+/// 的白底边框。现在三角标与「真果鉴TV」字标都是 `brand_art.dart` 里的矢量
+/// Path，没有图片解码这一步，但把几百段贝塞尔拼成 Path 对象仍要几毫秒 ——
+/// 放在 `runApp` 之后预热，首帧只剩一次 `drawPath`，不会闪。
 ///
-/// 0.8.41 修掉一个隐性失效：这里原来用裸 `AssetImage('assets/logo.jpg')`
-/// 预载，而 widget 侧用 `cacheWidth:` 解码 —— 两者的缓存键不一样，预载根本
-/// 没命中，图标实际被**解码了两次**。现在两边都走 [splashIconProvider]，
-/// 保证是同一个 provider。
-///
-/// 调用方已改成 `runApp` 之后再 `unawaited(...)`，所以这里即便慢也不再挡首帧。
+/// 保留 Future 签名是兼容 `main()` 里的 `unawaited(...)` 调用；现在它同步完成。
 Future<void> precacheSplashImage() async {
-  final completer = Completer<void>();
-  void finish() {
-    if (!completer.isCompleted) completer.complete();
-  }
-
-  final stream = splashIconProvider().resolve(ImageConfiguration.empty);
-  stream.addListener(
-    ImageStreamListener(
-      (image, synchronous) => finish(),
-      onError: (error, stack) => finish(),
-    ),
-  );
-  // 资源缺失 / 解码失败时不能卡住启动，最多等 2 秒就放行。
-  await completer.future.timeout(const Duration(seconds: 2), onTimeout: () {});
+  warmUpBrandArt();
 }
 
-/// 开屏页视觉：**三端统一**的白底图标开屏（[TvSplashSurface]）。
+/// 开屏页视觉：**三端统一**的暖白胶片开屏（[TvSplashSurface]）。
 ///
 /// 0.8.41 起 Windows 不再单独走横版动画开屏（`windows_splash.dart` 已删除）：
 /// 那版是深墨底 + 橙光晕 + 右侧胶片带 + 横扫流光，每帧一次全屏 `CustomPaint`，
-/// 既跟"白底图标"的新视觉打架，也是桌面上肉眼可见的掉帧点。新的白底开屏是
-/// 居中的一张圆角图标卡片，任何窗口比例下都不裁元素，没必要再分平台。
+/// 既是掉帧点，也跟后来的品牌视觉打架。0.8.42 改成手机 / TV / Windows 共用
+/// 同一套：暖白底 + 三角标 + 图标同款字标，只按宽度换尺寸。
 ///
-/// 状态栏图标改成**深色**：白底上再放浅色图标就看不见了。
+/// 状态栏图标改成**深色**：开屏底色是浅暖白，放浅色图标就看不见了。
 class _SplashSurface extends StatelessWidget {
   const _SplashSurface();
 

@@ -239,6 +239,10 @@ def convert(svg_path):
 
     shapes = []
     stack = [(1.0, 1.0, 0.0, 0.0)]
+    # SVG 的 fill/stroke 可以写在 <g> 上由子元素继承；字标就是这种结构。
+    # 之前只读 path 自己的 fill，导致 #ed0010 的 TV 被画成默认黑色。
+    fill_stack = [None]
+    stroke_stack = [None]
 
     def fill_spec(value):
         if not value or value == "none":
@@ -256,15 +260,25 @@ def convert(svg_path):
             if closing:
                 if len(stack) > 1:
                     stack.pop()
+                if len(fill_stack) > 1:
+                    fill_stack.pop()
+                if len(stroke_stack) > 1:
+                    stroke_stack.pop()
             elif not selfclose:
                 tm = re.search(r'transform="([^"]+)"', attrs)
                 stack.append(compose(stack[-1],
                                      parse_transform(tm.group(1) if tm else "")))
+                fm = re.search(r'fill="([^"]+)"', attrs)
+                sm = re.search(r'stroke="([^"]+)"', attrs)
+                fill_stack.append(fm.group(1) if fm else fill_stack[-1])
+                stroke_stack.append(sm.group(1) if sm else stroke_stack[-1])
             continue
 
         xf = stack[-1]
         fill_a = re.search(r'fill="([^"]+)"', attrs)
         stroke_a = re.search(r'stroke="([^"]+)"', attrs)
+        fill_value = fill_a.group(1) if fill_a else fill_stack[-1]
+        stroke_value = stroke_a.group(1) if stroke_a else stroke_stack[-1]
         sw_a = re.search(r'stroke-width="([^"]+)"', attrs)
         op_a = re.search(r'opacity="([^"]+)"', attrs)
         opacity = float(op_a.group(1)) if op_a else 1.0
@@ -278,8 +292,8 @@ def convert(svg_path):
                 continue  # 纯弧线（spinner），交给 Flutter 动画
             shapes.append({
                 "kind": "path", "ops": ops,
-                "fill": fill_spec(fill_a.group(1) if fill_a else None),
-                "stroke": fill_spec(stroke_a.group(1) if stroke_a else None),
+                "fill": fill_spec(fill_value),
+                "stroke": fill_spec(stroke_value),
                 "strokeWidth": (float(sw_a.group(1)) if sw_a else 0) * abs(xf[0]),
                 "opacity": opacity,
             })
@@ -294,7 +308,7 @@ def convert(svg_path):
                 "kind": "path",
                 "ops": [("M", [x0, y0]), ("L", [x1, y0]),
                         ("L", [x1, y1]), ("L", [x0, y1]), ("Z", [])],
-                "fill": fill_spec(fill_a.group(1) if fill_a else None),
+                "fill": fill_spec(fill_value),
                 "stroke": None, "strokeWidth": 0, "opacity": opacity,
             })
         elif tag == "circle":
@@ -308,8 +322,8 @@ def convert(svg_path):
             c, d2 = apply(xf, cx + r, cy + r)
             shapes.append({
                 "kind": "oval", "oval": (a, b, c, d2), "ops": [],
-                "fill": fill_spec(fill_a.group(1) if fill_a else None),
-                "stroke": fill_spec(stroke_a.group(1) if stroke_a else None),
+                "fill": fill_spec(fill_value),
+                "stroke": fill_spec(stroke_value),
                 "strokeWidth": (float(sw_a.group(1)) if sw_a else 0) * abs(xf[0]),
                 "opacity": opacity,
             })
@@ -412,6 +426,7 @@ def main():
         (sys.argv[2], "brandSplashPhone"),
         (sys.argv[3], "brandSplashTv"),
         (sys.argv[4], "brandIcon"),
+        (sys.argv[5], "brandWordmark"),
     ]
     blocks = []
     for path, prefix in mapping:
@@ -430,7 +445,8 @@ def main():
 // 重新生成：
 //   python scripts/gen_brand_art.py \\
 //     assets/brand/logo_mark.svg assets/brand/mobile_splash.svg \\
-//     assets/brand/tv_splash.svg assets/brand/app_icon.svg > lib/brand_art.dart
+//     assets/brand/tv_splash.svg assets/brand/app_icon.svg \\
+//     assets/brand/wordmark.svg > lib/brand_art.dart
 
 import 'package:flutter/painting.dart';
 
