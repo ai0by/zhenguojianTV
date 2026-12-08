@@ -1,0 +1,17 @@
+name: HG Domains
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch publish page and TG channel
+        run: |
+          set -x
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+          for u in https://huangguo-publish.com/ https://t.me/s/huangguo_xxx; do
+            echo "=== $u"
+            curl -sSL -A "$UA" --max-time 25 "$u" -o out.html -w "code=%{http_code} size=%{size_download}\n" || true
+            grep -oiE "https?://[a-z0-9.-]*(huangguo|hg)[a-z0-9.-]*\.[a-z]{2,}[^\"'<> ]*" out.html | sort -u | head -40
+            grep -oiE "\b[a-z0-9-]{2,20}\.(cc|fit|world|video|top|xyz|site|vip|com|net)\b" out.html | sort -u | head -60
+          done
