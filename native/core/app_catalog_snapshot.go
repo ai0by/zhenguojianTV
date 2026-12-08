@@ -266,6 +266,57 @@ func (engine *nativeEngine) fetchCatalogSnapshot(ctx context.Context, branch, fi
 	return nil, lastErr
 }
 
+// fetchCatalogSnapshotIndex 在多条 CDN 之间挑**最新**的一份 index.json。
+//
+// 为什么不能"谁先回包就用谁"（0.8.43 实测）：
+//   - jsDelivr 对分支引用有小时级缓存，`catalog-v2` 刚发布的新索引在 fastly
+//     上还会返回上一版（实测 fastly 给 12-07 的旧索引、gh-proxy 已经是
+//     12-08 的新索引）。客户端按「fastly → cdn → gh-proxy」短路取第一个成功，
+//     于是拿到旧索引 → 与已灌版本号相同 → 判定"已是最新" → 整轮同步空转。
+//   - 用户那边看到的就是"我明明刚更新了站源数据，App 里还是老目录"。
+//
+// 索引只有几 KB，多打两三个请求的代价可以忽略；取 generatedAt 最大的那一份，
+// 就能绕开任意单条 CDN 的缓存滞后。
+func (engine *nativeEngine) fetchCatalogSnapshotIndex(ctx context.Context) ([]byte, catalogSnapshotIndex, error) {
+	var (
+		best     catalogSnapshotIndex
+		bestBody []byte
+		lastErr  error
+	)
+	for _, url := range catalogSnapshotURLs(catalogSnapshotIndexBranch, "index.json") {
+		if ctx.Err() != nil {
+			return nil, best, ctx.Err()
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, catalogSnapshotTimeout)
+		body, err := engine.fetchCatalogSnapshotOnce(reqCtx, url, catalogSnapshotMaxIndex)
+		cancel()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		var index catalogSnapshotIndex
+		if err := json.Unmarshal(body, &index); err != nil {
+			lastErr = err
+			continue
+		}
+		if index.Version < 1 || index.GeneratedAt == "" || len(index.Sources) == 0 {
+			lastErr = errors.New("剧集快照索引不完整")
+			continue
+		}
+		// RFC3339 字符串按字典序比较即时间序，不引入额外解析。
+		if bestBody == nil || index.GeneratedAt > best.GeneratedAt {
+			best, bestBody = index, body
+		}
+	}
+	if bestBody == nil {
+		if lastErr == nil {
+			lastErr = errors.New("剧集快照索引下载失败")
+		}
+		return nil, best, lastErr
+	}
+	return bestBody, best, nil
+}
+
 func (engine *nativeEngine) fetchCatalogSnapshotOnce(ctx context.Context, url string, limit int64) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -329,16 +380,9 @@ func decryptCatalogSnapshot(data []byte) ([]byte, error) {
 func (engine *nativeEngine) nativeSyncCatalogSnapshot(ctx context.Context, allowed []string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, catalogSnapshotTotalTimeout)
 	defer cancel()
-	body, err := engine.fetchCatalogSnapshot(ctx, catalogSnapshotIndexBranch, "index.json", catalogSnapshotMaxIndex)
+	_, index, err := engine.fetchCatalogSnapshotIndex(ctx)
 	if err != nil {
 		return false, err
-	}
-	var index catalogSnapshotIndex
-	if err := json.Unmarshal(body, &index); err != nil {
-		return false, errors.New("剧集快照索引无效")
-	}
-	if index.Version < 1 || index.GeneratedAt == "" || len(index.Sources) == 0 {
-		return false, errors.New("剧集快照索引不完整")
 	}
 
 	// 把"用户启用的"与"这份构建里可用的"求交集，得到这一轮真正要灌的站源。
@@ -369,6 +413,12 @@ func (engine *nativeEngine) nativeSyncCatalogSnapshot(ctx context.Context, allow
 	}
 
 	applied := engine.loadCatalogSnapshotState()
+	// 不回退（0.8.43）：本机已经灌过更新的一版时，任何更旧的索引都不该生效。
+	// 这一条防的是 CDN 缓存错乱 —— 例如某条线路仍返回上一版索引，而另一条
+	// 已经是最新，用户点同步反而把目录"降级"回旧数据。
+	if applied.GeneratedAt != "" && index.GeneratedAt < applied.GeneratedAt {
+		return false, nil
+	}
 	sameVersion := applied.GeneratedAt == index.GeneratedAt
 	if sameVersion && coveredBy(applied.Sources, wanted) {
 		return false, nil

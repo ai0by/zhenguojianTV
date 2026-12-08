@@ -226,7 +226,10 @@ func TestNativeSyncCatalogSnapshotSeedsCatalog(t *testing.T) {
 		t.Fatalf("状态没有落盘：%+v", state)
 	}
 
-	// 同一版快照再同步一次：直接命中状态，一个请求都不该发。
+	// 同一版快照再同步一次：直接命中状态，只下载索引、不下载分片。
+	// 0.8.43 起索引会在 fastly / cdn / gh-proxy 三条线路上各取一次再挑最新的
+	// （jsDelivr 对分支有小时级缓存，短路取第一条会拿到旧索引），所以这里
+	// 允许 1~3 次请求，但**绝不能再下载站源分片**。
 	before := atomic.LoadInt32(&hits)
 	changed, err = engine.nativeSyncCatalogSnapshot(context.Background(), nil)
 	if err != nil {
@@ -235,8 +238,8 @@ func TestNativeSyncCatalogSnapshotSeedsCatalog(t *testing.T) {
 	if changed {
 		t.Fatal("同一版快照不该重复灌库")
 	}
-	if atomic.LoadInt32(&hits) != before+1 {
-		t.Fatalf("同一版快照只该发一次索引请求，实际发了 %d 次", atomic.LoadInt32(&hits)-before)
+	if delta := atomic.LoadInt32(&hits) - before; delta < 1 || delta > 3 {
+		t.Fatalf("同一版快照只该发 1~3 次索引请求，实际发了 %d 次", delta)
 	}
 }
 
@@ -364,8 +367,8 @@ func TestNativeSyncCatalogSnapshotHonorsAllowedSources(t *testing.T) {
 	if changed {
 		t.Fatal("启用的站源与快照没有交集时不该灌库")
 	}
-	if n := atomic.LoadInt32(&hits); n != 1 {
-		t.Fatalf("只该拉一次索引，实际发了 %d 次请求", n)
+	if n := atomic.LoadInt32(&hits); n < 1 || n > 3 {
+		t.Fatalf("只该拉索引（1~3 条线路），实际发了 %d 次请求", n)
 	}
 	if len(engine.catalogs[sourceHongguo]) != 0 {
 		t.Fatal("没被启用的站源不该进剧库")
@@ -605,5 +608,78 @@ func TestNativeCatalogSnapshotInfoReadsIndexOnly(t *testing.T) {
 	// 还没灌过任何快照：页面据此显示"本机有新版本可同步"。
 	if info.AppliedGeneratedAt != "" {
 		t.Fatalf("未同步过不该有已应用版本：%+v", info)
+	}
+}
+
+// jsDelivr 对分支引用有小时级缓存：fastly 可能还在返回上一版索引，
+// 而 gh-proxy 已经是最新。客户端必须挑 generatedAt 最大的那一份，
+// 否则"刚发布的新数据"会被旧缓存挡住，同步整轮空转。
+func TestNativeSyncCatalogSnapshotPicksNewestIndexAcrossMirrors(t *testing.T) {
+	payload := catalogSnapshotPayloadForTest(t, []nativeDrama{
+		{ID: sourceHongguo + ":a", Source: sourceHongguo, Title: "快照剧 A"},
+	})
+	oldIndex := catalogSnapshotIndexForTest(t, payload)
+	newIndex := catalogSnapshotIndexForTest(t, payload)
+	// 只改 generatedAt，其余（sha256 / count）保持不变，聚焦"版本比较"。
+	newIndex = []byte(strings.Replace(string(newIndex), "2026-11-02T10:00:00Z", "2026-12-08T04:06:01Z", 1))
+	if strings.Contains(string(oldIndex), "2026-12-08") {
+		t.Fatal("旧索引不该包含新时间戳")
+	}
+	transport := sourceFixtureTransport(func(request *http.Request) (*http.Response, error) {
+		host := request.URL.Host
+		if path.Base(request.URL.Path) != "index.json" {
+			return sourceFixtureResponse(request, http.StatusOK, string(payload)), nil
+		}
+		// fastly 仍缓存旧版；cdn 直接 404；gh-proxy 给新版。
+		switch {
+		case strings.Contains(host, "fastly"):
+			return sourceFixtureResponse(request, http.StatusOK, string(oldIndex)), nil
+		case strings.Contains(host, "cdn.jsdelivr"):
+			return sourceFixtureResponse(request, http.StatusNotFound, "missing"), nil
+		default:
+			return sourceFixtureResponse(request, http.StatusOK, string(newIndex)), nil
+		}
+	})
+	engine := reopenCatalogEngine(t, t.TempDir(), transport)
+
+	changed, err := engine.nativeSyncCatalogSnapshot(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("同步失败：%v", err)
+	}
+	if !changed {
+		t.Fatal("三条线路里有一条更新时应该灌库")
+	}
+	if state := engine.loadCatalogSnapshotState(); state.GeneratedAt != "2026-12-08T04:06:01Z" {
+		t.Fatalf("应记住最新那一版，实际 %q", state.GeneratedAt)
+	}
+}
+
+// 反向保护：本机已经灌过更新的一版时，更旧的索引不许把它降级。
+func TestNativeSyncCatalogSnapshotIgnoresOlderIndex(t *testing.T) {
+	payload := catalogSnapshotPayloadForTest(t, []nativeDrama{
+		{ID: sourceHongguo + ":a", Source: sourceHongguo, Title: "快照剧 A"},
+	})
+	index := catalogSnapshotIndexForTest(t, payload) // 2026-11-02T10:00:00Z
+	engine := reopenCatalogEngine(t, t.TempDir(), catalogSnapshotTransport(map[string][]byte{
+		"index.json":                index,
+		sourceHongguo + ".json.enc": payload,
+	}, nil))
+	engine.saveCatalogSnapshotState(catalogSnapshotState{
+		GeneratedAt: "2026-12-08T04:06:01Z",
+		Sources:     []string{sourceHongguo},
+	})
+
+	changed, err := engine.nativeSyncCatalogSnapshot(context.Background(), []string{sourceHongguo})
+	if err != nil {
+		t.Fatalf("同步失败：%v", err)
+	}
+	if changed {
+		t.Fatal("更旧的索引不该覆盖本机已灌的新版本")
+	}
+	if state := engine.loadCatalogSnapshotState(); state.GeneratedAt != "2026-12-08T04:06:01Z" {
+		t.Fatalf("版本号被降级了：%q", state.GeneratedAt)
+	}
+	if len(engine.catalogs[sourceHongguo]) != 0 {
+		t.Fatal("更旧的快照不该写进剧库")
 	}
 }
