@@ -40,6 +40,9 @@ void main() {
   });
 
   testWidgets('手机开屏与 TV 完全同源，只是尺寸更小', (tester) async {
+    // 默认测试视口是 800×600，会被 tv_splash 判成宽屏；这里钉成手机宽度。
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final ready = ValueNotifier<bool>(false);
     await tester.pumpWidget(
       AppLayout(
