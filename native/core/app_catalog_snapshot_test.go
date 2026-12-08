@@ -271,6 +271,31 @@ func TestNativeSyncCatalogSnapshotKeepsLocalDetail(t *testing.T) {
 	}
 }
 
+func TestNativeSyncCatalogSnapshotOverridesStaleLocalEpisodeCount(t *testing.T) {
+	payload := catalogSnapshotPayloadForTest(t, []nativeDrama{
+		{ID: sourceHongguo + ":a", Source: sourceHongguo, Title: "快照剧 A", Episodes: 62},
+		{ID: sourceHongguo + ":b", Source: sourceHongguo, Title: "快照剧 B", Episodes: 18},
+	})
+	files := map[string][]byte{
+		"index.json":                catalogSnapshotIndexForTest(t, payload),
+		sourceHongguo + ".json.enc": payload,
+	}
+	engine := reopenCatalogEngine(t, t.TempDir(), catalogSnapshotTransport(files, nil))
+	// 旧 APP 留下的缓存：同一个 id，但集数是改版前的 3。
+	engine.catalogs[sourceHongguo] = []nativeDrama{
+		{ID: sourceHongguo + ":a", Source: sourceHongguo, Title: "快照剧 A", Episodes: 3},
+		{ID: sourceHongguo + ":b", Source: sourceHongguo, Title: "快照剧 B", Episodes: 3},
+	}
+
+	if _, err := engine.nativeSyncCatalogSnapshot(context.Background(), nil); err != nil {
+		t.Fatalf("同步失败：%v", err)
+	}
+	items := engine.catalogs[sourceHongguo]
+	if len(items) != 2 || items[0].Episodes != 62 || items[1].Episodes != 18 {
+		t.Fatalf("旧缓存集数不应盖掉新快照：%+v", items)
+	}
+}
+
 func TestNativeSyncCatalogSnapshotRejectsBadChecksum(t *testing.T) {
 	payload := catalogSnapshotPayloadForTest(t, []nativeDrama{
 		{ID: sourceHongguo + ":a", Source: sourceHongguo, Title: "快照剧 A"},

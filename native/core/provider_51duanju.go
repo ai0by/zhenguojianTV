@@ -67,7 +67,10 @@ var duanju51CatalogRoutes = map[string]string{
 
 var (
 	duanju51VideoPattern = regexp.MustCompile(`/video/([0-9]+)/`)
-	duanju51DigitPattern = regexp.MustCompile(`[0-9]+`)
+	// 卡片集数必须取「数字 + 集/话/期」那一段。站点会把「3天前」这类时间
+	// 徽标放在集数前面，直接 FindString("[0-9]+") 会拿到 3，于是整张卡
+	// 在列表里都显示 3 集。
+	duanju51CardEpisodePattern = regexp.MustCompile(`(?i)(?:更新至|共|全|完结)?\s*0*(\d+)\s*(?:集|话|期)`)
 )
 
 func duanju51MirrorHost(host string) bool {
@@ -536,15 +539,21 @@ func duanju51CardDrama(card *xhtml.Node) (Drama, bool) {
 		break
 	}
 
-	remark := duanju51VisibleText(duanju51ClassFind(card, "hg-drama-card__episode"))
+	episodeNode := duanju51ClassFind(card, "hg-drama-card__episode")
+	// 站点把真正的集数放在 data-ep-base，可见文本前面还带「1天前」这类
+	// 时间徽标。优先读属性，避免把时间当成集数。
+	remark := maccmsAttr(episodeNode, "data-ep-base")
+	if remark == "" {
+		remark = duanju51VisibleText(episodeNode)
+	}
 	if remark == "" {
 		if heat := duanju51VisibleText(duanju51ClassFind(card, "hg-rank-item__heat-value", "hg-rank-metric-value")); heat != "" {
 			remark = "热度 " + heat
 		}
 	}
 	episodes := ""
-	if match := duanju51DigitPattern.FindString(remark); match != "" && strings.Contains(remark, "集") {
-		episodes = match
+	if match := duanju51CardEpisodePattern.FindStringSubmatch(remark); len(match) == 2 {
+		episodes = match[1]
 	}
 	views := ""
 	if heat := duanju51VisibleText(duanju51ClassFind(card, "hg-rank-item__heat-value")); heat != "" {
@@ -610,7 +619,7 @@ func duanju51VisibleText(node *xhtml.Node) string {
 			case "script", "style", "noscript", "form":
 				return
 			}
-			if maccmsHasClass(current, "sr-only") {
+			if maccmsHasClass(current, "sr-only") || maccmsHasClass(current, "hg-ep-time__at") {
 				return
 			}
 		}

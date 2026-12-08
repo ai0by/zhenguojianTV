@@ -503,8 +503,16 @@ func (engine *nativeEngine) seedCatalogSnapshot(ctx context.Context, source stri
 	if engine.catalogStates == nil {
 		engine.catalogStates = map[string]nativeCatalogState{}
 	}
-	// 快照打底、本地已有数据覆盖：本地可能有详情页补齐的封面 / 简介 / 集数。
-	engine.catalogs[source] = mergeNativeCatalog(items, engine.catalogs[source])
+	// 远端快照是这一轮权威数据，必须覆盖本机旧缓存。
+	//
+	// 之前写成 mergeNativeCatalog(items, engine.catalogs[source])，本地是
+	// "fresh"：只要旧缓存里有非零 Episodes，就会盖掉快照里的新集数。站源
+	// 改版后，用户却一直看到旧数据（典型表现：51 / 红果列表里全是 3 集，
+	// 点进详情却是几十集），甚至拿旧地址播放失败。
+	//
+	// 反过来合并后，快照字段优先；快照里为空的封面 / 简介 / 集数仍由
+	// mergeNativeDrama 回落到本地补齐，不会丢用户已有资料。
+	engine.catalogs[source] = mergeNativeCatalog(engine.catalogs[source], items)
 	state := engine.catalogStates[source]
 	state.Page = max(1, state.Page)
 	state.HasMore = true

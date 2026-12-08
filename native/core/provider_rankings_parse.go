@@ -25,8 +25,11 @@ type hongguoRankingContent struct {
 		Score       string   `json:"scoreText"`
 		Tags        []string `json:"tags"`
 		Description string   `json:"description"`
-		EpisodeIDs  []string `json:"episodeVids"`
-		Cover       any      `json:"cover"`
+		// EpisodeIDs 是榜单卡片预加载的试看集 id，实测只有 3 条，
+		// **不是全剧集数**。不能拿 len() 当 TotalEpisode，否则榜单外边
+		// 一律显示 3 集，与详情页实际集数不符。
+		EpisodeIDs []string `json:"episodeVids"`
+		Cover      any      `json:"cover"`
 	} `json:"rankList"`
 	Pagination struct {
 		Page       int `json:"pageNum"`
@@ -87,9 +90,9 @@ func parseHongguoRanking(body string, board rankingBoard, page int) (rankingPage
 		if len(row.Tags) > 0 {
 			drama.CategoryName = row.Tags[0]
 		}
-		if len(row.EpisodeIDs) > 0 {
-			drama.TotalEpisode = len(row.EpisodeIDs)
-		}
+		// 这里刻意不写 TotalEpisode：episodeVids 只有试看集，写进去会让
+		// 榜单卡片永远显示 3 集。nativeRanking 会把本地剧库里的真实集数
+		// 合并进来；本地还没有时详情接口再补。
 		result.Items = append(result.Items, rankingItem{Rank: row.Rank, Drama: drama, Metric: row.Heat})
 	}
 	if len(result.Items) == 0 && result.HasMore {

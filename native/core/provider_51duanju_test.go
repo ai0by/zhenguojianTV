@@ -104,6 +104,35 @@ func TestDuanju51CardDramasParsesSSRCards(t *testing.T) {
 	}
 }
 
+func TestDuanju51CardEpisodeIgnoresTimeBadge(t *testing.T) {
+	fixture := `<!doctype html><html><body><main><div class="hg-card-grid">
+  <div class="hg-drama-card" data-track-id="14872" data-track-title="玩偶服下的裸体女孩">
+    <div class="hg-drama-card__cover">
+      <a href="/video/14872/"><img data-src="https://pic.example/14872.jpeg"></a>
+      <span class="hg-drama-card__episode" data-ep-at="1796566898" data-ep-base="更新至18集"><i class="hg-ep-time__at">1天前</i>更新至18集</span>
+    </div>
+    <div class="hg-drama-card__title">玩偶服下的裸体女孩</div>
+  </div>
+  <div class="hg-drama-card" data-track-id="14869" data-track-title="母子乱伦之夜">
+    <div class="hg-drama-card__cover">
+      <a href="/video/14869/"><img data-src="https://pic.example/14869.jpeg"></a>
+      <span class="hg-drama-card__episode"><i class="hg-ep-time__at">3天前</i>更新至9集</span>
+    </div>
+    <div class="hg-drama-card__title">母子乱伦之夜</div>
+  </div>
+</div></main></body></html>`
+	cards := duanju51CardDramas(fixture)
+	if len(cards) != 2 {
+		t.Fatalf("应解析出 2 张卡片，实际 %d", len(cards))
+	}
+	if cards[0].TotalEpisode != "18" || cards[0].EpisodeCount != "18" || cards[0].Remark != "更新至18集" {
+		t.Fatalf("data-ep-base 没被优先使用，时间徽标污染了集数：%+v", cards[0])
+	}
+	if cards[1].TotalEpisode != "9" || cards[1].EpisodeCount != "9" || cards[1].Remark != "更新至9集" {
+		t.Fatalf("没有 data-ep-base 时应忽略时间徽标再取集数：%+v", cards[1])
+	}
+}
+
 const duanju51RankFixture = `<!doctype html><html><body><main><div class="hg-rank-list" data-rank-list>
 <div class="hg-rank-item" data-rank-item data-rank="1" data-track-id="12943" data-track-title="秘密教学" data-track-type-name="AI成人短剧">
   <a href="/video/12943/" class="hg-rank-item__cover"><img src="/static/web/images/cover-placeholder-51.svg" data-src="https://pic.example/12943.jpeg"></a>

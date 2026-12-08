@@ -23,7 +23,7 @@ func rankingFixture(board rankingBoard, page int, rows []map[string]any) string 
 
 func rankingRows(page int) []map[string]any {
 	return []map[string]any{
-		{"id": "7681903520873729048", "seriesId": "7681903520873729048", "rank": (page-1)*20 + 1, "title": "甲 & <乙> \"丙\"", "heatText": "1.2亿热度", "episodeVids": []string{"1111111111111111111", "2222222222222222222"}},
+		{"id": "7681903520873729048", "seriesId": "7681903520873729048", "rank": (page-1)*20 + 1, "title": "甲 & <乙> \"丙\"", "heatText": "1.2亿热度", "episodeVids": []string{"1111111111111111111", "2222222222222222222", "3333333333333333333"}},
 		{"id": "7680883072278989849", "seriesId": "7680883072278989849", "rank": (page-1)*20 + 3, "title": "另一部", "heatText": "9000万热度"},
 	}
 }
@@ -39,6 +39,14 @@ func TestHongguoRankingStreamAndValidation(t *testing.T) {
 	}
 	if result.Items[0].Drama.Views != "" || result.Items[0].Drama.Heat != "1.2亿热度" || result.Items[0].Drama.Cover != nil {
 		t.Fatal("heat must stay separate from views, and ranking metadata must have no images")
+	}
+	if nativeEpisodeCount(result.Items[0].Drama.TotalEpisode) != 0 {
+		t.Fatalf("episodeVids 只是试看集，不能当全剧集数：%+v", result.Items[0].Drama)
+	}
+	old := nativeDrama{ID: result.Items[0].Drama.ID, Source: sourceHongguo, Episodes: 62}
+	merged := mergeNativeDrama(old, nativeNormalize(result.Items[0].Drama))
+	if merged.Episodes != 62 {
+		t.Fatalf("榜单合并后应沿用剧库里的真实集数，得到 %d", merged.Episodes)
 	}
 	for _, test := range []struct {
 		name   string
