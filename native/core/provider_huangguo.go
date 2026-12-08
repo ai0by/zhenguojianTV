@@ -103,6 +103,8 @@ var (
 	reDateText        = regexp.MustCompile(`\d{4}-\d{1,2}-\d{1,2}`)
 	reViewsText       = regexp.MustCompile(`(?i)[0-9]+(?:\.[0-9]+)?\s*[w万]?\s*次播放`)
 	reScoreText       = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)?\s*分`)
+	// 黄果剧场卡片徽标：`更新至第5集` / `全24集` / `共 12 集`。
+	reHuangguoCardEpisode = regexp.MustCompile(`(?i)(?:更新至|已更新|完结|全|共)?\s*第?\s*0*(\d+)\s*集`)
 )
 
 type providerEpisode struct {
@@ -1043,7 +1045,16 @@ func parseHuangguoVideoCards(rawHTML, pageURL string) []Drama {
 			category = "series"
 		}
 		desc := firstNonEmpty(extractClosestAttr(block, 0, len(block), "data-description", "description"), extractDescription(block))
-		out = append(out, Drama{ID: providerDramaID(sourceHuangguoVideo, sourceID), Source: sourceHuangguoVideo, SourceID: sourceID, Title: title, Name: title, Desc: desc, Intro: desc, Cover: cover, CoverURL: cover, CategoryName: category, ChannelName: "黄果剧场", Remark: firstNonEmpty(extractByClassText(block, "bg-black/55"), extractByClassText(block, "text-gold-dim"))})
+		// 卡片右上角那枚徽标就是集数：`更新至第5集` / `全24集`。
+		// 0.8.43 之前这里只把徽标原文塞进 Remark，`TotalEpisode` 一直是空，
+		// 于是黄果剧场整站 2481 条在快照里 `episodes=0`，列表一个集数都不显示。
+		remark := firstNonEmpty(extractByClassText(block, "bg-black/55"), extractByClassText(block, "text-gold-dim"))
+		episodes := huangguoCardEpisodes(remark)
+		release := ""
+		if episodes != "" && strings.HasPrefix(strings.TrimSpace(remark), "全") {
+			release = "完结"
+		}
+		out = append(out, Drama{ID: providerDramaID(sourceHuangguoVideo, sourceID), Source: sourceHuangguoVideo, SourceID: sourceID, Title: title, Name: title, Desc: desc, Intro: desc, Cover: cover, CoverURL: cover, TotalEpisode: episodes, EpisodeCount: episodes, CategoryName: category, ChannelName: "黄果剧场", Remark: remark, ReleaseStatus: release})
 	}
 	return out
 }
@@ -1566,6 +1577,16 @@ func extractAttr(block string, names ...string) string {
 		if m := re.FindStringSubmatch(block); len(m) > 1 {
 			return strings.TrimSpace(html.UnescapeString(m[1]))
 		}
+	}
+	return ""
+}
+
+// huangguoCardEpisodes 从卡片徽标里取集数：`更新至第5集` / `全24集` / `共 12 集`。
+//
+// 只认「数字 + 集」，不认「第 3 天更新」这类时间文案，避免把日期当集数。
+func huangguoCardEpisodes(remark string) string {
+	if match := reHuangguoCardEpisode.FindStringSubmatch(remark); len(match) == 2 {
+		return match[1]
 	}
 	return ""
 }
