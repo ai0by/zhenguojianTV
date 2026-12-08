@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"duanjuapp/native/core"
@@ -83,6 +84,11 @@ func main() {
 	// "拿最新几部剧"，而分类枚举会把请求量放大几十倍（黄剧 378 个分类 ×
 	// 3 页 = 1134 请求，整轮从 42 涨到 2000+），纯属自找风控。
 	enumerateCategories := flag.Bool("categories", true, "是否逐分类枚举（全量开、增量关）")
+	// 补集数开关（0.8.43）。51 短剧的「AI 换脸 / AI 魔改」卡片**完全不带集数**
+	// （连 data-ep-base 都没有），列表里就是空白，而详情页有 18 / 35 集。
+	// 这类条目只能回查一次详情页数分集链接，纯靠列表永远补不上。
+	enrich := flag.Bool("enrich", false, "对卡片缺集数的条目回查详情页补集数")
+	enrichMax := flag.Int("enrich-max", 4000, "补集数最多回查多少条")
 	flag.Parse()
 
 	if *dir == "" || *out == "" {
@@ -139,6 +145,9 @@ func main() {
 				"[warn] %s: 翻到第 %d 页上限还没到底（已抓 %d 条），快照不完整 —— 把 -pages 调大\n",
 				source, *pages, len(items))
 			truncatedSources = append(truncatedSources, source)
+		}
+		if *enrich {
+			items = enrichEpisodeCounts(source, items, *enrichMax)
 		}
 		payload := sourceDump{
 			Source:      source,
@@ -356,4 +365,109 @@ func dramaID(item json.RawMessage) string {
 		return ""
 	}
 	return probe.ID
+}
+
+// enrichEpisodeCounts 给「卡片上根本没写集数」的条目补上真实集数（0.8.43）。
+//
+// 51 短剧的 AI 换脸 / AI 魔改卡片连 `data-ep-base` 都没有，列表侧再怎么解析
+// 也只能得到 0；而详情页的选集区有 18 / 35 个分集链接。以前的做法是等用户
+// 点进详情、`saveDetailMetadata` 把 `Episodes` 写回目录，列表才自愈 —— 用户
+// 看到的就是「外面没集数、里面 18 集」。
+//
+// 所以全量 dump 时回查一次详情页，把集数写进快照。只对「列表缺集数」的条目
+// 发请求，条数由 -enrich-max 兜底；单条失败只跳过，不影响整站。
+func enrichEpisodeCounts(source string, items []json.RawMessage, limit int) []json.RawMessage {
+	if !enrichSources[source] || limit <= 0 {
+		return items
+	}
+	type target struct {
+		index int
+		item  map[string]any
+	}
+	var pending []target
+	for index, raw := range items {
+		var probe struct {
+			Episodes int `json:"episodes"`
+		}
+		if json.Unmarshal(raw, &probe) != nil || probe.Episodes > 0 {
+			continue
+		}
+		var item map[string]any
+		if json.Unmarshal(raw, &item) != nil {
+			continue
+		}
+		pending = append(pending, target{index: index, item: item})
+	}
+	if len(pending) == 0 {
+		return items
+	}
+	if limit < len(pending) {
+		pending = pending[:limit]
+	}
+	fmt.Fprintf(os.Stderr, "[info] %s: %d 条卡片缺集数，回查详情页补齐\n", source, len(pending))
+
+	var (
+		workers = 6
+		mu      sync.Mutex
+		filled  int
+		wg      sync.WaitGroup
+	)
+	jobs := make(chan target)
+	for worker := 0; worker < workers; worker++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobs {
+				chapters, err := detailChapterCount(job.item)
+				if err != nil || chapters <= 0 {
+					continue
+				}
+				mu.Lock()
+				job.item["episodes"] = chapters
+				encoded, err := json.Marshal(job.item)
+				if err == nil {
+					items[job.index] = encoded
+					filled++
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	for _, job := range pending {
+		jobs <- job
+	}
+	close(jobs)
+	wg.Wait()
+	fmt.Fprintf(os.Stderr, "[info] %s: 补集数成功 %d / %d 条\n", source, filled, len(pending))
+	return items
+}
+
+// enrichSources 是允许回查详情的站源白名单。
+//
+// 只放「列表确实拿不到集数」的站源：51 的 AI 卡片就是这一类。红果 / 黄果的
+// 列表自带集数，多打一轮详情只会放大风控风险。
+var enrichSources = map[string]bool{
+	"51duanju": true,
+}
+
+func detailChapterCount(item map[string]any) (int, error) {
+	id, _ := item["id"].(string)
+	source, _ := item["source"].(string)
+	if id == "" || source == "" {
+		return 0, fmt.Errorf("缺少 id/source")
+	}
+	raw, err := call(map[string]any{
+		"action": "detail",
+		"drama":  map[string]any{"id": id, "source": source, "sourceId": item["sourceId"]},
+	})
+	if err != nil {
+		return 0, err
+	}
+	var detail struct {
+		Chapters []json.RawMessage `json:"chapters"`
+	}
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		return 0, err
+	}
+	return len(detail.Chapters), nil
 }

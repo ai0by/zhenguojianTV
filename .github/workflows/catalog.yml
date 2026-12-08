@@ -181,6 +181,13 @@ jobs:
             out="/tmp/catalog-passes/pass-$pass"
             log="/tmp/catalogdump-$pass.log"
             mkdir -p "$out"
+            # 补集数只跑第一轮（0.8.43）：merge_catalog_dumps 按「先出现者优先」
+            # 取并集，第一轮补好的集数会被后面的轮次保留；每轮都补等于把详情
+            # 请求量翻三倍。增量模式本来就只翻几页，也不该顺手放大请求量。
+            enrich_flag=""
+            if [ "$MODE" = full ] && [ "$pass" = "1" ]; then
+              enrich_flag="-enrich"
+            fi
             # 每轮换一个工作目录：原生侧 `initialize` 只在 engine 为空时生效，
             # 同一进程里换目录不会重置红果的分页游标。用新目录 = 新会话，
             # 才能拿到一个不同的切片。
@@ -189,6 +196,7 @@ jobs:
               -out "$out" \
               -pages "$PAGES" \
               -categories="$CATEGORIES" \
+              $enrich_flag \
               -sources '${{ inputs.sources || '' }}' 2>&1 | tee "$log"
             status=${PIPESTATUS[0]}
             # 撞到翻页上限的站源在日志里是 [warn] 行，转成 Actions 注解，
