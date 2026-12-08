@@ -1,0 +1,150 @@
+name: 黄果剧场播放链路诊断
+
+on:
+  workflow_dispatch:
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe detail, playlist, key and segment
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import html, json, re, ssl, urllib.parse, urllib.request
+
+          BASE = "https://huangguoai.world"
+          SOURCE_ID = "series/0oqf8vgg"
+          DETAIL = BASE + "/" + SOURCE_ID
+          UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36"
+          CTX = ssl.create_default_context()
+
+          def get(url, referer=DETAIL, headers=None, limit=8 << 20):
+              req = urllib.request.Request(url)
+              req.add_header("User-Agent", UA)
+              req.add_header("Accept", "*/*")
+              if referer:
+                  req.add_header("Referer", referer)
+                  parsed = urllib.parse.urlparse(referer)
+                  req.add_header("Origin", parsed.scheme + "://" + parsed.netloc)
+              for key, value in (headers or {}).items():
+                  req.add_header(key, value)
+              with urllib.request.urlopen(req, timeout=25, context=CTX) as response:
+                  body = response.read(limit)
+                  return response.status, body, response.headers
+
+          def text(body):
+              return body.decode("utf-8", "replace")
+
+          print("== detail ==")
+          try:
+              status, body, headers = get(DETAIL, BASE + "/")
+              page = text(body)
+              print("detail", status, len(body), "content-type", headers.get("content-type"))
+              title = re.search(r"<title[^>]*>(.*?)</title>", page, re.S | re.I)
+              print("title", html.unescape(title.group(1)).strip() if title else "<none>")
+              for token in ("data-hls", "m3u8", "video-card", "hg-episode", "preview-token", "hls_key", "__NEXT_DATA__"):
+                  print("count", token, page.count(token))
+          except Exception as exc:
+              print("detail failed", repr(exc))
+              raise
+
+          candidates = []
+          for match in re.finditer(r'data-hls=["\']([^"\']+)', page, re.I):
+              candidates.append(html.unescape(match.group(1)))
+          for match in re.finditer(r'["\']([^"\']+\.m3u8[^"\']*)["\']', page, re.I):
+              candidates.append(html.unescape(match.group(1)))
+          for match in re.finditer(r'https?://[^\s"\'<>]+?\.m3u8[^\s"\'<>]*', page, re.I):
+              candidates.append(html.unescape(match.group(0)))
+          unique = []
+          for value in candidates:
+              value = html.unescape(value.strip().rstrip("\\"))
+              full = urllib.parse.urljoin(DETAIL + "/", value)
+              if full not in unique:
+                  unique.append(full)
+          print("m3u8 candidates", len(unique))
+          for candidate in unique[:5]:
+              print("candidate", candidate)
+
+          if not unique:
+              for token in ("m3u8", "data-hls", "video-card"):
+                  index = page.find(token)
+                  if index >= 0:
+                      print("snippet", token, repr(page[max(0, index - 300):index + 500]))
+              raise SystemExit("no m3u8 candidate found")
+
+          def playlist_chain(address):
+              chain = []
+              current = address
+              for _ in range(4):
+                  status, body, _ = get(current)
+                  body_text = text(body).strip()
+                  chain.append((current, status, len(body), body_text[:200]))
+                  if "#EXT-X-STREAM-INF" not in body_text:
+                      return status, body_text, chain
+                  variant = None
+                  lines = body_text.splitlines()
+                  for index, line in enumerate(lines):
+                      if line.startswith("#EXT-X-STREAM-INF") and index + 1 < len(lines):
+                          variant = lines[index + 1].strip()
+                          break
+                  if not variant:
+                      return status, body_text, chain
+                  current = urllib.parse.urljoin(current, variant)
+              return status, body_text, chain
+
+          print("== playlist ==")
+          media_url, media_text, chain = None, "", []
+          for candidate in unique[:5]:
+              try:
+                  _, media_text, chain = playlist_chain(candidate)
+                  media_url = chain[-1][0]
+                  break
+              except Exception as exc:
+                  print("playlist failed", candidate, repr(exc))
+          if media_url is None:
+              raise SystemExit("no playable playlist")
+
+          for url, status, size, head in chain:
+              print("chain", status, size, url)
+              print("head", repr(head))
+
+          key_match = re.search(r'#EXT-X-KEY[^>]*URI="([^"]+)"', media_text)
+          key_url = urllib.parse.urljoin(media_url, key_match.group(1)) if key_match else ""
+          segment = ""
+          for line in media_text.splitlines():
+              line = line.strip()
+              if line and not line.startswith("#"):
+                  segment = urllib.parse.urljoin(media_url, line)
+                  break
+          print("key url", key_url or "<none>")
+          print("segment url", segment or "<none>")
+
+          print("== preview token ==")
+          token = ""
+          try:
+              status, body, _ = get(BASE + "/api/preview-token")
+              data = json.loads(text(body))
+              print("token status", status, "ok", data.get("ok"), "expiresIn", data.get("expires_in"))
+              token = str(data.get("token") or "")
+              print("token present", bool(token))
+          except Exception as exc:
+              print("token failed", repr(exc))
+
+          if key_url:
+              print("== key ==")
+              try:
+                  status, body, _ = get(key_url, DETAIL, {"X-Preview-Token": token})
+                  print("key status", status, "bytes", len(body), "head", repr(body[:32]))
+              except Exception as exc:
+                  print("key failed", repr(exc))
+          if segment:
+              print("== segment ==")
+              try:
+                  status, body, _ = get(segment)
+                  print("segment status", status, "bytes", len(body), "head", repr(body[:16]))
+              except Exception as exc:
+                  print("segment failed", repr(exc))
+          PY
