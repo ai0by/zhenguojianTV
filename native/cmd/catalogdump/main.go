@@ -89,6 +89,9 @@ func main() {
 	// 这类条目只能回查一次详情页数分集链接，纯靠列表永远补不上。
 	enrich := flag.Bool("enrich", false, "对卡片缺集数的条目回查详情页补集数")
 	enrichMax := flag.Int("enrich-max", 4000, "补集数最多回查多少条")
+	// 补集数是有上限的：站点偶发超时会把单条拖到 25 秒，几千条一起等就能把
+	// 120 分钟的 job 顶满。给一个墙钟预算，超了就带着已补好的部分收工。
+	enrichBudget := flag.Duration("enrich-budget", 25*time.Minute, "补集数最多花多久")
 	flag.Parse()
 
 	if *dir == "" || *out == "" {
@@ -147,7 +150,7 @@ func main() {
 			truncatedSources = append(truncatedSources, source)
 		}
 		if *enrich {
-			items = enrichEpisodeCounts(source, items, *enrichMax)
+			items = enrichEpisodeCounts(source, items, *enrichMax, *enrichBudget)
 		}
 		payload := sourceDump{
 			Source:      source,
@@ -376,7 +379,7 @@ func dramaID(item json.RawMessage) string {
 //
 // 所以全量 dump 时回查一次详情页，把集数写进快照。只对「列表缺集数」的条目
 // 发请求，条数由 -enrich-max 兜底；单条失败只跳过，不影响整站。
-func enrichEpisodeCounts(source string, items []json.RawMessage, limit int) []json.RawMessage {
+func enrichEpisodeCounts(source string, items []json.RawMessage, limit int, budget time.Duration) []json.RawMessage {
 	if !enrichSources[source] || limit <= 0 {
 		return items
 	}
@@ -433,12 +436,20 @@ func enrichEpisodeCounts(source string, items []json.RawMessage, limit int) []js
 			}
 		}()
 	}
+	deadline := time.Now().Add(budget)
+	dispatched := 0
 	for _, job := range pending {
+		if budget > 0 && time.Now().After(deadline) {
+			fmt.Fprintf(os.Stderr, "[warn] %s: 补集数已用完 %s 预算，剩余 %d 条留到下一轮\n",
+				source, budget, len(pending)-dispatched)
+			break
+		}
 		jobs <- job
+		dispatched++
 	}
 	close(jobs)
 	wg.Wait()
-	fmt.Fprintf(os.Stderr, "[info] %s: 补集数成功 %d / %d 条\n", source, filled, len(pending))
+	fmt.Fprintf(os.Stderr, "[info] %s: 补集数成功 %d / %d 条（计划 %d 条）\n", source, filled, dispatched, len(pending))
 	return items
 }
 
