@@ -1,20 +1,19 @@
 {
   "algorithm": "aes-256-gcm",
-  "digest": "6b47d15a995ad3f0ab24b1d46b1681d8900b849457d910cb73bef041e7514ee8",
-  "generatedAt": "2026-12-08T04:06:01Z",
+  "digest": "4ae85e0778127da37c15fa961622c952d4a011dd6b4f75b122af9dcd41f722a2",
+  "generatedAt": "2026-12-08T18:50:00Z",
   "sources": {
     "51duanju": {
-      "count": 12370,
+      "count": 12371,
       "file": "sources/51duanju.json.enc",
-      "sha256": "660c58e011684bf84373e8f03687d728cb0cabfe67832d67b50bd9a9fa7cc98a",
+      "sha256": "7086442e1e4534cbee1aab123041efa08adae66540716498701f75b68c2f4964",
       "shard": "catalog-s3"
     },
     "cloudfront": {
-      "count": 480,
+      "count": 487,
       "file": "sources/cloudfront.json.enc",
-      "sha256": "9304cb27a7415d5af17e99fb3fe3b799cf691905f844377dbb3bdc6b88c30802",
-      "shard": "catalog-s3",
-      "truncated": false
+      "sha256": "cfb979ac8b9989f2257907915aeb82525c427d9986748a3933ecf92dfcb87c8c",
+      "shard": "catalog-s3"
     },
     "ezdmw": {
       "count": 1385,
@@ -31,16 +30,15 @@
       "truncated": false
     },
     "hema": {
-      "count": 17792,
+      "count": 17822,
       "file": "sources/hema.json.enc",
-      "sha256": "93baa92a386cbc94c62c7290f82cbe8f552930f2c1c866baf1a4cf40b98dbb05",
-      "shard": "catalog-s2",
-      "truncated": false
+      "sha256": "94099a897f1137668532b0cbac5e9e7633c9a9ec62f16d04f9471ca627a134c7",
+      "shard": "catalog-s2"
     },
     "hongguo": {
-      "count": 21066,
+      "count": 21200,
       "file": "sources/hongguo.json.enc",
-      "sha256": "90d9b8c98d942435414334a253b7c8d795c130a27189afda3382952f8cc1c843",
+      "sha256": "38e22934597980a94b3fa6de03bc75c163139a5846c93c5e4183b17cda2af6a7",
       "shard": "catalog-s1"
     },
     "huaguo": {
@@ -51,31 +49,28 @@
       "truncated": true
     },
     "huangdou": {
-      "count": 4907,
+      "count": 4910,
       "file": "sources/huangdou.json.enc",
-      "sha256": "35607ae031ed15a4ee98bb1617e460dfb435f7bdc9441a91186b05688a65f8a8",
-      "shard": "catalog-s3",
-      "truncated": false
+      "sha256": "d37d769d15b3823a9b1dab069cfc647f6b730aa2d6fda872eda76f8f2d957d75",
+      "shard": "catalog-s3"
     },
     "huangguo-video": {
-      "count": 2466,
+      "count": 2494,
       "file": "sources/huangguo-video.json.enc",
-      "sha256": "689acb33ea5764cc9724c834dbf5519f8d6092a715da6477c93f393a64e6863b",
+      "sha256": "0b002dc06b7314f1e9cd45a6ec689f7e883e19b173336b4a64cc9b0067086104",
       "shard": "catalog-s3"
     },
     "huangguoai": {
-      "count": 3361,
+      "count": 3362,
       "file": "sources/huangguoai.json.enc",
-      "sha256": "083a84ca280150d80a98241282e25ebba27ee23208aff5f49a30d288d3aa3e95",
-      "shard": "catalog-s3",
-      "truncated": false
+      "sha256": "d03daa540bce859657e4e75fa62122db3727d33c3924c26cfa77c83b045097e0",
+      "shard": "catalog-s3"
     },
     "huangju": {
-      "count": 4644,
+      "count": 4690,
       "file": "sources/huangju.json.enc",
-      "sha256": "2cbd4121a1e24270e9ffed5512b908765f53312e7d4378a9ef7f296d65dcb46f",
-      "shard": "catalog-s3",
-      "truncated": false
+      "sha256": "0d087aca7f0ef12380771a296501cb2b1483d4d819b41e8ea60af696ddf02b72",
+      "shard": "catalog-s3"
     },
     "jcydm": {
       "count": 54,
@@ -91,18 +86,16 @@
       "shard": "catalog-s3"
     },
     "mxdm": {
-      "count": 8935,
+      "count": 8936,
       "file": "sources/mxdm.json.enc",
-      "sha256": "1e3919953cc2f874789307a18018fa69c9c063982e479a4259b8320792f72016",
-      "shard": "catalog-s3",
-      "truncated": false
+      "sha256": "ad3b00ba69c604ed7c118c7c177c5a0dad8bb1f09ed4edf15ba3edc347481d56",
+      "shard": "catalog-s3"
     },
     "sorani": {
       "count": 4777,
       "file": "sources/sorani.json.enc",
-      "sha256": "561ff413127489c8ec18950a1b926ce3187e9ed81c390c768bad88afbdc137da",
-      "shard": "catalog-s3",
-      "truncated": false
+      "sha256": "e94aa09f81127b2ef143cdf3d195d851185d46344032c5b82811051ebe1b9f59",
+      "shard": "catalog-s3"
     },
     "wangguo": {
       "count": 50794,
@@ -119,11 +112,10 @@
       "truncated": false
     },
     "yeguo": {
-      "count": 1696,
+      "count": 1748,
       "file": "sources/yeguo.json.enc",
-      "sha256": "a4c0a1ea4427cd94b66df0f13cad578276017808836756e8564625820c16643c",
-      "shard": "catalog-s3",
-      "truncated": false
+      "sha256": "1640ccaec8db6b08b7a51e6e2893a916c44d89c4f4b9efa8d41468c15b6390f6",
+      "shard": "catalog-s3"
     }
   },
   "version": 1
