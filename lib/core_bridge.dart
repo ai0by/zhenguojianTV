@@ -1018,7 +1018,19 @@ class NativeRepository extends AppRepository {
       'action': 'syncCatalogSnapshot',
       if (sources.isNotEmpty) 'catalogSources': sources,
     });
-    return data['changed'] == true;
+    final changed = data['changed'] == true;
+    if (changed) {
+      // 快照是新的权威目录，旧详情缓存里的分集 / 页面地址可能已经失效。
+      // 只清这次同步的站源，避免用户点开旧详情后继续拿旧地址播放。
+      if (sources.isEmpty) {
+        await _clearAllDetailCache();
+      } else {
+        for (final source in sources.toSet()) {
+          await _clearDetailCacheForSource(source);
+        }
+      }
+    }
+    return changed;
   }
 
   @override
@@ -1203,6 +1215,18 @@ class NativeRepository extends AppRepository {
       // 磁盘缓存清失败不影响内存已清：下次读会按 TTL 正常回源。
     }
     return removed;
+  }
+
+  /// 清空全部详情缓存。用于一次同步了多个站源时，避免逐个拼 key。
+  Future<void> _clearAllDetailCache() async {
+    _detailCache.clear();
+    try {
+      final file = await _detailCacheFile();
+      if (file == null || !await file.exists()) return;
+      await file.writeAsString(jsonEncode({'entries': <String, dynamic>{}}));
+    } catch (_) {
+      // 内存已经清空；磁盘失败时仍会按 TTL 回源。
+    }
   }
 
   @override
