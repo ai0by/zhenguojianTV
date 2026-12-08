@@ -6,145 +6,194 @@ on:
 jobs:
   diag:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
-      - name: Probe detail, playlist, key and segment
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.1'
+      - name: Probe production detail and playback path
         shell: bash
+        working-directory: native
         run: |
-          python3 - <<'PY'
-          import html, json, re, ssl, urllib.parse, urllib.request
+          mkdir -p cmd/hvdiag
+          cat > cmd/hvdiag/main.go <<'GOEOF'
+          package main
 
-          BASE = "https://huangguoai.world"
-          SOURCE_ID = "series/0oqf8vgg"
-          DETAIL = BASE + "/" + SOURCE_ID
-          UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36"
-          CTX = ssl.create_default_context()
+          import (
+          	"encoding/json"
+          	"fmt"
+          	"io"
+          	"net/http"
+          	"net/url"
+          	"os"
+          	"regexp"
+          	"strings"
+          	"time"
 
-          def get(url, referer=DETAIL, headers=None, limit=8 << 20):
-              req = urllib.request.Request(url)
-              req.add_header("User-Agent", UA)
-              req.add_header("Accept", "*/*")
-              if referer:
-                  req.add_header("Referer", referer)
-                  parsed = urllib.parse.urlparse(referer)
-                  req.add_header("Origin", parsed.scheme + "://" + parsed.netloc)
-              for key, value in (headers or {}).items():
-                  req.add_header(key, value)
-              with urllib.request.urlopen(req, timeout=25, context=CTX) as response:
-                  body = response.read(limit)
-                  return response.status, body, response.headers
+          	"duanjuapp/native/core"
+          )
 
-          def text(body):
-              return body.decode("utf-8", "replace")
+          type envelope struct {
+          	OK    bool            `json:"ok"`
+          	Data  json.RawMessage `json:"data"`
+          	Error string          `json:"error"`
+          }
 
-          print("== detail ==")
-          try:
-              status, body, headers = get(DETAIL, BASE + "/")
-              page = text(body)
-              print("detail", status, len(body), "content-type", headers.get("content-type"))
-              title = re.search(r"<title[^>]*>(.*?)</title>", page, re.S | re.I)
-              print("title", html.unescape(title.group(1)).strip() if title else "<none>")
-              for token in ("data-hls", "m3u8", "video-card", "hg-episode", "preview-token", "hls_key", "__NEXT_DATA__"):
-                  print("count", token, page.count(token))
-          except Exception as exc:
-              print("detail failed", repr(exc))
-              raise
+          func call(payload map[string]any) envelope {
+          	raw, _ := json.Marshal(payload)
+          	response := core.NativeRequest(string(raw))
+          	var env envelope
+          	if err := json.Unmarshal([]byte(response), &env); err != nil {
+          		fmt.Println("RAW", response)
+          		os.Exit(2)
+          	}
+          	return env
+          }
 
-          candidates = []
-          for match in re.finditer(r'data-hls=["\']([^"\']+)', page, re.I):
-              candidates.append(html.unescape(match.group(1)))
-          for match in re.finditer(r'["\']([^"\']+\.m3u8[^"\']*)["\']', page, re.I):
-              candidates.append(html.unescape(match.group(1)))
-          for match in re.finditer(r'https?://[^\s"\'<>]+?\.m3u8[^\s"\'<>]*', page, re.I):
-              candidates.append(html.unescape(match.group(0)))
-          unique = []
-          for value in candidates:
-              value = html.unescape(value.strip().rstrip("\\"))
-              full = urllib.parse.urljoin(DETAIL + "/", value)
-              if full not in unique:
-                  unique.append(full)
-          print("m3u8 candidates", len(unique))
-          for candidate in unique[:5]:
-              print("candidate", candidate)
+          func request(target, referer string, headers map[string]string, limit int64) (int, []byte, error) {
+          	req, err := http.NewRequest(http.MethodGet, target, nil)
+          	if err != nil {
+          		return 0, nil, err
+          	}
+          	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36")
+          	if referer != "" {
+          		req.Header.Set("Referer", referer)
+          		if parsed, parseErr := url.Parse(referer); parseErr == nil {
+          			req.Header.Set("Origin", parsed.Scheme+"://"+parsed.Host)
+          		}
+          	}
+          	for key, value := range headers {
+          		req.Header.Set(key, value)
+          	}
+          	client := &http.Client{Timeout: 25 * time.Second}
+          	response, err := client.Do(req)
+          	if err != nil {
+          		return 0, nil, err
+          	}
+          	defer response.Body.Close()
+          	body, err := io.ReadAll(io.LimitReader(response.Body, limit))
+          	return response.StatusCode, body, err
+          }
 
-          if not unique:
-              for token in ("m3u8", "data-hls", "video-card"):
-                  index = page.find(token)
-                  if index >= 0:
-                      print("snippet", token, repr(page[max(0, index - 300):index + 500]))
-              raise SystemExit("no m3u8 candidate found")
+          var keyURI = regexp.MustCompile(`#EXT-X-KEY[^>]*URI="([^"]+)"`)
 
-          def playlist_chain(address):
-              chain = []
-              current = address
-              for _ in range(4):
-                  status, body, _ = get(current)
-                  body_text = text(body).strip()
-                  chain.append((current, status, len(body), body_text[:200]))
-                  if "#EXT-X-STREAM-INF" not in body_text:
-                      return status, body_text, chain
-                  variant = None
-                  lines = body_text.splitlines()
-                  for index, line in enumerate(lines):
-                      if line.startswith("#EXT-X-STREAM-INF") and index + 1 < len(lines):
-                          variant = lines[index + 1].strip()
-                          break
-                  if not variant:
-                      return status, body_text, chain
-                  current = urllib.parse.urljoin(current, variant)
-              return status, body_text, chain
+          func main() {
+          	init := call(map[string]any{"action": "initialize", "directory": "/tmp/hvdiag-native"})
+          	fmt.Println("INIT", init.OK, init.Error)
 
-          print("== playlist ==")
-          media_url, media_text, chain = None, "", []
-          for candidate in unique[:5]:
-              try:
-                  _, media_text, chain = playlist_chain(candidate)
-                  media_url = chain[-1][0]
-                  break
-              except Exception as exc:
-                  print("playlist failed", candidate, repr(exc))
-          if media_url is None:
-              raise SystemExit("no playable playlist")
+          	sourceID := "series/0oqf8vgg"
+          	drama := map[string]any{"id": "huangguo-video:" + sourceID, "source": "huangguo-video", "sourceId": sourceID}
+          	detail := call(map[string]any{"action": "detail", "drama": drama})
+          	fmt.Println("DETAIL OK", detail.OK, "ERROR", detail.Error)
+          	fmt.Println("DETAIL DATA", string(detail.Data))
+          	if !detail.OK {
+          		return
+          	}
 
-          for url, status, size, head in chain:
-              print("chain", status, size, url)
-              print("head", repr(head))
+          	var detailData struct {
+          		Drama    map[string]any `json:"drama"`
+          		Chapters []struct {
+          			ID             string          `json:"id"`
+          			Source         string          `json:"source"`
+          			Title          string          `json:"title"`
+          			VideoURL       string          `json:"videoUrl"`
+          			PageURL        string          `json:"pageUrl"`
+          			Referer        string          `json:"referer"`
+          			CurrentEpisode json.RawMessage `json:"currentEpisode"`
+          		} `json:"chapters"`
+          	}
+          	_ = json.Unmarshal(detail.Data, &detailData)
+          	fmt.Println("CHAPTERS", len(detailData.Chapters))
+          	if len(detailData.Chapters) == 0 {
+          		return
+          	}
+          	chapter := detailData.Chapters[0]
+          	fmt.Printf("FIRST CHAPTER %+v\n", chapter)
 
-          key_match = re.search(r'#EXT-X-KEY[^>]*URI="([^"]+)"', media_text)
-          key_url = urllib.parse.urljoin(media_url, key_match.group(1)) if key_match else ""
-          segment = ""
-          for line in media_text.splitlines():
-              line = line.strip()
-              if line and not line.startswith("#"):
-                  segment = urllib.parse.urljoin(media_url, line)
-                  break
-          print("key url", key_url or "<none>")
-          print("segment url", segment or "<none>")
+          	resolve := call(map[string]any{
+          		"action": "resolve", "sequence": 1, "drama": drama,
+          		"chapter": chapter, "index": 1, "force": true,
+          	})
+          	fmt.Println("RESOLVE OK", resolve.OK, "ERROR", resolve.Error)
+          	fmt.Println("RESOLVE DATA", string(resolve.Data))
+          	if !resolve.OK {
+          		return
+          	}
 
-          print("== preview token ==")
-          token = ""
-          try:
-              status, body, _ = get(BASE + "/api/preview-token")
-              data = json.loads(text(body))
-              print("token status", status, "ok", data.get("ok"), "expiresIn", data.get("expires_in"))
-              token = str(data.get("token") or "")
-              print("token present", bool(token))
-          except Exception as exc:
-              print("token failed", repr(exc))
+          	var plan struct {
+          		URL     string            `json:"url"`
+          		Headers map[string]string `json:"headers"`
+          	}
+          	_ = json.Unmarshal(resolve.Data, &plan)
+          	fmt.Println("PLAN URL", plan.URL)
+          	fmt.Println("PLAN HEADERS", plan.Headers)
 
-          if key_url:
-              print("== key ==")
-              try:
-                  status, body, _ = get(key_url, DETAIL, {"X-Preview-Token": token})
-                  print("key status", status, "bytes", len(body), "head", repr(body[:32]))
-              except Exception as exc:
-                  print("key failed", repr(exc))
-          if segment:
-              print("== segment ==")
-              try:
-                  status, body, _ = get(segment)
-                  print("segment status", status, "bytes", len(body), "head", repr(body[:16]))
-              except Exception as exc:
-                  print("segment failed", repr(exc))
-          PY
+          	status, body, err := request(plan.URL, plan.Headers["Referer"], nil, 4<<20)
+          	fmt.Println("MASTER", status, len(body), err, strings.TrimSpace(string(body))[:min(400, len(body))])
+          	if status != 200 || err != nil {
+          		return
+          	}
+          	playlistURL := plan.URL
+          	playlist := strings.TrimSpace(string(body))
+          	if strings.Contains(playlist, "#EXT-X-STREAM-INF") {
+          		lines := strings.Split(playlist, "\n")
+          		for index, line := range lines {
+          			if strings.HasPrefix(line, "#EXT-X-STREAM-INF") && index+1 < len(lines) {
+          				parsed, _ := url.Parse(playlistURL)
+          				variant, _ := url.Parse(strings.TrimSpace(lines[index+1]))
+          				playlistURL = parsed.ResolveReference(variant).String()
+          				break
+          			}
+          		}
+          		status, body, err = request(playlistURL, plan.Headers["Referer"], nil, 4<<20)
+          		playlist = strings.TrimSpace(string(body))
+          		fmt.Println("MEDIA", status, len(body), err, playlistURL)
+          	}
+          	match := keyURI.FindStringSubmatch(playlist)
+          	keyURL := ""
+          	if len(match) == 2 {
+          		parsed, _ := url.Parse(playlistURL)
+          		keyRef, _ := url.Parse(match[1])
+          		keyURL = parsed.ResolveReference(keyRef).String()
+          	}
+          	fmt.Println("KEY URL", keyURL)
+
+          	origin := ""
+          	if parsed, parseErr := url.Parse(keyURL); parseErr == nil {
+          		origin = parsed.Scheme + "://" + parsed.Host
+          	}
+          	status, tokenBody, err := request(origin+"/api/preview-token", plan.Headers["Referer"], nil, 1<<20)
+          	fmt.Println("TOKEN", status, len(tokenBody), err, string(tokenBody))
+          	var tokenData struct {
+          		OK    bool   `json:"ok"`
+          		Token string `json:"token"`
+          	}
+          	_ = json.Unmarshal(tokenBody, &tokenData)
+
+          	if keyURL != "" {
+          		status, body, err = request(keyURL, plan.Headers["Referer"], map[string]string{"X-Preview-Token": tokenData.Token}, 1<<20)
+          		fmt.Println("KEY", status, len(body), err)
+          	}
+          	for _, line := range strings.Split(playlist, "\n") {
+          		line = strings.TrimSpace(line)
+          		if line == "" || strings.HasPrefix(line, "#") {
+          			continue
+          		}
+          		parsed, _ := url.Parse(playlistURL)
+          		segmentRef, _ := url.Parse(line)
+          		segmentURL := parsed.ResolveReference(segmentRef).String()
+          		status, body, err = request(segmentURL, plan.Headers["Referer"], nil, 2<<20)
+          		fmt.Println("SEGMENT", status, len(body), err, segmentURL)
+          		break
+          	}
+          }
+
+          func min(a, b int) int {
+          	if a < b {
+          		return a
+          	}
+          	return b
+          }
+          GOEOF
+          go run -ldflags "-X duanjuapp/native/core.buildAllSources=true" ./cmd/hvdiag
