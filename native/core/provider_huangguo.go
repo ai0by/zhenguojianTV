@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 
@@ -420,6 +421,69 @@ func (d *Downloader) fetchHuangguoAIDetail(ctx context.Context, sourceID string)
 	return drama, uniqueChapters(chapters), nil
 }
 
+// huangguoVideoLineError 把黄果剧场「两条官方线路整体不可达」翻译成用户能照做的提示。
+//
+// 官方发布页 https://huangguo-publish.com/ 只登记两条线：huangguo.video（主站，
+// 海外/需代理）与 huangguoai.world（国内推荐）。2026-12 实测国内多数出口对前者
+// 是 12 秒超时、对后者是 TLS Client Hello 阶段就被 RST；同一时间海外 runner 上
+// 同一部剧 detail → resolve → master → key → ts 全部 200，说明站源数据和取流
+// 实现都没坏，坏的是「这台设备到这两条线的网络」。
+//
+// 这种情况下把裸的 `dial tcp ...: connection reset by peer` 抛给用户，只会让人
+// 以为是剧或 App 坏了，所以统一补一句可执行的出口：配代理。
+type huangguoVideoLineError struct{ cause error }
+
+func (failure *huangguoVideoLineError) Error() string {
+	return failure.cause.Error() + "（黄果剧场线路在当前网络不可达，可在「资源设置 → 网络代理」配置代理后重试）"
+}
+
+func (failure *huangguoVideoLineError) Unwrap() error { return failure.cause }
+
+// wrapHuangguoVideoLineError 只处理黄果剧场，且只处理「网络层根本连不上」这一类
+// 错误。站点正常回 404 / 会员限制之类不能套这句话，否则会误导用户去折腾代理。
+func wrapHuangguoVideoLineError(source string, err error) error {
+	if err == nil || canonicalProviderSource(source) != sourceHuangguoVideo {
+		return err
+	}
+	var wrapped *huangguoVideoLineError
+	if errors.As(err, &wrapped) {
+		return err
+	}
+	if !isProviderUnreachableError(err) {
+		return err
+	}
+	return &huangguoVideoLineError{cause: err}
+}
+
+func isProviderUnreachableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return true
+	}
+	text := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"connection reset",
+		"connection refused",
+		"i/o timeout",
+		"no such host",
+		"tls handshake",
+		"network is unreachable",
+		"unexpected eof",
+	} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Downloader) fetchHuangguoVideoChapters(ctx context.Context, sourceID string) (string, []Chapter, error) {
 	drama, chapters, err := d.fetchHuangguoVideoDetail(ctx, sourceID)
 	return drama.DisplayTitle(), chapters, err
@@ -440,7 +504,7 @@ func (d *Downloader) fetchHuangguoVideoDetail(ctx context.Context, sourceID stri
 	// 多镜像候选时并行竞速，避免串行等待。
 	body, err := d.fetchProviderTextRacing(ctx, detailURL, baseURL+"/")
 	if err != nil {
-		return Drama{}, nil, err
+		return Drama{}, nil, wrapHuangguoVideoLineError(sourceHuangguoVideo, err)
 	}
 	drama := huangguoDetailMetadata(body, detailURL, sourceHuangguoVideo, sourceID)
 	title := drama.DisplayTitle()

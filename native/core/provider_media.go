@@ -339,7 +339,7 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 				body, err = d.fetchProviderText(pageContext, pageURL, media.Referer)
 			}
 			if err != nil {
-				return providerMedia{}, err
+				return providerMedia{}, wrapHuangguoVideoLineError(chapter.Source, err)
 			}
 			if actual, ok := responses.values.Load(pageURL); ok {
 				pageURL = actual.(string)
