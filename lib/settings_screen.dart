@@ -358,7 +358,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ListTile(
                   leading: const Icon(Icons.folder_outlined),
                   title: const Text('下载目录与空间'),
-                  subtitle: const Text('查看存储用量、迁移已下载文件'),
+                  subtitle: const Text('查看下载保存路径、存储用量，可迁移已下载文件'),
                   onTap: () => Navigator.push(
                     context,
                     MaterialPageRoute<void>(

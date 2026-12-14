@@ -49,12 +49,17 @@ func (downloader *Downloader) hongguoAppDetail(ctx context.Context, seriesID str
 	client.mu.Unlock()
 	payload := map[string]any{"series_id": seriesID}
 	result, err := downloader.hongguoAppRequest(ctx, http.MethodPost, "/novel/player/video_detail/v1/", nil, payload)
-	if err != nil && errors.Is(err, errHongguoRiskControl) {
-		// 请求内已经换过域名和 device_id 仍被判风控：换一台**真注册过的**
-		// 设备再来一次。2026-12-05 实测，110001 的两部里这样救回一部；
-		// 而整批 6/6 被拒时，几分钟后同样的代码自己就恢复了 —— 说明它
-		// 不是终态，值得花这一发。冷却期内不重发（见 throttled）。
-		if reset, resetErr := downloader.resetHongguoDeviceThrottled(ctx); reset && resetErr == nil {
+	// 风控码（110001）和「200 + 空正文」是同一类问题：服务端不认这台设备了。
+	// 0.8.45 之前只有风控码会换设备，空正文直接当成失败 —— 而实测（2026-12-14，
+	// 7 部抽样）里空正文比风控码还常见（3/7），结果就是详情白白失败、掉到
+	// 网页版那 3 个试看集上。现在两种都换设备重来，最多换两次（冷却期由
+	// resetHongguoDeviceThrottled 自己挡）。
+	if err != nil && (errors.Is(err, errHongguoRiskControl) || errors.Is(err, errHongguoAppEmptyResponse)) {
+		for attempt := 0; attempt < 2 && err != nil && ctx.Err() == nil; attempt++ {
+			reset, resetErr := downloader.resetHongguoDeviceThrottled(ctx)
+			if !reset || resetErr != nil {
+				break
+			}
 			result, err = downloader.hongguoAppRequest(ctx, http.MethodPost, "/novel/player/video_detail/v1/", nil, payload)
 		}
 	}

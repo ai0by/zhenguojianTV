@@ -61,7 +61,17 @@ var (
 	// 字节数完全一致，是同一套后端，所以只当镜像用、不做内容适配。
 	// 顺序沿用发布页的主次，靠 fetchProviderText 的多候选竞速自动挑能通的那条；
 	// 海外出口打 huangguo.video 更快，国内出口打 huangguoai.world 才通。
-	huangguoVideoBaseMirrors = []string{"https://huangguo.video", "https://huangguoai.world"}
+	//
+	// 0.8.45：补上 huangguoai.fit。2026-12-14 在海外 runner 上实测三条线路
+	// 都返回同一套页面（`<title>黄果剧场 · 一个角色，无数剧情`，.fit 与 .world
+	// 的首页字节数完全一致 169464），是同一后端的不同入口。国内网络对
+	// huangguo.video / huangguoai.world 是 TLS 阶段 RST，多一条 .fit 就多一次
+	// 命中机会；顺序放在两条官方线路之后，不影响原来的快路径。
+	huangguoVideoBaseMirrors = []string{
+		"https://huangguo.video",
+		"https://huangguoai.world",
+		"https://huangguoai.fit",
+	}
 
 	// 黄豆镜像池与 config/source_mirrors.json 的 huangdou 段保持一致。
 	// 远程配置拉取失败时靠这份内置列表兜底，媒体代理也用它识别 Referer。
@@ -682,6 +692,14 @@ func (d *Downloader) fetchProviderTextRacing(ctx context.Context, rawURL, refere
 
 func (d *Downloader) raceProviderCandidates(ctx context.Context, rawURL, referer string, candidates []string) (string, error) {
 	const copies = 2
+	// 0.8.45：先让「首选域名」单独跑，晚 400ms 才放其余候选。
+	//
+	// `candidates` 的顺序不是随机的：providerBaseCandidates 把**本机上次
+	// 成功过的域名**排在最前面（providerHosts），后面才是远程配置与内置列表。
+	// 以前这里所有候选同时开打，等于每次请求都白白多打好几发；网络好的时候
+	// 首选域名本来就能直接命中。现在改成"对冲"：首选先跑，400ms 还没回来
+	// 再放其余域名 —— 首选可用时省流量省电，首选被墙时退化和原来一样快。
+	const hedgeDelay = 400 * time.Millisecond
 	type raceResult struct {
 		body string
 		err  error
@@ -690,15 +708,31 @@ func (d *Downloader) raceProviderCandidates(ctx context.Context, rawURL, referer
 	raceCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make(chan raceResult, total)
-	for _, candidate := range candidates {
+	launch := func(target string) {
+		go func() {
+			targetCtx := context.WithValue(raceCtx, skipCatalogGateKey{}, true)
+			// 镜像域名统一直连：实测这些域名在代理/VPN 出口下大多不通，
+			// 先试代理会白等满 5 秒，反而让竞速全部超时。
+			targetCtx = context.WithValue(targetCtx, forceDirectKey{}, true)
+			body, err := d.fetchProviderTextTimeout(targetCtx, rawURL, target, referer, 5*time.Second)
+			results <- raceResult{body: body, err: err}
+		}()
+	}
+	for index, candidate := range candidates {
 		for copyIndex := 0; copyIndex < copies; copyIndex++ {
+			if index == 0 && copyIndex == 0 {
+				launch(candidate)
+				continue
+			}
+			// 同一域名的第二发也算"补刀"，一起延后。
 			go func(target string) {
-				targetCtx := context.WithValue(raceCtx, skipCatalogGateKey{}, true)
-				// 镜像域名统一直连：实测这些域名在代理/VPN 出口下大多不通，
-				// 先试代理会白等满 5 秒，反而让竞速全部超时。
-				targetCtx = context.WithValue(targetCtx, forceDirectKey{}, true)
-				body, err := d.fetchProviderTextTimeout(targetCtx, rawURL, target, referer, 5*time.Second)
-				results <- raceResult{body: body, err: err}
+				select {
+				case <-raceCtx.Done():
+					results <- raceResult{err: raceCtx.Err()}
+					return
+				case <-time.After(hedgeDelay):
+				}
+				launch(target)
 			}(candidate)
 		}
 	}
@@ -713,7 +747,7 @@ func (d *Downloader) raceProviderCandidates(ctx context.Context, rawURL, referer
 				cancel()
 				return result.body, nil
 			}
-			if result.err != nil {
+			if result.err != nil && !errors.Is(result.err, context.Canceled) {
 				lastErr = result.err
 			}
 		}

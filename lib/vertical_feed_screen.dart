@@ -4470,9 +4470,15 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     // 1. 关闭磁盘缓存，改用内存缓存：弱网下避免额外磁盘 IO 拖慢取流；
     // 2. 加大流层缓冲：对代理带来的抖动更有容忍度。
     // 属性不受支持时静默忽略，绝不影响播放。
+    //
+    // 0.8.45：`stream-buffer-size` 512 KB → 2 MB。
+    // 用户反馈"刚进 App 播放时一卡一卡，过一会儿就好"，这是典型的**起播阶段
+    // 缓冲太浅**：512 KB 对 1080p（2~4 Mbps）只有 1 秒左右的余量，首屏那几发
+    // 分片请求一旦被本地代理/站源抖动拖慢，缓冲立刻见底，表现就是连续抽帧；
+    // 等后台把后面几段拉齐就恢复顺滑。2 MB 能撑住 4~8 秒，正好盖过起播抖动。
     for (final entry in const {
       'cache-on-disk': 'no',
-      'stream-buffer-size': '524288',
+      'stream-buffer-size': '2097152',
     }.entries) {
       try {
         await platform.setProperty(entry.key, entry.value);

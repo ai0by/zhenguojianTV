@@ -52,6 +52,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       _busy = false,
       _stopBatch = false;
   String? _error, _retryCommand;
+  String _directory = '';
   String _filter = 'all', _release = '', _operation = '';
   bool get _allowed =>
       widget.store.profileEpoch == _epoch && widget.store.canDownload;
@@ -69,7 +70,20 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     _updater = DownloadCollectionUpdater(widget.repository, widget.store)
       ..addListener(_changed);
     widget.store.addListener(_changed);
+    unawaited(_loadDirectory());
     if (widget.active) _startPolling();
+  }
+
+  /// 0.8.45：下载页直接标出「存到哪了」。
+  ///
+  /// 以前只有「设置 → 下载目录与空间」里能看到绝对路径，用户根本找不到，
+  /// 只能问「下载的东西在哪」。这里读一次原生下载目录，做成一行可复制的提示。
+  Future<void> _loadDirectory() async {
+    try {
+      final directory = await widget.repository.downloadDirectory();
+      if (!mounted || directory.isEmpty) return;
+      setState(() => _directory = directory);
+    } catch (_) {}
   }
 
   void _startPolling() {
@@ -109,6 +123,57 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     _updater.removeListener(_changed);
     _updater.dispose();
     super.dispose();
+  }
+
+  /// 下载目录提示条（0.8.45）。点一下整行就复制路径。
+  Widget _directoryHint() {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 10, 6),
+      child: Material(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: .45),
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: () {
+            Clipboard.setData(ClipboardData(text: _directory));
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('已复制下载目录路径'),
+                duration: Duration(seconds: 2),
+              ),
+            );
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.folder_open_rounded,
+                  size: 16,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '保存到 $_directory',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Icon(
+                  Icons.copy_rounded,
+                  size: 15,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _refresh() async {
@@ -794,6 +859,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ),
+        if (_directory.isNotEmpty) _directoryHint(),
         if (_updater.busy || _busy) LinearProgressIndicator(minHeight: 2),
         if (_updater.busy || _busy)
           Padding(

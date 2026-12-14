@@ -1,6 +1,8 @@
 package core
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"io"
 	"os"
@@ -8,6 +10,23 @@ import (
 	"strings"
 	"time"
 )
+
+// gzipBytes 把剧库 JSON 压成 gzip（0.8.45）。压缩失败时由调用方回退明文。
+func gzipBytes(data []byte) ([]byte, error) {
+	var buffer bytes.Buffer
+	writer, err := gzip.NewWriterLevel(&buffer, gzip.BestSpeed)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := writer.Write(data); err != nil {
+		writer.Close()
+		return nil, err
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	return buffer.Bytes(), nil
+}
 
 const nativeCatalogTTL = 15 * time.Minute
 
@@ -33,8 +52,26 @@ func (engine *nativeEngine) loadCatalogCache() {
 		return
 	}
 	defer file.Close()
-	body, err := io.ReadAll(io.LimitReader(file, nativeCatalogMaxBytes+1))
-	if err != nil || len(body) > nativeCatalogMaxBytes {
+	// 0.8.45：剧库改成 gzip 落盘（见 writeCatalogDiskLocked）。
+	// 老版本写的是明文 JSON，这里按魔数判断，两种都能读。
+	reader := io.Reader(file)
+	head := make([]byte, 2)
+	if count, err := io.ReadFull(file, head); err == nil && count == 2 {
+		if head[0] == 0x1f && head[1] == 0x8b {
+			if _, err := file.Seek(0, io.SeekStart); err == nil {
+				gzipReader, gzipErr := gzip.NewReader(file)
+				if gzipErr != nil {
+					return
+				}
+				defer gzipReader.Close()
+				reader = gzipReader
+			}
+		} else if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return
+		}
+	}
+	body, err := io.ReadAll(io.LimitReader(reader, nativeCatalogMaxBytes+1))
+	if err != nil || int64(len(body)) > nativeCatalogMaxBytes {
 		return
 	}
 	var disk nativeCatalogDisk
@@ -262,11 +299,21 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 
 func (engine *nativeEngine) writeCatalogDiskLocked() error {
 	body, err := json.Marshal(nativeCatalogDisk{Version: 3, Catalogs: engine.catalogs, States: engine.catalogStates, Categories: engine.categoryOptions, HongguoApp: engine.hongguoCatalog, Recommendations: engine.recommendations})
-	if err == nil && len(body) > nativeCatalogMaxBytes {
-		err = errNativeCatalogLimit
+	if err == nil && int64(len(body)) > nativeCatalogMaxBytes {
+		err = &nativeCatalogLimitError{size: int64(len(body))}
 	}
 	if err == nil {
-		err = writeNativeCacheFile(filepath.Join(engine.directory, "catalogs.json"), body)
+		// 0.8.45：gzip 落盘。
+		//
+		// 全量快照进来之后剧库明文 JSON 有 60~70 MiB，每次保存都要写这么大一坨，
+		// 冷启动还要把它整个读回来解析 —— 用户那边的体感就是"刚打开 App 卡一下"。
+		// 剧集条目里大量重复的字段名和中文简介压缩率很高（实测能到 1/5 左右），
+		// 写盘和读盘都跟着变快，磁盘占用也小一个量级。
+		if compressed, compressErr := gzipBytes(body); compressErr == nil {
+			err = writeNativeCacheFile(filepath.Join(engine.directory, "catalogs.json"), compressed)
+		} else {
+			err = writeNativeCacheFile(filepath.Join(engine.directory, "catalogs.json"), body)
+		}
 	}
 	engine.catalogSaveError = nativeSaveError("剧库", err)
 	if err == nil {
@@ -278,10 +325,23 @@ func (engine *nativeEngine) writeCatalogDiskLocked() error {
 }
 
 func writeNativeCacheFile(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	directory := filepath.Dir(path)
+	if err := os.MkdirAll(directory, 0700); err != nil {
 		return err
 	}
-	temporary, err := os.CreateTemp(filepath.Dir(path), ".cache-write-*")
+	// 先看磁盘够不够，再动手写。
+	//
+	// 0.8.45：剧库现在能到 60~70 MiB，而落盘是「写临时文件 → rename」，
+	// 瞬时占用接近 2 倍。手机剩余空间只有一两百兆时，写到一半才报 ENOSPC，
+	// 用户看到的是笼统的「保存失败」；这里提前算出需要的空间，直接告诉他
+	// 还差多少，比让他去猜有用得多。
+	if free := nativeFreeSpace(directory); free >= 0 {
+		need := int64(len(data)) + nativeWriteHeadroom
+		if free < need {
+			return &nativeSpaceError{need: need, free: free}
+		}
+	}
+	temporary, err := os.CreateTemp(directory, ".cache-write-*")
 	if err != nil {
 		return err
 	}

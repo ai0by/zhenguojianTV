@@ -43,10 +43,18 @@ class RefreshAction extends StatefulWidget {
     required this.loading,
     required this.tooltip,
     required this.onPressed,
+    this.onBusyTap,
   });
   final bool loading;
   final String tooltip;
   final VoidCallback? onPressed;
+
+  /// 正在加载时点它做什么（可选）。
+  ///
+  /// 0.8.45：详情页的「更新剧集信息」在红果上可能要等十几秒（服务端概率性
+  /// 拒绝 → 换设备重发），这期间按钮是禁用的，用户连点几次毫无反馈，就会
+  /// 以为按钮坏了。传了这个回调之后，忙碌时点击至少给一句提示。
+  final VoidCallback? onBusyTap;
 
   @override
   State<RefreshAction> createState() => _RefreshActionState();
@@ -89,7 +97,7 @@ class _RefreshActionState extends State<RefreshAction>
     value: widget.loading ? '正在更新' : null,
     child: IconButton(
       tooltip: widget.loading ? '正在更新' : widget.tooltip,
-      onPressed: widget.loading ? null : widget.onPressed,
+      onPressed: widget.loading ? widget.onBusyTap : widget.onPressed,
       disabledColor: widget.loading
           ? Theme.of(context).colorScheme.primary
           : null,

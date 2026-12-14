@@ -317,6 +317,12 @@ class _DetailScreenState extends State<DetailScreen> {
               loading: _loading,
               tooltip: '更新剧集信息',
               onPressed: allowed ? _load : null,
+              onBusyTap: () => ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('正在向站源请求完整分集，请稍候…'),
+                  duration: Duration(seconds: 2),
+                ),
+              ),
             ),
           ],
         ),

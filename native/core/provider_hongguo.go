@@ -142,39 +142,17 @@ func (d *Downloader) fetchHongguoChapters(ctx context.Context, sourceID string) 
 	if ctx.Err() != nil {
 		return "", nil, ctx.Err()
 	}
-	title, chapters, webErr := d.fetchHongguoWebChapters(ctx, sourceID)
-	if webErr == nil {
-		return title, chapters, nil
-	}
-	return "", nil, fmt.Errorf("App 详情失败: %v；网页详情失败: %w", publicError(appErr), webErr)
-}
-
-func (d *Downloader) fetchHongguoWebChapters(ctx context.Context, sourceID string) (string, []Chapter, error) {
-	body, err := d.fetchProviderText(ctx, hongguoBaseURL+"/detail?series_id="+url.QueryEscape(sourceID), hongguoBaseURL+"/")
-	if err != nil {
-		return "", nil, err
-	}
-	data := parseRouterData(body)
-	page := routerLoaderMap(data, "detail_page", "detail_")
-	detail, _ := page["seriesDetail"].(map[string]any)
-	if len(detail) == 0 {
-		return "", nil, fmt.Errorf("hongguo detail is empty")
-	}
-	title := firstNonEmpty(mapString(detail, "series_name", "series_title", "name"), sourceID)
-	vids := anyList(detail["vid_list"])
-	chapters := make([]Chapter, 0, len(vids))
-	for i, v := range vids {
-		vid := strings.TrimSpace(fmt.Sprint(v))
-		if vid == "" || vid == "<nil>" {
-			continue
-		}
-		idx := i + 1
-		chapters = append(chapters, Chapter{ID: providerChapterID(sourceHongguo, sourceID, vid), Source: sourceHongguo, Title: fmt.Sprintf("第%d集", idx), VideoURL: "hongguo-cenc://" + vid, CurrentEpisode: rawEpisode(idx)})
-	}
-	if len(chapters) == 0 {
-		return title, nil, errors.New("红果详情没有返回剧集 ID")
-	}
-	return title, chapters, nil
+	// 0.8.45：**不再**用网页详情兜底分集。
+	//
+	// 网页版 `seriesDetail.vid_list` 实测只有 3 条（2026-12-14 抽样：宴律 /
+	// 白月光回国等，接口与 App 详情给的是同一批 3 个试看 id），拿它当全剧
+	// 会得到两个后果：列表里写着 3 集、点开播不动，用户以为「这剧只有 3 集
+	// 而且坏了」。真正的网页能力在**取流**侧（fallback-play-info），那条
+	// 通道保留在 resolveHongguoMedia 里，和这里的分集列表无关。
+	//
+	// 所以这里如实报错，让详情页显示「重试」——红果的拒绝是概率性的，
+	// 隔几秒重点一次通常就过（上面 hongguoAppDetail 还会换设备重试）。
+	return "", nil, fmt.Errorf("红果这次没返回完整分集（%s），请稍后重试", publicError(appErr).Error())
 }
 
 func parseRouterData(raw string) map[string]any {

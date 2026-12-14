@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 
 export 'app_build.dart';
 
-const appVersion = '0.8.44';
+const appVersion = '0.8.45';
 
 ThemeData televisionTheme(ThemeData theme) {
   final colors = theme.colorScheme;

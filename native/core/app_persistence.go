@@ -2,14 +2,57 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 )
 
-const nativeCatalogMaxBytes = 32 << 20
+// 剧库落盘上限（0.8.45：32 MiB → 160 MiB）。
+//
+// 0.8.44 的全量快照一次把 18 个站源灌进来，合起来约 60~70 MiB（网果 5 万部、
+// 花果 5.4 万部这类大库占大头），32 MiB 的旧上限直接兜不住：写盘失败 →
+// `catalogSaveError` 挂住 → 用户点「同步远程数据源」看到的是存储相关的报错，
+// 而且这一轮数据根本没落地。上限放到 160 MiB 留出后续增长空间。
+const nativeCatalogMaxBytes = 160 << 20
 const nativeSourceMaxBytes = 4 << 20
 
-var errNativeCatalogLimit = errors.New("剧库超过本地保存上限（32 MiB），新内容尚未保存，已暂停继续加载")
+// 写盘前给临时文件留的余量：先写 `.cache-write-*` 再 rename，瞬时占用约 2 倍。
+const nativeWriteHeadroom = 24 << 20
+
+var errNativeCatalogLimit = errors.New("剧库超过本地保存上限")
 var errNativeSourceLimit = errors.New("站源任务记录超过本地保存上限（4 MiB），最新记录尚未保存")
+
+// nativeCatalogLimitError 让上限报错带上实际体积，同时保留 errors.Is 语义。
+type nativeCatalogLimitError struct{ size int64 }
+
+func (err *nativeCatalogLimitError) Error() string {
+	return "剧库超过本地保存上限（" + nativeMegabytes(err.size) + " / 上限 " +
+		nativeMegabytes(nativeCatalogMaxBytes) + "），新内容尚未保存"
+}
+
+func (err *nativeCatalogLimitError) Is(target error) bool { return target == errNativeCatalogLimit }
+
+// nativeSpaceError 是「磁盘真的没地方了」，和「超过自身上限」区分开，
+// 免得用户看到上限报错却不知道该删什么。
+type nativeSpaceError struct {
+	need int64
+	free int64
+}
+
+func (err *nativeSpaceError) Error() string {
+	return "可用存储空间不足：写入需要约 " + nativeMegabytes(err.need) +
+		"，当前剩余 " + nativeMegabytes(err.free) + "，请清理后重试"
+}
+
+func nativeMegabytes(size int64) string {
+	if size < 0 {
+		return "未知"
+	}
+	value := float64(size) / (1 << 20)
+	if value < 10 {
+		return fmt.Sprintf("%.1f MB", value)
+	}
+	return fmt.Sprintf("%.0f MB", value)
+}
 
 type nativePersistenceError struct {
 	label string
@@ -17,7 +60,10 @@ type nativePersistenceError struct {
 }
 
 func (err *nativePersistenceError) Error() string {
-	if errors.Is(err.cause, errNativeCatalogLimit) || errors.Is(err.cause, errNativeSourceLimit) {
+	var space *nativeSpaceError
+	if errors.Is(err.cause, errNativeCatalogLimit) ||
+		errors.Is(err.cause, errNativeSourceLimit) ||
+		errors.As(err.cause, &space) {
 		return err.cause.Error()
 	}
 	return err.label + "尚未保存，最新结果仅在本次运行中保留；请检查剩余空间和存储权限后重试保存"

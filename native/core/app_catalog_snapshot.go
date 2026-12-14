@@ -428,6 +428,11 @@ func (engine *nativeEngine) nativeSyncCatalogSnapshot(ctx context.Context, allow
 		// 同一版快照，只是用户又开了几个站源：保留已灌过的，补新的。
 		seeded = append(seeded, applied.Sources...)
 	}
+	// 0.8.45：单个站源失败仍然不拖累其它站源，但**全都失败**时必须把原因
+	// 报上去。以前这里一律 `continue`，最后一个都没灌进去也返回「没有新版本」，
+	// 用户看到的是「同步成功但没有变化」——真实原因（剧库落盘失败 / 空间不足 /
+	// 下载被挡）被彻底吞掉，根本无从排查。
+	var firstErr error
 	for _, source := range wanted {
 		if ctx.Err() != nil {
 			break
@@ -449,6 +454,9 @@ func (engine *nativeEngine) nativeSyncCatalogSnapshot(ctx context.Context, allow
 			continue
 		}
 		if err := engine.seedCatalogSnapshot(ctx, source, asset); err != nil {
+			if firstErr == nil && ctx.Err() == nil {
+				firstErr = err
+			}
 			// 单个站源失败不影响其他站源，也不影响现场抓取。
 			continue
 		}
@@ -457,6 +465,12 @@ func (engine *nativeEngine) nativeSyncCatalogSnapshot(ctx context.Context, allow
 		}
 	}
 	if len(seeded) == 0 {
+		// 只有「本机存不下」这一类失败才值得冒泡：那是用户能动手解决的
+		// （清空间 / 清旧数据）。校验失败、单个站源 404 这些仍然按"这一轮
+		// 没有新版本"处理 —— 它们下次同步自己会好，报出来只会吓人。
+		if isLocalSaveFailure(firstErr) {
+			return false, firstErr
+		}
 		return false, nil
 	}
 	engine.saveCatalogSnapshotState(catalogSnapshotState{
@@ -465,6 +479,19 @@ func (engine *nativeEngine) nativeSyncCatalogSnapshot(ctx context.Context, allow
 		Sources:     seeded,
 	})
 	return true, nil
+}
+
+// isLocalSaveFailure 判断失败是不是「本机存不下」（空间不足 / 超过上限）。
+// 这类错误用户能自己解决，值得原样报到界面上；网络类失败不值得。
+func isLocalSaveFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	var space *nativeSpaceError
+	if errors.As(err, &space) {
+		return true
+	}
+	return errors.Is(err, errNativeCatalogLimit)
 }
 
 func containsSource(sources []string, target string) bool {
