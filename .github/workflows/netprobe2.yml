@@ -1,0 +1,46 @@
+name: Net Probe 2
+
+# 临时探针第二轮：MaMa短剧结构 + 黄果剧场 .fit 是否同后端。用完即删。
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: MaMa structure
+        run: |
+          UA="Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+          curl -sS -L --max-time 25 -A "$UA" -o /tmp/mama.html "https://mamaduanju.com/" || true
+          echo "size=$(wc -c </tmp/mama.html)"
+          echo "---- href patterns"
+          grep -o 'href="[^"]*"' /tmp/mama.html | sed 's/[0-9]\{3,\}/<num>/g' | sort | uniq -c | sort -rn | head -20
+          echo "---- scripts"
+          grep -o 'src="[^"]*"' /tmp/mama.html | head -10
+          echo "---- api hints"
+          grep -oE '"/[a-zA-Z0-9_/-]*(api|list|detail|play|vod)[a-zA-Z0-9_/-]*"' /tmp/mama.html | sort -u | head -20
+          echo "---- sample card block"
+          python3 - <<'PY'
+          import re
+          html=open('/tmp/mama.html',encoding='utf-8',errors='replace').read()
+          m=re.search(r'(?is)<a[^>]*href="[^"]*(?:detail|video|drama|play)[^"]*"[^>]*>.{0,600}', html)
+          print(re.sub(r'\s+',' ',m.group(0))[:700] if m else "no card match")
+          PY
+
+      - name: Huangguo fit vs world
+        run: |
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+          for base in https://huangguoai.fit https://huangguoai.world https://huangguo.video; do
+            echo "===== $base"
+            curl -sS -L --max-time 20 -A "$UA" -o /tmp/h.html "$base/" || true
+            echo "size=$(wc -c </tmp/h.html)"
+            grep -oE 'href="/(series|video)/[^"]+"' /tmp/h.html | sort -u | head -5
+            first=$(grep -oE 'href="/series/[^"]+"' /tmp/h.html | head -1 | sed 's/href="//;s/"//')
+            echo "first series: $first"
+            if [ -n "$first" ]; then
+              curl -sS -L --max-time 20 -A "$UA" -o /tmp/d.html "$base$first" || true
+              echo "detail size=$(wc -c </tmp/d.html) title=$(grep -o '<title>[^<]*' /tmp/d.html | head -1 | cut -c1-50)"
+              grep -oE 'href="/video/[^"]+"' /tmp/d.html | sort -u | head -4
+            fi
+          done
