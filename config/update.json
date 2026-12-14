@@ -2,28 +2,28 @@
   "version": 1,
   "ttlSeconds": 21600,
   "latest": {
-    "version": "0.8.44",
-    "build": 126,
-    "tag": "v0.8.44",
-    "notes": "0.8.44 · 快照同步不再被 CDN 缓存挡住",
+    "version": "0.8.45",
+    "build": 127,
+    "tag": "v0.8.45",
+    "notes": "0.8.45 · 同步不再被剧库体积卡住 + 红果详情不再退化成 3 集",
     "assets": [
       {
         "abi": "all",
-        "name": "zhenguojianTV-0.8.44+126-all.apk",
-        "size": 73260656,
-        "sha256": "6babaf3ed3603c3be267353f2104591353c1e1d79676b362761e548b6badf539"
+        "name": "zhenguojianTV-0.8.45+127-all.apk",
+        "size": 73262748,
+        "sha256": "8b6aa4354fc02656f10cd1a8fd1bc37d52db193a8722a5492edc55bd03637ae4"
       },
       {
         "abi": "arm64-v8a",
-        "name": "zhenguojianTV-0.8.44+126-arm64-v8a.apk",
-        "size": 33163846,
-        "sha256": "38d9c183ba65fdc395a801f1ddae8a355b9888b8d52b00039c511645319e8936"
+        "name": "zhenguojianTV-0.8.45+127-arm64-v8a.apk",
+        "size": 33164454,
+        "sha256": "1085c397cb2565d97f9e1811ce17a820722aa1738895770dec36b13f666859a0"
       },
       {
         "abi": "armeabi-v7a",
-        "name": "zhenguojianTV-0.8.44+126-armeabi-v7a.apk",
-        "size": 41733283,
-        "sha256": "5c1bf2a4786c7ecbcfd9fb5c7af0a5cf32b4b48e6891547f19357856ff36bc96"
+        "name": "zhenguojianTV-0.8.45+127-armeabi-v7a.apk",
+        "size": 41734751,
+        "sha256": "17924e65f23d9f23ccab2e8a1b96b5a83acae20ddc00d5ef0f95793a00235410"
       }
     ]
   },
