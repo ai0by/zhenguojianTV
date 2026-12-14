@@ -1,0 +1,52 @@
+name: Net Probe
+
+# 临时探针：候选站源结构 + 黄果域名池现状。用完即删。
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Probe candidate sources
+        run: |
+          UA="Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+          for host in 2048ai.vip amiyue.com mamaduanju.com www.yellowbee.homes; do
+            echo "===== $host"
+            code=$(curl -sS -L --max-time 25 -A "$UA" -o /tmp/$host.html -w "%{http_code}" "https://$host/" || echo ERR)
+            echo "status=$code size=$(wc -c </tmp/$host.html 2>/dev/null || echo 0)"
+            echo "title=$(grep -o '<title>[^<]*' /tmp/$host.html 2>/dev/null | head -1)"
+            for kw in macCMS maccms "/index.php/vod/" api.php/provide vodplay "/detail/" "hg-drama-card" "series_id" "/api/"; do
+              n=$(grep -c -- "$kw" /tmp/$host.html 2>/dev/null || true)
+              echo "  marker $kw = $n"
+            done
+            echo "  links:"
+            grep -o 'href="[^"]\{1,60\}"' /tmp/$host.html 2>/dev/null | sort -u | head -12
+          done
+
+      - name: Probe huangguo publish page and TG
+        run: |
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+          echo "===== publish"
+          curl -sS -L --max-time 25 -A "$UA" -o /tmp/pub.html "https://huangguo-publish.com/" || true
+          grep -o 'https\?://[A-Za-z0-9._-]*huangguo[A-Za-z0-9._-]*' /tmp/pub.html | sort -u
+          echo "===== telegram"
+          curl -sS -L --max-time 25 -A "$UA" -o /tmp/tg.html "https://t.me/s/huangguo_xxx" || true
+          echo "tg size=$(wc -c </tmp/tg.html 2>/dev/null || echo 0)"
+          grep -oE 'https?://[A-Za-z0-9._-]+' /tmp/tg.html 2>/dev/null | sort -u | grep -Ei 'huangguo|dfyywnzli|\.cc|\.world|\.video|\.fit|\.top|\.xyz' | head -40
+          echo "---- tg text domains"
+          sed 's/<[^>]*>/ /g' /tmp/tg.html 2>/dev/null | grep -oE '[a-z0-9.-]+\.(cc|world|video|fit|com|top|xyz|vip|site|club)' | sort -u | head -40
+
+      - name: Probe huangguo domain candidates
+        run: |
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+          for host in \
+            huangguo.video huangguoai.world huangguoai.fit huangguoai.com \
+            thu.dfyywnzli.cc pku.dfyywnzli.cc fdu.dfyywnzli.cc \
+            huangguo.vip huangguoai.vip huangguo.tv huangguoai.tv \
+            www.huangguo.video m.huangguo.video huangguo.cc huangguoai.cc; do
+            out=$(curl -sS -L --max-time 12 -A "$UA" -o /tmp/probe.html -w "%{http_code} %{size_download} %{time_total}" "https://$host/" 2>/dev/null || echo "ERR 0 0")
+            title=$(grep -o '<title>[^<]*' /tmp/probe.html 2>/dev/null | head -1 | cut -c1-60)
+            echo "$host -> $out $title"
+          done
