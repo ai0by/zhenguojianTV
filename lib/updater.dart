@@ -11,8 +11,9 @@ import 'package:flutter/services.dart';
 /// 任何弹窗提醒。用户不点就永远不发一个请求。
 ///
 /// 三个环节：
-/// 1. 检查：先问 `api.github.com`（实时、带附件 sha256），失败再退回 jsDelivr
-///    上的 `config/update.json`（国内更稳，但边缘缓存 12 小时，可能滞后半天）。
+/// 1. 检查：`api.github.com` 与多个 `config/update.json` 副本**同时**打，谁先
+///    给出有效结果用谁（0.8.46）。旧实现是"jsDelivr 8 秒 → api 10 秒"的串行
+///    两段，两个域在国内都可能被 RST，串起来就是"检查更新必失败"。
 /// 2. 下载：GitHub 的 release 资产在国内常常连不上，走镜像前缀链
 ///    （`https://gh-proxy.org/{url}` 这种形式），失败就换下一个，支持断点续传。
 /// 3. 校验：**sha256 必须对上 GitHub 给的 digest** 才允许安装。镜像站理论上
@@ -26,13 +27,45 @@ class Updater {
   static const channel = MethodChannel('duanju/device');
 
   static const _apiURL = 'https://api.github.com/repos/$repo/releases/latest';
-  static const _configURL =
-      'https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@main/config/update.json';
+
+  /// `config/update.json` 的候选副本（0.8.46）。
+  ///
+  /// 这个文件只有几十行版本清单，是**唯一不依赖 `api.github.com`** 的版本
+  /// 来源。以前只写死 `cdn.jsdelivr.net` 一条，而它恰恰是国内最常被 RST 的
+  /// 那个域 —— 单点等于把"检查更新"绑死在 GitHub 可达性上。
+  ///
+  /// jsDelivr 三个子域走的是不同边缘节点，加一个 GitHub 加速前缀兜底。
+  /// 顺序有意义：越靠前越先发车（见 [_hedgeDelay]）。实测 `cdn.jsdelivr.net`
+  /// 时通时断、fastly / gcore 稳定，所以 cdn 不再排第一。
+  static const _configURLs = <String>[
+    'https://fastly.jsdelivr.net/gh/ai0by/zhenguojianTV@main/config/update.json',
+    'https://gcore.jsdelivr.net/gh/ai0by/zhenguojianTV@main/config/update.json',
+    'https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@main/config/update.json',
+    'https://gh-proxy.org/https://raw.githubusercontent.com/ai0by/zhenguojianTV/main/config/update.json',
+  ];
+
+  /// 单个版本来源的超时。
+  ///
+  /// 比旧实现的 8s / 10s 短：多来源是并行的，最慢那个不值得等 —— 它拖到
+  /// 超时只会让用户盯着转圈，不会带来任何额外信息。
+  static const _sourceTimeout = Duration(seconds: 6);
+
+  /// 第 n 个来源延后 `n × 这个值` 才发车，第一个（api）立刻打。
+  ///
+  /// 全部同时打会在能连 GitHub 的网络里白发 5 个请求；错开 300ms 既能让
+  /// 首选先跑，又能在它卡住时半秒内换人。
+  static const _hedgeDelay = Duration(milliseconds: 300);
 
   /// 内置镜像（0.8.18 实测排序：gh-proxy.org 最快且支持真实续传）。
   ///
-  /// 远程 `config/update.json` 里的 `mirrors` 会覆盖它 —— 加速站死得很快，
-  /// 写死在客户端里意味着每次换站都要发一个版本。
+  /// 远程 `config/update.json` 里的 `mirrors` 会与它**取并集**（0.8.46 起）：
+  /// 远端排前面决定顺序，内置补在后面，这样新加的加速源不会因为远端配置
+  /// 没跟上就形同虚设。加速站死得很快，写死在客户端里意味着每次换站都要
+  /// 发一个版本，所以远端仍然是主要调节手段。
+  ///
+  /// **只收实测能真正下到包的前缀**：`update.hwdns.net` 曾是 gh-proxy 部署，
+  /// 但它开了白名单，我们仓库的 release 恒回 `403 blocked`（连上游示例都拦），
+  /// 已按用户要求摘掉，别再顺手加回来。
   static const defaultMirrors = <String>[
     'https://gh-proxy.org/{url}',
     'https://v6.gh-proxy.org/{url}',
@@ -53,12 +86,29 @@ class Updater {
   static Future<UpdateCheckResult?> check({
     required String currentVersion,
   }) async {
-    final config = await _getJSONObject(_configURL, const Duration(seconds: 8));
-    final mirrors = _mirrorsFromConfig(config);
-    final release = await _fetchRelease(config);
+    final configFuture = _fetchConfig();
+    // 版本信息两路并行：api 立刻打，config 副本按 [_hedgeDelay] 错峰跟上。
+    // 谁先给出有效 release 用谁 —— 能连 GitHub 时几乎总是 api 先回来（实时、
+    // 带 digest），连不上时 1~2 秒内就换成 config，不再像旧实现那样先白等
+    // jsDelivr 8 秒、再白等 api 10 秒。
+    final release = await _firstSuccess<UpdateRelease>(<Future<UpdateRelease?>>[
+      _fetchReleaseFromAPI(),
+      configFuture.then<UpdateRelease?>((config) {
+        final latest = config?['latest'];
+        if (latest is! Map) return null;
+        return _parseConfigRelease(_asStringMap(latest));
+      }),
+    ]);
     if (release == null) {
       throw const UpdateException('检查更新失败，请稍后再试');
     }
+    // release 来自 api 时 config 可能还在路上：给它 400ms 把远端 mirrors 拿
+    // 回来（远端能随时踢掉死站），超时就先用内置清单，不为了镜像表多等。
+    final config = await configFuture.timeout(
+      const Duration(milliseconds: 400),
+      onTimeout: () => null,
+    );
+    final mirrors = _mirrorsFromConfig(config);
     // 注意变量名别叫 environment：会和同名静态方法 `environment()` 撞车，
     // Dart 会报 "Local variable can't be referenced before it is declared"。
     final device = await environment();
@@ -71,6 +121,33 @@ class Updater {
       return null;
     }
     return UpdateCheckResult(release: release, mirrors: mirrors);
+  }
+
+  /// 第一个非空结果胜出；全空返回 null。
+  ///
+  /// 单个来源抛异常只算"这一路失败"，不影响其它路，也不让整个检查失败。
+  static Future<T?> _firstSuccess<T>(List<Future<T?>> futures) {
+    if (futures.isEmpty) return Future<T?>.value();
+    final completer = Completer<T?>();
+    var pending = futures.length;
+    for (final future in futures) {
+      future
+          .then((value) {
+            if (value != null && !completer.isCompleted) {
+              completer.complete(value);
+            }
+          })
+          .catchError((Object _) {
+            // 忽略：这一路不可用，等别的路。
+          })
+          .whenComplete(() {
+            pending--;
+            if (pending == 0 && !completer.isCompleted) {
+              completer.complete(null);
+            }
+          });
+    }
+    return completer.future;
   }
 
   /// 从已安装 APK 的 versionCode 反推 build 号。
@@ -229,15 +306,30 @@ class Updater {
     return out;
   }
 
+  /// 远端 `mirrors` 与内置清单取**并集**（0.8.46）。
+  ///
+  /// 旧实现是"远端有就整段替换"，后果是新加的加速源只要远端配置没同步就跟
+  /// 没加一样。现在远端排前面（运营侧仍然能靠顺序踢掉慢站），内置补在后面。
   static List<String> _mirrorsFromConfig(Map<String, dynamic>? config) {
-    final list = config?['mirrors'];
-    if (list is! List) return defaultMirrors;
     final out = <String>[];
-    for (final item in list) {
-      if (item is String && item.contains('{url') && item.length <= 200) {
-        out.add(item);
+    void add(Object? item) {
+      if (out.length >= 8) return;
+      if (item is! String) return;
+      if (item.length > 200) return;
+      if (!item.startsWith('https://')) return;
+      if (!item.contains('{url')) return;
+      if (out.contains(item)) return;
+      out.add(item);
+    }
+
+    final list = config?['mirrors'];
+    if (list is List) {
+      for (final item in list) {
+        add(item);
       }
-      if (out.length >= 8) break;
+    }
+    for (final item in defaultMirrors) {
+      add(item);
     }
     return out.isEmpty ? defaultMirrors : out;
   }
@@ -253,19 +345,46 @@ class Updater {
     return (sink.value ?? sha256.convert(const <int>[])).toString();
   }
 
-  static Future<UpdateRelease?> _fetchRelease(
-    Map<String, dynamic>? config,
+  static Future<UpdateRelease?> _fetchReleaseFromAPI() async {
+    final remote = await _getJSONObject(_apiURL, _sourceTimeout);
+    if (remote == null) return null;
+    return _parseGitHubRelease(remote);
+  }
+
+  /// 多个 `config/update.json` 副本竞速，返回第一个成功的。
+  ///
+  /// 有人赢了之后，还压在 [_hedgeDelay] 队列里的那些直接放弃、不再发请求：
+  /// 检查更新是手动触发的，没必要为一个已经拿到手的版本清单多发四个包。
+  static Future<Map<String, dynamic>?> _fetchConfig() {
+    final completer = Completer<Map<String, dynamic>?>();
+    var pending = _configURLs.length;
+
+    void settle(Map<String, dynamic>? value) {
+      pending--;
+      if (value != null && !completer.isCompleted) {
+        completer.complete(value);
+        return;
+      }
+      if (pending == 0 && !completer.isCompleted) {
+        completer.complete(null);
+      }
+    }
+
+    for (var index = 0; index < _configURLs.length; index++) {
+      _fetchConfigAt(index, completer).then(settle);
+    }
+    return completer.future;
+  }
+
+  static Future<Map<String, dynamic>?> _fetchConfigAt(
+    int index,
+    Completer<Map<String, dynamic>?> race,
   ) async {
-    final remote = await _getJSONObject(_apiURL, const Duration(seconds: 10));
-    if (remote != null) {
-      final parsed = _parseGitHubRelease(remote);
-      if (parsed != null) return parsed;
+    if (index > 0) {
+      await Future<void>.delayed(_hedgeDelay * index);
     }
-    final latest = config?['latest'];
-    if (latest is Map) {
-      return _parseConfigRelease(_asStringMap(latest));
-    }
-    return null;
+    if (race.isCompleted) return null;
+    return _getJSONObject(_configURLs[index], _sourceTimeout);
   }
 
   static UpdateRelease? _parseGitHubRelease(Map<String, dynamic> json) {

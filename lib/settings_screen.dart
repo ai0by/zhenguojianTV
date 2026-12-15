@@ -12,6 +12,7 @@ import 'app_theme.dart';
 import 'background_downloads.dart';
 import 'display_mode.dart';
 import 'local_store.dart';
+import 'media_storage.dart';
 import 'playback_cache_screen.dart';
 import 'profiles_screen.dart';
 import 'app_build.dart';
@@ -606,22 +607,59 @@ class StorageScreen extends StatefulWidget {
   State<StorageScreen> createState() => _StorageScreenState();
 }
 
-class _StorageScreenState extends State<StorageScreen> {
+class _StorageScreenState extends State<StorageScreen>
+    with WidgetsBindingObserver {
   Map<String, dynamic>? _info;
+  MediaStorageInfo? _media;
   String? _error;
   bool _busy = false;
+
+  /// 等用户去系统设置授权公共媒体目录后，回来接着迁的那次目标。
+  String? _pendingParent;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _refresh();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _resumed();
+  }
+
+  /// 从系统「所有文件访问权限」设置页回来后：重新读授权状态，已授权就接着迁。
+  Future<void> _resumed() async {
+    await _refresh();
+    final pending = _pendingParent;
+    if (pending == null || !mounted || _busy) return;
+    if (_media?.granted ?? false) {
+      _pendingParent = null;
+      await _moveTo(pending);
+    }
+  }
+
+  /// 当前下载目录是不是公共存储（`/storage/...`）而不是应用私有目录。
+  bool get _isPublicDirectory {
+    final directory = _info?['directory'] as String? ?? '';
+    return directory.startsWith('/storage/') || directory.startsWith('/sdcard/');
   }
 
   Future<void> _refresh() async {
     try {
       final info = await widget.repository.storage();
+      final media = await MediaStorage.status();
       if (mounted) {
         setState(() {
           _info = info;
+          _media = media;
           _error = null;
         });
       }
@@ -636,6 +674,11 @@ class _StorageScreenState extends State<StorageScreen> {
       final support = await getApplicationSupportDirectory();
       final directories = <String, String>{support.path: '应用内部存储'};
       if (Platform.isAndroid) {
+        // 公共媒体目录（0.8.46）：文件管理器和相册能看到，排在最前面推荐。
+        final media = _media ?? await MediaStorage.status();
+        if (media != null && media.directory.isNotEmpty) {
+          directories[media.directory] = '公共媒体目录（推荐）\n${media.target}';
+        }
         final external = await getExternalStorageDirectories() ?? [];
         for (var i = 0; i < external.length; i++) {
           directories[external[i].path] = i == 0
@@ -664,6 +707,17 @@ class _StorageScreenState extends State<StorageScreen> {
       parent = await FilePicker.getDirectoryPath(dialogTitle: '选择下载保存位置');
     }
     if (parent == null || !mounted) return;
+    await _moveTo(parent);
+  }
+
+  /// 迁到 [parent]。选的是公共媒体目录但还没授权时，先去授权、回来再接着迁。
+  Future<void> _moveTo(String parent) async {
+    final media = await MediaStorage.status();
+    if (media != null && media.directory == parent && !media.granted) {
+      await _askMediaPermission(media);
+      return;
+    }
+    if (!mounted) return;
     final yes = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -695,6 +749,39 @@ class _StorageScreenState extends State<StorageScreen> {
       if (mounted) setState(() => _error = error.toString());
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// 公共媒体目录要「所有文件访问权限」。这里只负责把用户送去系统授权页，
+  /// 授权结果在 [_resumed] 里回来再看 —— 设置页返回时 Activity 会 resume。
+  Future<void> _askMediaPermission(MediaStorageInfo media) async {
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('需要文件访问权限'),
+        content: Text(
+          '存到公共媒体目录需要「所有文件访问权限」，这样文件管理器和相册才能看到下载的视频：\n\n'
+          '${media.target}\n\n'
+          '点「去授权」后在系统设置里允许本应用，返回时会自动继续迁移。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('去授权'),
+          ),
+        ],
+      ),
+    );
+    if (go != true || !mounted) return;
+    _pendingParent = media.directory;
+    final opened = await MediaStorage.request();
+    if (!opened && mounted) {
+      _pendingParent = null;
+      setState(() => _error = '无法打开授权页面，请到系统设置里手动授予「所有文件访问权限」');
     }
   }
 
@@ -731,6 +818,36 @@ class _StorageScreenState extends State<StorageScreen> {
                   icon: const Icon(Icons.copy),
                   label: const Text('复制路径'),
                 ),
+                // 0.8.46：下载在应用私有目录时，文件管理器根本看不到。
+                // 这里直接给出改存到公共媒体目录（Movies）的入口。
+                if (_media != null && !_isPublicDirectory) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context)
+                          .colorScheme
+                          .secondaryContainer
+                          .withValues(alpha: .55),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('当前下载在应用私有目录，文件管理器里看不到。'),
+                        const SizedBox(height: 6),
+                        Text('可以改存到公共媒体目录：${_media!.target}'),
+                        const SizedBox(height: 10),
+                        FilledButton.tonal(
+                          onPressed: _busy
+                              ? null
+                              : () => _moveTo(_media!.directory),
+                          child: const Text('改存到公共媒体目录'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 20),
                 const Text('在下载页删除不需要的分集，在本地媒体页删除合并成品或 Emby 导出，可释放空间。'),
               ],

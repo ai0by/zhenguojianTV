@@ -11,8 +11,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.drawable.Icon
 import android.media.AudioManager
+import android.Manifest
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Environment
 import android.provider.Settings
 import android.util.Rational
 import android.view.WindowManager
@@ -148,6 +150,10 @@ class MainActivity : FlutterActivity() {
                 } else if (call.method == "installApk") {
                     val path = call.argument<String>("path") ?: ""
                     result.success(installApk(path))
+                } else if (call.method == "mediaStorage") {
+                    result.success(mediaStorageStatus())
+                } else if (call.method == "requestMediaStorage") {
+                    result.success(requestMediaStorage())
                 } else {
                     result.notImplemented()
                 }
@@ -474,6 +480,56 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
+     * 公共媒体目录（0.8.46）。
+     *
+     * 应用私有目录（`/data/user/0/<包名>/files`）文件管理器看不到，用户反馈
+     * "下载的内容找不到"就是这个原因。这里返回系统 `Movies` 目录下的应用
+     * 子目录，文件管理器和相册都能看到。
+     *
+     * `directory` 是传给迁移接口的父目录（Go 那边会自己拼 `zhenguojian-downloads`），
+     * `target` 是最终落盘路径（只用于界面展示），`granted` 表示是否已拿到权限。
+     */
+    private fun mediaStorageStatus(): Map<String, Any> {
+        val root = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+        val target = File(root, "zhenguojian-downloads")
+        return mapOf(
+            "directory" to root.absolutePath,
+            "target" to target.absolutePath,
+            "granted" to mediaStorageGranted()
+        )
+    }
+
+    /** Android 11+ 看「所有文件访问权限」，Android 10 及以下看存储权限。 */
+    private fun mediaStorageGranted(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager()
+        }
+        return checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    /** 申请公共媒体目录权限：11+ 跳系统「所有文件访问权限」页，10- 弹运行时授权框。 */
+    private fun requestMediaStorage(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+                        .setData(Uri.parse("package:$packageName"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } else {
+                requestPermissions(
+                    arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                    REQUEST_MEDIA_STORAGE
+                )
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
      * 用系统安装器打开下载好的 APK（0.8.18）。
      *
      * 必须走 FileProvider 的 `content://`：Android 7.0 起直接传 `file://`
@@ -504,5 +560,8 @@ class MainActivity : FlutterActivity() {
         /** 两个 PendingIntent 的 requestCode，互不相同即可。 */
         const val REQUEST_PIP_TOGGLE = 1001
         const val REQUEST_PIP_OPEN = 1002
+
+        /** Android 10 及以下申请存储权限的 requestCode（0.8.46）。 */
+        const val REQUEST_MEDIA_STORAGE = 1003
     }
 }

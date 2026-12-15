@@ -82,6 +82,17 @@ void main() {
     }
   });
 
+  // 0.8.46：`update.hwdns.net` 是开了白名单的 gh-proxy 部署，我们仓库的
+  // release 恒回 403 blocked（实测连上游官方示例都拦），按用户要求摘掉。
+  // 这条断言是防它被顺手加回来的门。
+  test('内置镜像不含 update.hwdns.net', () {
+    expect(
+      Updater.defaultMirrors.any((mirror) => mirror.contains('update.hwdns.net')),
+      isFalse,
+      reason: Updater.defaultMirrors.join(' | '),
+    );
+  });
+
   // 0.8.20：同一个 tag 下会连发 +99、+100、+101。
   //
   // 只比 semver 的话，装在 +99 上的用户永远看不到 +100 —— 这一版就永远

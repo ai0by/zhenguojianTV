@@ -5300,6 +5300,35 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     }
   }
 
+  /// 本地播放时显示文件位置（0.8.46）。
+  ///
+  /// 用户反馈「下载完了不知道存哪」：应用私有目录文件管理器看不到，播放页
+  /// 又没有任何提示。这里把当前正在播的本地文件绝对路径亮出来，可复制。
+  Future<void> _showLocalPath() async {
+    final path = _plan?.url ?? '';
+    if (path.isEmpty) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('已下载文件位置'),
+        content: SelectableText(path),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: path));
+              Navigator.pop(context);
+            },
+            child: const Text('复制路径'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _openEpisodes() => _openPanel(() async {
     // 剧集信息可能尚未就绪（正在解析播放地址），此时给出明确提示而不是静默无反应。
     final detail = _detail;
@@ -6899,6 +6928,16 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
                                             label: _qualityLabel,
                                             onPressed: _openQualityMenu,
                                           ),
+                                          // 0.8.46：本地播放时显示文件位置。
+                                          if (_plan?.local ?? false)
+                                            _sideButton(
+                                              key: const ValueKey(
+                                                'feed-local-path',
+                                              ),
+                                              icon: Icons.folder_rounded,
+                                              label: '路径',
+                                              onPressed: _showLocalPath,
+                                            ),
                                           // 弹幕开关（0.8.11）：只有红果剧集显示。
                                           if (_plan?.supportsDanmaku ?? false)
                                             _sideButton(
@@ -7361,6 +7400,14 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
                 tooltip: '清晰度',
                 onPressed: () => unawaited(_openQualityMenu()),
               ),
+              // 0.8.46：本地播放时显示文件位置。
+              if (_plan?.local ?? false)
+                _desktopAction(
+                  key: const ValueKey('feed-local-path'),
+                  icon: Icons.folder_rounded,
+                  tooltip: '文件位置',
+                  onPressed: () => unawaited(_showLocalPath()),
+                ),
               if (_plan?.supportsDanmaku ?? false)
                 _desktopAction(
                   key: const ValueKey('feed-danmaku'),

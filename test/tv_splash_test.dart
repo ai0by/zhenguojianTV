@@ -61,6 +61,38 @@ void main() {
     expect(marks[1].width, 196);
   });
 
+  testWidgets('三角标背后的光晕圆心必须和三角标同心（0.8.46）', (tester) async {
+    // 旧实现把光晕圆心写死在 height * 0.35，而居中列里三角标圆心在 ~0.41h，
+    // 光晕整体偏高，截图上看像图标掉到了光晕下半部。
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final ready = ValueNotifier<bool>(false);
+    await tester.pumpWidget(
+      AppLayout(
+        television: false,
+        child: MaterialApp(
+          home: AppSplash(ready: ready, child: const SizedBox.expand()),
+        ),
+      ),
+    );
+
+    final mark = find.byWidgetPredicate(
+      (widget) => widget is BrandArt && widget.size == 112,
+    );
+    final halo = find.byWidgetPredicate(
+      (widget) =>
+          widget is DecoratedBox &&
+          widget.decoration is BoxDecoration &&
+          (widget.decoration as BoxDecoration).shape == BoxShape.circle,
+    );
+    expect(mark, findsOneWidget);
+    expect(halo, findsOneWidget);
+    final markCenter = tester.getCenter(mark);
+    final haloCenter = tester.getCenter(halo);
+    expect((markCenter.dx - haloCenter.dx).abs(), lessThan(0.5));
+    expect((markCenter.dy - haloCenter.dy).abs(), lessThan(0.5));
+  });
+
   testWidgets('品牌字标包含真果鉴与红色 TV，共五段路径', (tester) async {
     // 0.8.42：之前只取了 #101010 的「真果鉴」三组，漏掉 #ed0010 的 TV 两组，
     // 用户才会看到"只有真果鉴没有 TV"。这里钉住五段路径。

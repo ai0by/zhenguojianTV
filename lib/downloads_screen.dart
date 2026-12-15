@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -126,8 +127,16 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   }
 
   /// 下载目录提示条（0.8.45）。点一下整行就复制路径。
+  ///
+  /// 0.8.46：Android 上如果还在应用私有目录（`/data/user/0/...`），文件管理器
+  /// 根本看不到，这里直接给一个「改到公共目录」的入口，省得用户满世界找。
   Widget _directoryHint() {
     final theme = Theme.of(context);
+    final private =
+        Platform.isAndroid &&
+        _directory.isNotEmpty &&
+        !_directory.startsWith('/storage/') &&
+        !_directory.startsWith('/sdcard/');
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 0, 10, 6),
       child: Material(
@@ -156,12 +165,25 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    '保存到 $_directory',
+                    private ? '保存到 $_directory（应用私有目录）' : '保存到 $_directory',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodySmall,
                   ),
                 ),
+                if (private) ...[
+                  const SizedBox(width: 4),
+                  TextButton(
+                    key: const ValueKey('downloads-open-storage'),
+                    onPressed: _openStorageSettings,
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 30),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: const Text('改到公共目录'),
+                  ),
+                ],
                 const SizedBox(width: 6),
                 Icon(
                   Icons.copy_rounded,
@@ -174,6 +196,19 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
         ),
       ),
     );
+  }
+
+  /// 打开「下载目录与空间」页；回来后刷新路径提示（可能刚迁到公共目录）。
+  Future<void> _openStorageSettings() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => StorageScreen(
+          repository: widget.repository,
+          store: widget.store,
+        ),
+      ),
+    );
+    unawaited(_loadDirectory());
   }
 
   Future<void> _refresh() async {
