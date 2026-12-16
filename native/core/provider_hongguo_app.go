@@ -238,7 +238,9 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 	budget := 25 * time.Second
 	if comment {
 		// 弹幕是"当下就要"的数据：30 秒窗口的弹幕晚到 15 秒就没有意义了。
-		budget = 15 * time.Second
+		// 0.8.47：15s → 10s，且下面把重试次数压到最多 4 次 —— 弱网下弹幕
+		// 请求不能长时间占着连接反复重试，把带宽让给视频分片。
+		budget = 10 * time.Second
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		if remaining := time.Until(deadline); remaining > 0 && remaining < budget {
@@ -274,6 +276,10 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 	}
 	if attempts > 8 {
 		attempts = 8
+	}
+	if comment && attempts > 4 {
+		// 0.8.47：弹幕失败重试上限收到 4 次，弱网下尽快放弃，不跟视频抢带宽。
+		attempts = 4
 	}
 	var lastErr error
 	// 空正文的重试预算与节奏（0.8.16 起多次调整，0.8.24 定稿）。

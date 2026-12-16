@@ -48,12 +48,15 @@ type nativeDownloadJob struct {
 	Error         string      `json:"error,omitempty"`
 	Created       int64       `json:"created"`
 	Revision      int64       `json:"revision,omitempty"`
+	// File（0.8.47）是已下载视频在任务目录里的文件名：普通直链是 media.mp4，
+	// HLS 分片包是 index.m3u8（合并成 mp4 后由 finalizeMedia 改回 media.mp4）。
+	// 以前只在 record 上，snapshot 不带它，Dart 侧无从知道哪些任务还等着合并。
+	File string `json:"file,omitempty"`
 }
 
 type nativeDownloadRecord struct {
 	nativeDownloadJob
-	File string `json:"file,omitempty"`
-	Key  string `json:"key,omitempty"`
+	Key string `json:"key,omitempty"`
 }
 
 type nativeDownloadResult struct {
@@ -544,6 +547,74 @@ func (manager *nativeDownloads) transfer(ctx context.Context, job nativeDownload
 		}
 	}
 	return nativeDownloadResult{}, err
+}
+
+// finalizeMedia 把已下载的 HLS 分片包收尾成单个 media.mp4（0.8.47）。
+//
+// 为什么不在原生里直接做：把 m3u8 + ts 重封装成 mp4 需要 ffmpeg，Go 核心没有
+// 带 ffmpeg，而 App 侧的 FFmpegKit 已经在做导出 / 合并。所以 Dart 侧先用
+// `-c copy` 生成 media.mp4 并校验时长，再调这里只做「记录替换 + 清理分片」：
+//   - 必须已 completed、文件仍是 index.m3u8、版本号匹配（防并发改写）；
+//   - media.mp4 必须真实存在、非空，且没有残留的 .part；
+//   - 先落盘新记录再删分片：保存失败时分片还在，不会出现「记录指向 mp4 但 mp4 不存在」。
+//
+// 已 finalize 的任务再调一次直接返回成功（幂等）；任何失败都保留原分片，
+// 本地播放继续走 index.m3u8，用户感知不到。
+func (manager *nativeDownloads) finalizeMedia(id, version string, holdingLease bool) (nativeDownloadJob, error) {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if manager.loadErr != nil {
+		return nativeDownloadJob{}, manager.loadErr
+	}
+	record := manager.jobs[id]
+	if record == nil || !nativeDownloadAvailable(record.nativeDownloadJob) {
+		return nativeDownloadJob{}, errors.New("下载任务不存在，请刷新列表")
+	}
+	if record.State != "completed" {
+		return nativeDownloadJob{}, errors.New("下载尚未完成，暂不能合并为 MP4")
+	}
+	if manager.mediaBusy && !holdingLease {
+		// 导出 / 合并正在读这个任务的分片，删了会把正在跑的 FFmpeg 打断。
+		return nativeDownloadJob{}, errors.New("请等待合并或导出完成后再合并为 MP4")
+	}
+	if version != "" && nativeDownloadVersion(record.nativeDownloadJob) != version {
+		return nativeDownloadJob{}, errors.New("下载内容已改变，已保留文件")
+	}
+	if record.File == "media.mp4" {
+		return record.nativeDownloadJob, nil
+	}
+	if record.File != "index.m3u8" {
+		return nativeDownloadJob{}, errors.New("该下载不需要合并为 MP4")
+	}
+	directory := manager.jobDirectory(record.nativeDownloadJob)
+	target := filepath.Join(directory, "media.mp4")
+	if _, err := os.Stat(target + ".part"); err == nil {
+		return nativeDownloadJob{}, errors.New("视频文件尚未写完，请稍后重试")
+	}
+	info, err := os.Stat(target)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+		return nativeDownloadJob{}, errors.New("合并后的视频文件缺失")
+	}
+	previous := *record
+	record.File = "media.mp4"
+	record.Bytes, record.Total = info.Size(), info.Size()
+	record.Progress, record.Error = 1, ""
+	record.Revision++
+	if err := manager.saveLocked(); err != nil {
+		*record = previous
+		return nativeDownloadJob{}, err
+	}
+	// 记录已经指向 media.mp4，分片 / 播放列表 / 密钥 / 断点元数据都没用了。
+	// 清理失败不算错误：残留文件不影响播放，下次删除任务会整目录删掉。
+	if entries, err := os.ReadDir(directory); err == nil {
+		for _, entry := range entries {
+			if entry.Name() == "media.mp4" || entry.Name() == "media.mp4.part" {
+				continue
+			}
+			_ = os.RemoveAll(filepath.Join(directory, entry.Name()))
+		}
+	}
+	return record.nativeDownloadJob, nil
 }
 
 func (manager *nativeDownloads) localPlan(drama string, index int) (nativePlan, bool, error) {

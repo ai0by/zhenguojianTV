@@ -55,15 +55,19 @@ void main() {
 
     expect(find.byType(TvSplashSurface), findsOneWidget);
     expect(find.text('正在准备片库…'), findsOneWidget);
+    // 0.8.47：三角标改为单独定位（排在文字列之后），不能再按出现顺序取。
     final marks = tester.widgetList<BrandArt>(find.byType(BrandArt)).toList();
     expect(marks.length, 2, reason: '三角标 + 字标各一个');
-    expect(marks[0].size, 112, reason: '手机三角标不再用 168dp 的大图标卡片');
-    expect(marks[1].width, 196);
+    final mark = marks.firstWhere((widget) => widget.size != null);
+    final wordmark = marks.firstWhere((widget) => widget.size == null);
+    expect(mark.size, 112, reason: '手机三角标不再用 168dp 的大图标卡片');
+    expect(wordmark.width, 196);
   });
 
-  testWidgets('三角标背后的光晕圆心必须和三角标同心（0.8.46）', (tester) async {
-    // 旧实现把光晕圆心写死在 height * 0.35，而居中列里三角标圆心在 ~0.41h，
-    // 光晕整体偏高，截图上看像图标掉到了光晕下半部。
+  testWidgets('三角标圆心对齐光晕，文字列保持 0.8.45 的原位置（0.8.47）', (tester) async {
+    // 0.8.46 把光晕挪到了三角标身上，光晕压到了字标上，用户反馈「文字被改了」。
+    // 0.8.47 还原：光晕回到背景里的 0.35h，居中列排布不变（文字逐像素还原），
+    // 只把三角标单独定位到光晕圆心 —— 也就是用户说的「改图标，不改文字」。
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final ready = ValueNotifier<bool>(false);
@@ -79,18 +83,31 @@ void main() {
     final mark = find.byWidgetPredicate(
       (widget) => widget is BrandArt && widget.size == 112,
     );
-    final halo = find.byWidgetPredicate(
-      (widget) =>
-          widget is DecoratedBox &&
-          widget.decoration is BoxDecoration &&
-          (widget.decoration as BoxDecoration).shape == BoxShape.circle,
-    );
     expect(mark, findsOneWidget);
-    expect(halo, findsOneWidget);
     final markCenter = tester.getCenter(mark);
-    final haloCenter = tester.getCenter(halo);
-    expect((markCenter.dx - haloCenter.dx).abs(), lessThan(0.5));
-    expect((markCenter.dy - haloCenter.dy).abs(), lessThan(0.5));
+    expect(markCenter.dx, closeTo(195, 0.5));
+    expect(
+      markCenter.dy,
+      closeTo(844 * splashHaloCenterRatio, 0.5),
+      reason: '三角标圆心必须落在光晕圆心上',
+    );
+
+    final column = find
+        .descendant(
+          of: find.byType(TvSplashSurface),
+          matching: find.byType(Column),
+        )
+        .first;
+    final columnRect = tester.getRect(column);
+    expect(columnRect.center.dy, closeTo(422, 0.5), reason: '整列仍然垂直居中');
+    final wordmark = find.byWidgetPredicate(
+      (widget) => widget is BrandArt && widget.size == null,
+    );
+    expect(
+      tester.getRect(wordmark).top - columnRect.top,
+      closeTo(112 + 18, 0.01),
+      reason: '字标仍在三角标占位下方 18dp，与 0.8.45 完全一致',
+    );
   });
 
   testWidgets('品牌字标包含真果鉴与红色 TV，共五段路径', (tester) async {

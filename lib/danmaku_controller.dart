@@ -68,6 +68,26 @@ class DanmakuController extends ChangeNotifier {
   bool get moving => visible && _playing && !_buffering;
   bool get loading => _pendingStart != null;
 
+  /// 弹幕自己的时间轴（0.8.47）。
+  ///
+  /// 以前弹幕飘动完全依附播放器 `position` 事件，每个事件都 `notifyListeners`
+  /// 重建整个弹幕层 —— 弱网缓冲时 `buffer` / `buffering` / `position` 抖动，
+  /// 界面跟着一遍遍重建，视频反而更卡。现在只在状态真正变化时通知，
+  /// 弹幕层用单个 `Ticker` 按这个自算时间轴每帧重绘（借鉴姊妹项目
+  /// youniube/zhenguo-app 的 CustomPaint 方案）。
+  double get timelinePositionMs {
+    if (!moving || _anchorTime == null) return _anchorPosition.toDouble();
+    final elapsed = _now()
+        .difference(_anchorTime!)
+        .inMilliseconds
+        .clamp(0, 2000);
+    final projected = _anchorPosition + elapsed * _anchorRate;
+    final end = durationMs > 0
+        ? durationMs.toDouble()
+        : danmakuMaxDurationMs.toDouble();
+    return projected.clamp(0, end);
+  }
+
   /// 当前这一窗连续失败到值得打扰用户（0.8.22）。
   ///
   /// 0.8.21 是"失败一次就亮提示"，真机上反馈很吵：这类失败绝大多数是瞬时
@@ -141,6 +161,8 @@ class DanmakuController extends ChangeNotifier {
     final previousRate = rate;
     final nextPosition = position.inMilliseconds.clamp(0, danmakuMaxDurationMs);
     final nextDuration = duration.inMilliseconds;
+    final nextRate = speed.isFinite && speed > 0 ? speed : 1.0;
+    final predicted = timelinePositionMs;
     final elapsed = _anchorTime == null
         ? 0
         : _now()
@@ -178,21 +200,32 @@ class DanmakuController extends ChangeNotifier {
     durationMs = nextDuration > 0 && nextDuration <= danmakuMaxDurationMs
         ? nextDuration
         : 0;
-    rate = speed.isFinite && speed > 0 ? speed : 1;
+    rate = nextRate;
     _playing = playing;
     _buffering = buffering;
     _foreground = foreground;
     _available = available;
     if (wasVisible && !visible) _cancel();
-    if (drift ||
+    final changed =
+        drift ||
         jumped ||
         durationChanged ||
         wasVisible != visible ||
         wasMoving != moving ||
-        previousRate != rate) {
+        previousRate != rate;
+    if (changed) {
       _resetMotion();
+      notifyListeners();
+    } else if (_anchorTime == null ||
+        _now().difference(_anchorTime!).inMilliseconds > 800) {
+      // 0.8.47：普通播放位置 tick 不再 notifyListeners（那会让整个弹幕层
+      // 跟着播放器事件重建）。只把自算时间轴静默对齐到播放器刚报告的位置，
+      // 每 800ms 一次，漂移由上面的 drift 兜底。
+      _anchorPosition = predicted.round();
+      _anchorTime = _now();
+      _anchorRate = rate;
+      _anchorMoving = moving;
     }
-    notifyListeners();
     _ensureWindow();
   }
 
@@ -253,12 +286,12 @@ class DanmakuController extends ChangeNotifier {
 
   void _ensureWindow() {
     if (!visible || _pendingStart != null) return;
-    // 0.8.19：缓冲中也要允许**首次**取弹幕。
+    // 0.8.47：缓冲中一律不发弹幕请求（包括首窗）。
     //
-    // 以前 `_buffering` 一律挡住，可起播那几秒恰好就在缓冲 —— 等缓冲结束
-    // 才发请求，用户看到的就是"弹幕过两秒才飘出来"。已经有页时不抢带宽，
-    // 仍按原来的节奏走。
-    if (_buffering && _pages.isNotEmpty) return;
+    // 以前首窗允许在缓冲中发，图的是"弹幕早点出来"；但弱网时缓冲说明视频
+    // 分片正在抢带宽，这时再插一发弹幕请求只会让视频更卡。缓冲结束、恢复
+    // 播放时 `update()` 会再次走到这里，弹幕自然会补上。
+    if (_buffering) return;
     final page = _covering(positionMs);
     var start = positionMs ~/ danmakuWindowMs * danmakuWindowMs;
     if (page == null && _pages.containsKey(start)) start = positionMs;

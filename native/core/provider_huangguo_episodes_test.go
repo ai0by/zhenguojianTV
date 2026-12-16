@@ -117,6 +117,49 @@ func TestPadHuangguoAIEpisodesFillsToTotal(t *testing.T) {
 	}
 }
 
+// 0.8.47：新版详情页顶部加了语言切换（`/video/<id>/` = 简体中文、
+// `/en/video/<id>/` = English），选集按钮改成 `hg-web-play__ep` + `data-ep-id`。
+// 旧解析会把语言切换当成分集（标题"简体中文"、单集剧变 2 集），这里锁住修复。
+func TestParseHuangguoAIEpisodesIgnoresLanguageSwitchAndUsesEpID(t *testing.T) {
+	raw := `<a aria-current="page" class="hg-language-switch__option is-active" data-lang="zh-hans" href="/video/117/" hreflang="zh-Hans">简体中文</a>` +
+		`<a class="hg-language-switch__option" data-lang="en" href="/en/video/117/" hreflang="en">English</a>` +
+		`<div class="hg-web-play__ep-grid" data-web-play-ep-grid="">` +
+		`<a class="hg-web-play__ep is-active" data-ep-id="1" href="/video/117/">01</a>` +
+		`<a class="hg-web-play__ep" data-ep-id="2" href="/video/117/ep-2/">02</a>` +
+		`</div>` +
+		`<a href="/video/999/">别的剧</a>`
+	episodes := parseHuangguoAIEpisodes(raw, "https://huangguoai.com/video/117/", "117")
+	if len(episodes) != 2 {
+		t.Fatalf("分集数量 = %d，期望 2（语言切换/推荐位不算分集）", len(episodes))
+	}
+	for i, ep := range episodes {
+		if ep.Index != i+1 {
+			t.Fatalf("第 %d 条集号 = %d，期望 %d", i, ep.Index, i+1)
+		}
+		wantTitle := fmt.Sprintf("第%d集", i+1)
+		if ep.Title != wantTitle {
+			t.Fatalf("第 %d 条标题 = %q，期望 %q", i, ep.Title, wantTitle)
+		}
+		if strings.Contains(ep.Title, "简体") || strings.Contains(ep.Title, "English") {
+			t.Fatalf("语言切换被当成了分集: %#v", ep)
+		}
+	}
+	if !strings.HasSuffix(episodes[1].URL, "/video/117/ep-2/") {
+		t.Fatalf("第 2 集链接 = %q", episodes[1].URL)
+	}
+}
+
+// 单集剧只有第 1 集：语言切换不能把它变成 2 集。
+func TestParseHuangguoAIEpisodesSingleEpisodeWithLanguageSwitch(t *testing.T) {
+	raw := `<a class="hg-language-switch__option" href="/video/19541/">简体中文</a>` +
+		`<a class="hg-language-switch__option" href="/en/video/19541/">English</a>` +
+		`<a class="hg-web-play__ep is-active" data-ep-id="1" href="/video/19541/">01</a>`
+	episodes := parseHuangguoAIEpisodes(raw, "https://huangguoai.com/video/19541/", "19541")
+	if len(episodes) != 1 || episodes[0].Index != 1 || episodes[0].Title != "第1集" {
+		t.Fatalf("单集剧解析错误: %#v", episodes)
+	}
+}
+
 // 总集数未知（或已经够数）时不能凭空造分集。
 func TestPadHuangguoAIEpisodesLeavesCompleteListAlone(t *testing.T) {
 	paged := parseHuangguoAIEpisodes(

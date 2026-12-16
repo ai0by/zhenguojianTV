@@ -159,6 +159,7 @@ class MediaLibrary extends ChangeNotifier {
   }
 
   Timer? _timer;
+  Timer? _finalizeTimer;
   MediaLibrary? _automatic;
   String? root;
   List<LocalMediaItem> _items = [];
@@ -202,6 +203,11 @@ class MediaLibrary extends ChangeNotifier {
         (_) => unawaited(automatic.maybeExport()),
       );
     }
+    // 0.8.47：HLS 分片下载完成后自动重封装成单个 media.mp4（全平台）。
+    library._finalizeTimer = Timer.periodic(
+      const Duration(seconds: 6),
+      (_) => unawaited(library.maybeFinalizeDownloads()),
+    );
   }
 
   List<LocalMediaItem> get items =>
@@ -557,10 +563,186 @@ class MediaLibrary extends ChangeNotifier {
       }
       if (pending.isNotEmpty) await exportJobs(pending, automatic: true);
     } catch (failure) {
-      _retryAfter = DateTime.now().add(const Duration(minutes: 2));
-      error = failure.toString();
+      final message = failure.toString();
+      if (message.contains('已有本地任务')) {
+        // 自动合并 MP4 / 手动合并正在占用媒体通道：稍后重试，不算失败。
+        error = '';
+      } else {
+        _retryAfter = DateTime.now().add(const Duration(minutes: 2));
+        error = message;
+      }
     } finally {
       _checking = false;
+    }
+  }
+
+  // ── 0.8.47：下载完成的 HLS 分片自动合并为 MP4 ────────────────────────────
+  //
+  // 原生下载器把 m3u8 + ts 分片按原样落盘（HLS 有独立密钥 / 字节范围，不能
+  // 边下边拼）。下载完成后由这里用 FFmpeg `-c copy` 重封装成单个 media.mp4，
+  // 校验时长后再调原生 finalizeDownload 换记录、删分片。全程不改码率、不重编码，
+  // 只在「本地媒体通道」空闲时进行；失败保留原分片，本地播放不受影响。
+
+  bool _finalizeCheck = false;
+  final Map<String, DateTime> _finalizeRetry = {};
+  final Map<String, int> _finalizeFailures = {};
+
+  /// 定期检查是否有已完成但仍是分片包的任务并合并为 MP4（单飞）。
+  Future<void> maybeFinalizeDownloads() async {
+    if (_disposed ||
+        automaticWorker ||
+        _finalizeCheck ||
+        busy ||
+        suspended ||
+        !store.canDownload) {
+      return;
+    }
+    _finalizeCheck = true;
+    try {
+      final jobs = await repository.downloads();
+      final now = DateTime.now();
+      final pending = jobs
+          .where(
+            (job) =>
+                job.needsMp4 &&
+                store.allowsSource(job.drama.source) &&
+                !(_finalizeRetry[job.id]?.isAfter(now) ?? false) &&
+                (_finalizeFailures[job.id] ?? 0) < 3,
+          )
+          .toList();
+      if (pending.isEmpty || busy || _disposed || !store.canDownload) return;
+      try {
+        await _task('合并下载视频为 MP4', (temporary) async {
+          for (var i = 0; i < pending.length; i++) {
+            _check();
+            final job = pending[i];
+            progress = i / pending.length;
+            status = '正在合并第 ${job.episode.number} 集为 MP4';
+            notifyListeners();
+            try {
+              await _finalizeJob(job);
+              _finalizeFailures.remove(job.id);
+              _finalizeRetry.remove(job.id);
+            } catch (failure) {
+              // 单集失败不影响其他集；记录仍在 index.m3u8，稍后再试（最多 3 次）。
+              _finalizeFailures[job.id] =
+                  (_finalizeFailures[job.id] ?? 0) + 1;
+              _finalizeRetry[job.id] = DateTime.now().add(
+                const Duration(minutes: 2),
+              );
+              debugPrint('[downloads] 合并 MP4 失败（${job.id}）：$failure');
+            }
+            progress = (i + 1) / pending.length;
+            notifyListeners();
+          }
+        }, sources: pending.map((job) => job.drama.source).toSet());
+      } on AppFailure catch (failure) {
+        // 与桌面端自动导出 / 手动合并抢通道：不算错误，下一轮再试。
+        if (failure.toString().contains('已有本地任务')) {
+          error = '';
+          status = '';
+        } else {
+          rethrow;
+        }
+      }
+    } catch (failure) {
+      error = failure.toString();
+    } finally {
+      _finalizeCheck = false;
+    }
+  }
+
+  Future<void> _finalizeJob(DownloadJob job) async {
+    _check();
+    final plan = await repository.localPlayback(job.drama, job.episode);
+    _check();
+    if (plan == null || !plan.local) throw AppFailure('本地分片尚未就绪');
+    final playlist = File(plan.url);
+    if (path.extension(playlist.path).toLowerCase() != '.m3u8') {
+      throw AppFailure('该分集不是分片格式');
+    }
+    if (!await playlist.exists()) throw AppFailure('本地分片播放列表缺失');
+    final output = File(path.join(playlist.parent.path, 'media.mp4'));
+    final part = File('${output.path}.part');
+    final expected = await _playlistDuration(playlist);
+    var validated = false;
+    try {
+      if (await part.exists()) await part.delete();
+      status = '正在合并第 ${job.episode.number} 集为 MP4';
+      notifyListeners();
+      await executor.run([
+        if (plan.decryptionKey.isNotEmpty) ...[
+          '-decryption_key',
+          plan.decryptionKey,
+        ],
+        '-allowed_extensions',
+        'ALL',
+        '-extension_picky',
+        '0',
+        '-i',
+        playlist.path,
+        '-map',
+        '0:v:0',
+        '-map',
+        '0:a:0?',
+        '-c',
+        'copy',
+        '-map_metadata',
+        '-1',
+        '-avoid_negative_ts',
+        'make_zero',
+        '-f',
+        'mp4',
+        part.path,
+      ], duration: expected);
+      _check();
+      if (!await part.exists() || await part.length() <= 0) {
+        throw AppFailure('合并后的视频文件为空');
+      }
+      if (await output.exists()) await output.delete();
+      await part.rename(output.path);
+      final probe = await executor.probe(output.path);
+      _check();
+      final tolerance = expected * .03 > 2 ? expected * .03 : 2.0;
+      if (probe.videoCodec.isEmpty ||
+          !probe.duration.isFinite ||
+          probe.duration <= 0 ||
+          expected > 0 && (probe.duration - expected).abs() > tolerance) {
+        throw AppFailure('合并后的视频时长不完整');
+      }
+      validated = true;
+      await repository.finalizeDownload(
+        job.id,
+        _sourceVersion(job),
+        leaseHeld: true,
+      );
+      _check();
+    } catch (failure) {
+      // 清掉半成品，记录仍指向 index.m3u8，本地播放照常。
+      // 已经通过校验的 media.mp4 不删：万一 finalizeDownload 实际已成功
+      // 只是响应异常，删掉会把记录指向的文件弄丢；下次重试会先删再重写。
+      for (final file in [part, if (!validated) output]) {
+        try {
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+      }
+      rethrow;
+    }
+  }
+
+  Future<double> _playlistDuration(File playlist) async {
+    try {
+      final text = await playlist.readAsString();
+      var total = 0.0;
+      for (final line in const LineSplitter().convert(text)) {
+        final trimmed = line.trim();
+        if (!trimmed.startsWith('#EXTINF:')) continue;
+        final value = trimmed.substring(8).split(',').first.trim();
+        total += double.tryParse(value) ?? 0;
+      }
+      return total;
+    } catch (_) {
+      return 0;
     }
   }
 
@@ -589,6 +771,7 @@ class MediaLibrary extends ChangeNotifier {
     _disposed = true;
     _cancelled = true;
     _timer?.cancel();
+    _finalizeTimer?.cancel();
     _merges?.dispose();
     store.removeListener(_accessChanged);
     _automatic?.dispose();

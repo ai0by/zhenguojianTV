@@ -72,6 +72,24 @@ type proxyRouter struct {
 // 代理出口 IP 被站点限流），自动改用直连重试一次，避免"一开代理源全不可用"。
 type forceDirectKey struct{}
 
+// proxyConfigured 报告当前是否真的启用了代理（手动代理、系统静态代理或环境变量）。
+//
+// 0.8.47：镜像竞速以前无条件 forceDirect，理由是"镜像域名在代理出口下大多不通"；
+// 但在「国内网络 + 系统代理/Clash」下恰好相反——直连全被墙，只有走代理才通，
+// 结果首页靠剧库缓存还能显示，详情与播放一解析就失败。竞速需要按这个结果
+// 决定要不要同时尝试代理路径。
+func (router *proxyRouter) proxyConfigured() bool {
+	if router == nil {
+		return false
+	}
+	request, err := http.NewRequest(http.MethodGet, "https://provider.invalid/", nil)
+	if err != nil {
+		return false
+	}
+	proxy, err := router.proxy(request)
+	return err == nil && proxy != nil
+}
+
 func (router *proxyRouter) proxy(request *http.Request) (*url.URL, error) {
 	if request.URL.Hostname() == "127.0.0.1" || request.URL.Hostname() == "localhost" || request.URL.Hostname() == "::1" {
 		return nil, nil

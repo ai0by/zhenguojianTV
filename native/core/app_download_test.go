@@ -475,3 +475,114 @@ func TestNativeDownloadHLSRejectsLiveAndUnsupportedEncryption(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeDownloadFinalizeHLSBundleToMP4(t *testing.T) {
+	manager := downloadTestManager(t)
+	drama := nativeDrama{ID: "hongguo:200", Source: "hongguo", Title: "合并测试"}
+	id := nativeDownloadID(drama.ID, 1)
+	job := nativeDownloadJob{ID: id, Drama: drama, Index: 1, Quality: 1080, ActualQuality: 1080,
+		State: "completed", Created: 1700000000, Revision: 1, File: "index.m3u8",
+		Bytes: 8, Total: 8, Progress: 1}
+	manager.mu.Lock()
+	manager.jobs[id] = &nativeDownloadRecord{nativeDownloadJob: job}
+	if err := manager.saveLocked(); err != nil {
+		manager.mu.Unlock()
+		t.Fatal(err)
+	}
+	manager.mu.Unlock()
+	directory := manager.jobDirectory(job)
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"index.m3u8": "#EXTM3U\n#EXTINF:2,\nseg.ts\n#EXT-X-ENDLIST\n",
+		"seg.ts":     "12345678",
+		"seg.key":    "0123456789abcdef",
+	} {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	version := nativeDownloadVersion(job)
+	// 1. 合并结果不存在：必须拒绝，不能把记录改指到不存在的文件。
+	if _, err := manager.finalizeMedia(id, version, true); err == nil {
+		t.Fatal("finalized without media.mp4")
+	}
+	// 2. 仍在写入的 .part：必须拒绝。
+	part := filepath.Join(directory, "media.mp4.part")
+	if err := os.WriteFile(part, []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.finalizeMedia(id, version, true); err == nil {
+		t.Fatal("finalized while media.mp4.part exists")
+	}
+	if err := os.Remove(part); err != nil {
+		t.Fatal(err)
+	}
+	mp4 := bytes.Repeat([]byte("mp4-bytes"), 4)
+	if err := os.WriteFile(filepath.Join(directory, "media.mp4"), mp4, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// 3. 版本不匹配：拒绝并保留分片。
+	if _, err := manager.finalizeMedia(id, "stale-version", true); err == nil {
+		t.Fatal("finalized with stale version")
+	}
+	if _, err := os.Stat(filepath.Join(directory, "index.m3u8")); err != nil {
+		t.Fatal("shards removed after rejected finalize")
+	}
+	// 4. 媒体通道被别的任务占用且调用方未持租约：拒绝。
+	manager.mu.Lock()
+	manager.mediaBusy = true
+	manager.mu.Unlock()
+	if _, err := manager.finalizeMedia(id, version, false); err == nil {
+		t.Fatal("finalized while media channel busy without lease")
+	}
+	// 5. 调用方自己持有 media 租约：允许收尾。
+	done, err := manager.finalizeMedia(id, version, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.File != "media.mp4" || done.Bytes != int64(len(mp4)) || done.Total != int64(len(mp4)) ||
+		done.Revision != job.Revision+1 || done.State != "completed" || done.Progress != 1 {
+		t.Fatalf("wrong finalized job: %+v", done)
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "media.mp4" {
+		t.Fatalf("shards were not cleaned: %v", entries)
+	}
+	saved, err := os.ReadFile(filepath.Join(manager.root, "index.json"))
+	if err != nil || !strings.Contains(string(saved), `"file":"media.mp4"`) {
+		t.Fatalf("finalized file not persisted: %s %v", saved, err)
+	}
+	jobs, err := manager.snapshot()
+	if err != nil || len(jobs) != 1 || jobs[0].File != "media.mp4" {
+		t.Fatalf("snapshot missing file field: %+v %v", jobs, err)
+	}
+	plan, found, err := manager.localPlan(drama.ID, 1)
+	if err != nil || !found || filepath.Base(plan.URL) != "media.mp4" {
+		t.Fatalf("local plan did not switch to mp4: %+v %v %v", plan, found, err)
+	}
+	// 6. 幂等：已合并的任务再调一次直接成功。
+	again, err := manager.finalizeMedia(id, "", true)
+	if err != nil || again.File != "media.mp4" || again.Revision != done.Revision {
+		t.Fatalf("idempotent finalize changed record: %+v %v", again, err)
+	}
+	// 7. 直链下载（media.mp4）无需合并。
+	otherDrama := nativeDrama{ID: "hongguo:201", Source: "hongguo", Title: "直链测试"}
+	otherID := nativeDownloadID(otherDrama.ID, 1)
+	other := nativeDownloadJob{ID: otherID, Drama: otherDrama, Index: 1, State: "completed",
+		Created: 1700000001, File: "media.mp4", Bytes: 4, Total: 4, Progress: 1}
+	manager.mu.Lock()
+	manager.jobs[otherID] = &nativeDownloadRecord{nativeDownloadJob: other}
+	manager.mu.Unlock()
+	if _, err := manager.finalizeMedia(otherID, "", true); err != nil {
+		t.Fatalf("direct mp4 job rejected: %v", err)
+	}
+	// 8. 未完成 / 不存在的任务拒绝。
+	if _, err := manager.finalizeMedia("missing", "", true); err == nil {
+		t.Fatal("missing job accepted")
+	}
+}

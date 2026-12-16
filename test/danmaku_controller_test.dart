@@ -172,4 +172,55 @@ void main() {
     expect(controller.items, isEmpty);
     controller.dispose();
   });
+
+  testWidgets('播放位置 tick 不再反复通知界面（0.8.47）', (tester) async {
+    final repository = _DanmakuRepository();
+    final clock = _Clock();
+    final controller = DanmakuController(repository, now: clock.call)
+      ..setPlan(_plan());
+    _feed(controller);
+    await tester.pump();
+    var notifications = 0;
+    controller.addListener(() => notifications++);
+    // 4 秒 40 个位置 tick：以前每次 update 都 notifyListeners，弹幕层跟着
+    // 重建 40 次；现在只有状态真变了才通知，普通推进靠自算时间轴。
+    for (var i = 1; i <= 40; i++) {
+      clock.advance(const Duration(milliseconds: 100));
+      _feed(controller, positionMs: i * 100);
+    }
+    expect(notifications, 0);
+    expect(controller.timelinePositionMs, greaterThanOrEqualTo(4000));
+    controller.dispose();
+  });
+
+  testWidgets('缓冲中不发弹幕请求，恢复播放后再取（0.8.47）', (tester) async {
+    final repository = _DanmakuRepository();
+    final clock = _Clock();
+    final controller = DanmakuController(repository, now: clock.call)
+      ..setPlan(_plan());
+    controller.update(
+      position: Duration.zero,
+      duration: const Duration(minutes: 5),
+      speed: 1,
+      playing: true,
+      buffering: true,
+      foreground: true,
+      available: true,
+    );
+    await tester.pump();
+    expect(repository.calls, 0);
+    controller.update(
+      position: Duration.zero,
+      duration: const Duration(minutes: 5),
+      speed: 1,
+      playing: true,
+      buffering: false,
+      foreground: true,
+      available: true,
+    );
+    await tester.pump();
+    expect(repository.calls, 1);
+    expect(controller.items, hasLength(1));
+    controller.dispose();
+  });
 }

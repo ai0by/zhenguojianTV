@@ -316,6 +316,14 @@ abstract class AppRepository {
   }) => enqueueDownloads(detail, episodes, quality: quality);
   Future<PlaybackPlan?> localPlayback(Drama drama, Episode episode) async =>
       null;
+
+  /// 0.8.47：HLS 分片已由 Dart 侧重封装成 `media.mp4` 后，通知原生替换记录
+  /// 并清理分片。默认实现不支持（测试夹具 / 本地假仓库无需实现）。
+  Future<DownloadJob?> finalizeDownload(
+    String id,
+    String expectedVersion, {
+    bool leaseHeld = false,
+  }) async => null;
   Future<PlaybackPlan> resolveOnline(
     Drama drama,
     Episode episode, {
@@ -857,6 +865,7 @@ class NativeRepository extends AppRepository {
             'downloads',
             'controlDownloads',
             'controlDownloadBatch',
+            'finalizeDownload',
             'storage',
             'downloadDirectory',
             'moveDownloads',
@@ -1402,6 +1411,25 @@ class NativeRepository extends AppRepository {
     });
     if ((result['url'] as String? ?? '').isEmpty) return null;
     return PlaybackPlan.fromJson(result);
+  }
+
+  @override
+  Future<DownloadJob?> finalizeDownload(
+    String id,
+    String expectedVersion, {
+    bool leaseHeld = false,
+  }) async {
+    _downloadPermission();
+    final result = await _call({
+      'action': 'finalizeDownload',
+      'jobId': id,
+      'expectedVersions': {id: expectedVersion},
+      'leaseHeld': leaseHeld,
+    });
+    final job = result['job'];
+    return job is Map
+        ? DownloadJob.fromJson(Map<String, dynamic>.from(job))
+        : null;
   }
 
   @override

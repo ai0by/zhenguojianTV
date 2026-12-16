@@ -704,36 +704,47 @@ func (d *Downloader) raceProviderCandidates(ctx context.Context, rawURL, referer
 		body string
 		err  error
 	}
+	// 0.8.47：配置了代理时，每个候选域名同时铺「走代理」和「强制直连」两路。
+	//
+	// 以前这里无条件 forceDirect：镜像域名在海外代理出口下大多不通，直连更快。
+	// 但国内网络 + 系统代理（Clash 等）下恰好相反 —— 直连被墙、走代理才通，
+	// 结果首页靠剧库缓存还能看，点开详情/播放一解析就全失败。现在两路对冲：
+	// 代理可用时代理路径先发，直连路径晚 400ms 补位；没配代理时两发都是直连，
+	// 与旧行为一致。
+	proxyActive := d.proxyRouter != nil && d.proxyRouter.proxyConfigured()
 	total := len(candidates) * copies
 	raceCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make(chan raceResult, total)
-	launch := func(target string) {
+	launch := func(target string, direct bool) {
 		go func() {
 			targetCtx := context.WithValue(raceCtx, skipCatalogGateKey{}, true)
-			// 镜像域名统一直连：实测这些域名在代理/VPN 出口下大多不通，
-			// 先试代理会白等满 5 秒，反而让竞速全部超时。
-			targetCtx = context.WithValue(targetCtx, forceDirectKey{}, true)
+			if direct {
+				targetCtx = context.WithValue(targetCtx, forceDirectKey{}, true)
+			}
 			body, err := d.fetchProviderTextTimeout(targetCtx, rawURL, target, referer, 5*time.Second)
 			results <- raceResult{body: body, err: err}
 		}()
 	}
 	for index, candidate := range candidates {
 		for copyIndex := 0; copyIndex < copies; copyIndex++ {
+			// 有代理：第一发走代理（遵循用户设置），第二发强制直连兜底。
+			// 无代理：两发都直连（和以前完全一样）。
+			direct := copyIndex == 1 || !proxyActive
 			if index == 0 && copyIndex == 0 {
-				launch(candidate)
+				launch(candidate, direct)
 				continue
 			}
 			// 同一域名的第二发也算"补刀"，一起延后。
-			go func(target string) {
+			go func(target string, direct bool) {
 				select {
 				case <-raceCtx.Done():
 					results <- raceResult{err: raceCtx.Err()}
 					return
 				case <-time.After(hedgeDelay):
 				}
-				launch(target)
-			}(candidate)
+				launch(target, direct)
+			}(candidate, direct)
 		}
 	}
 	var lastErr error
@@ -1093,6 +1104,41 @@ func parseHuangguoVideoCards(rawHTML, pageURL string) []Drama {
 	return out
 }
 
+// huangguoAIEpisodeHref 判断链接是不是当前这部剧的分集链接。
+//
+// 0.8.47：站点在选集区上方加了语言切换（`/video/<id>/` = 简体中文、
+// `/en/video/<id>/` = English），它们也匹配「/video/ 链接」的正则，
+// 会被当成分集抓进来（标题变成"简体中文"/"English"，第 1 集被顶掉）。
+// 这里只认 `/video/<sourceID>/` 与 `/video/<sourceID>/ep-<n>/`，
+// 顺便把推荐位里其它剧的链接也挡掉。
+func huangguoAIEpisodeHref(sourceID, href string) bool {
+	if sourceID == "" {
+		return false
+	}
+	raw := html.UnescapeString(href)
+	path := raw
+	if parsed, err := url.Parse(raw); err == nil {
+		path = parsed.Path
+	}
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) < 2 || parts[0] != "video" || parts[1] != sourceID {
+		return false
+	}
+	return len(parts) == 2 || strings.HasPrefix(parts[2], "ep-")
+}
+
+func huangguoAIDigitsOnly(text string) bool {
+	if text == "" {
+		return false
+	}
+	for _, r := range text {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func parseHuangguoAIEpisodes(rawHTML, pageURL, sourceID string) []providerEpisode {
 	matches := reAIEpisodeLink.FindAllStringSubmatchIndex(rawHTML, -1)
 	seen := map[string]bool{}
@@ -1107,11 +1153,27 @@ func parseHuangguoAIEpisodes(rawHTML, pageURL, sourceID string) []providerEpisod
 		if huangguoInNonEpisodeBlock(rawHTML, m[0]) {
 			continue
 		}
-		href := rawHTML[m[2]:m[3]]
-		fullURL := resolveProviderURL(pageURL, href)
 		linkHTML := rawHTML[m[0]:m[1]]
+		// 语言切换也是 <a href="/video/<id>/">，不是分集。
+		if strings.Contains(linkHTML, "hg-language-switch") {
+			continue
+		}
+		href := rawHTML[m[2]:m[3]]
+		if !huangguoAIEpisodeHref(sourceID, href) {
+			continue
+		}
+		fullURL := resolveProviderURL(pageURL, href)
 		title := firstNonEmpty(extractAttr(linkHTML, "title", "aria-label"), cleanText(linkHTML))
 		key := aiEpisodeKey(href, sourceID)
+		idx := 0
+		// 新版选集按钮带 data-ep-id（`<a class="hg-web-play__ep" data-ep-id="2">`），
+		// 直接以它为准；老模板没有这个属性，继续从链接 / 文案里推。
+		if epID := strings.TrimSpace(extractAttr(linkHTML, "data-ep-id")); epID != "" {
+			if n, err := strconv.Atoi(epID); err == nil && n > 0 {
+				key = fmt.Sprintf("ep-%d", n)
+				idx = n
+			}
+		}
 		if key == "" {
 			key = fmt.Sprintf("auto-%d", len(episodes)+1)
 		}
@@ -1120,7 +1182,9 @@ func parseHuangguoAIEpisodes(rawHTML, pageURL, sourceID string) []providerEpisod
 		}
 		seen[key] = true
 		seen[fullURL] = true
-		idx := episodeIndex(key, 0)
+		if idx <= 0 {
+			idx = episodeIndex(key, 0)
+		}
 		if idx <= 0 {
 			// 链接里没带集号（第 1 集就是 `/video/<id>/`），退回按钮文字。
 			idx = episodeIndex(title, 0)
@@ -1130,6 +1194,9 @@ func parseHuangguoAIEpisodes(rawHTML, pageURL, sourceID string) []providerEpisod
 		}
 		idx = nextUnusedEpisodeIndex(idx, usedIndex)
 		usedIndex[idx] = true
+		if title == "" || huangguoAIDigitsOnly(title) {
+			title = fmt.Sprintf("第%d集", idx)
+		}
 		episodes = append(episodes, providerEpisode{Key: key, Title: title, URL: fullURL, Index: idx})
 	}
 	sortProviderEpisodes(episodes)

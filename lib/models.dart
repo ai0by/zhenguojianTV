@@ -573,10 +573,15 @@ class DownloadJob {
     this.created = 0,
     this.revision = 0,
     this.archived = false,
+    this.file = '',
   });
   final int created;
   final int revision;
   final bool archived;
+
+  /// 任务目录里的视频文件名：直链是 `media.mp4`，HLS 分片包是 `index.m3u8`
+  /// （0.8.47 起下载完成后由 [MediaLibrary] 自动重封装成 `media.mp4`）。
+  final String file;
   final String id;
   final Drama drama;
   final Episode episode;
@@ -590,6 +595,8 @@ class DownloadJob {
   bool get completed => state == 'completed';
   bool get active => state == 'queued' || state == 'downloading';
   bool get resumable => state == 'paused' || state == 'failed';
+  /// 已下载但仍是 HLS 分片包，等待自动合并为 MP4。
+  bool get needsMp4 => completed && file == 'index.m3u8';
   String get stateLabel => switch (state) {
     'queued' => '等待下载',
     'downloading' => '正在下载',
@@ -616,6 +623,7 @@ class DownloadJob {
     created: intValue(value['created']),
     revision: intValue(value['revision']),
     archived: value['archived'] == true,
+    file: value['file'] as String? ?? '',
   );
 }
 

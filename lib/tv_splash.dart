@@ -18,9 +18,14 @@ import 'brand_art_painter.dart';
 /// 两组路径，不再用系统字体拼字 —— 之前漏掉红色 TV 那组路径，用户才会觉得
 /// 「只有真果鉴没有 TV」。
 ///
-/// 0.8.46：图标背后那块淡粉光晕改为**以三角标为圆心**（[_MarkWithHalo]），
-/// 不再用固定的 `height * 0.35`。整列内容居中时三角标的圆心在 ~0.41h，
-/// 固定 0.35h 会让光晕整体偏高约 48dp，看起来像图标掉到了光晕下半部。
+/// 0.8.47（用户："我要你改的是图标，文字给我还原回去"）：
+///
+/// 0.8.46 把光晕从背景搬到三角标身上、让它跟着三角标往下走了约 50dp，
+/// 结果光晕压到了字标上 —— 字标本身没动，但衬底变了，看起来就像「文字被改了」。
+/// 现在**光晕与文字整体还原成 0.8.45 的位置**（光晕圆心仍是背景里的
+/// `height * [_haloCenterRatio]`，居中列仍是原来的排布），只把**三角标**
+/// 单独定位到光晕圆心：它不再参与居中列的高度计算（列里留一个同尺寸占位），
+/// 所以字标 / 进度线 / 文案的坐标与 0.8.45 逐像素一致。
 ///
 /// 手机 / 电视 / Windows 共用这一个 surface，只按宽度换尺寸。
 ///
@@ -47,6 +52,13 @@ const _halo = Color(0xFFFFEFEC);
 const _waveLight = Color(0xFFFFDAD6);
 const _waveRed = Color(0xFFF56A64);
 const _perforation = Color(0xFFF2C9C5);
+
+/// 光晕圆心的纵向位置（占屏高比例）。0.8.45 及以前就是 0.35，字标 / 进度线 /
+/// 文案都按这个圆心排过版，0.8.47 起不再改动它 —— 改的是三角标的位置。
+const splashHaloCenterRatio = 0.35;
+
+/// 光晕半径（占短边比例）。沿用 0.8.45 的 `min(w, h) * 0.34`。
+const splashHaloRadiusRatio = 0.34;
 
 class _TvSplashSurfaceState extends State<TvSplashSurface>
     with TickerProviderStateMixin {
@@ -95,34 +107,31 @@ class _TvSplashSurfaceState extends State<TvSplashSurface>
       final wordmarkWidth = compact ? 196.0 : 300.0;
       final lineWidth = compact ? 148.0 : 340.0;
       final lineHeight = compact ? 3.0 : 4.0;
-      // 光晕直径沿用原来的比例（min(w,h) * 0.34 为半径），只是圆心改由
-      // 三角标自己决定，不再挂在屏幕高度上。
-      final minSide = math.min(
-        constraints.maxWidth,
-        constraints.hasBoundedHeight ? constraints.maxHeight : constraints.maxWidth,
-      );
-      final haloDiameter = minSide * 0.68;
+      final width = constraints.maxWidth;
+      final height = constraints.hasBoundedHeight
+          ? constraints.maxHeight
+          : constraints.maxWidth;
+      // 三角标圆心 = 背景光晕圆心（高度 * 0.35），水平居中。
+      final markLeft = (width - markSize) / 2;
+      final markTop = height * splashHaloCenterRatio - markSize / 2;
       return DecoratedBox(
         decoration: const BoxDecoration(color: splashCanvas),
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // ── 静态层：暖白胶片底，只画一次 ──────────────────────────
+            // ── 静态层：暖白胶片底 + 光晕，只画一次 ────────────────────
             const IgnorePointer(
               child: RepaintBoundary(
                 child: CustomPaint(painter: _SplashBackgroundPainter()),
               ),
             ),
-            // ── 主体 ────────────────────────────────────────────────
+            // ── 文字列：排布与 0.8.45 完全一致（用户要求"文字还原回去"）──
             Center(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  _MarkWithHalo(
-                    markSize: markSize,
-                    haloDiameter: haloDiameter,
-                    scale: _cardScale,
-                  ),
+                  // 给三角标占位，保持整列高度不变；三角标本身在下面单独定位。
+                  SizedBox(height: markSize),
                   SizedBox(height: compact ? 18 : 26),
                   FadeTransition(
                     opacity: _textFade,
@@ -154,6 +163,17 @@ class _TvSplashSurfaceState extends State<TvSplashSurface>
                 ],
               ),
             ),
+            // ── 图标：圆心对齐光晕圆心（0.8.47 改的是它，不是文字）────────
+            Positioned(
+              left: markLeft,
+              top: markTop,
+              width: markSize,
+              height: markSize,
+              child: ScaleTransition(
+                scale: _cardScale,
+                child: RepaintBoundary(child: BrandArt.mark(size: markSize)),
+              ),
+            ),
           ],
         ),
       );
@@ -161,56 +181,7 @@ class _TvSplashSurfaceState extends State<TvSplashSurface>
   );
 }
 
-/// 三角标 + 以它为圆心的淡粉光晕。
-///
-/// 光晕比三角标大，用 `Clip.none` 的 Stack 溢出绘制：圆心恒等于三角标的
-/// 几何中心（[BrandPainter] 会把内容包围盒居中到方框里），不依赖整列内容
-/// 的高度或屏幕比例。0.8.46 之前光晕画在背景里、圆心写死 `height * 0.35`，
-/// 和居中列里三角标的实际位置对不上。
-class _MarkWithHalo extends StatelessWidget {
-  const _MarkWithHalo({
-    required this.markSize,
-    required this.haloDiameter,
-    required this.scale,
-  });
-
-  final double markSize;
-  final double haloDiameter;
-  final Animation<double> scale;
-
-  @override
-  Widget build(BuildContext context) {
-    final overhang = (haloDiameter - markSize) / 2;
-    return Stack(
-      clipBehavior: Clip.none,
-      alignment: Alignment.center,
-      children: [
-        Positioned(
-          left: -overhang,
-          top: -overhang,
-          width: haloDiameter,
-          height: haloDiameter,
-          child: const IgnorePointer(
-            child: RepaintBoundary(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: _halo,
-                ),
-              ),
-            ),
-          ),
-        ),
-        ScaleTransition(
-          scale: scale,
-          child: RepaintBoundary(child: BrandArt.mark(size: markSize)),
-        ),
-      ],
-    );
-  }
-}
-
-/// 静态背景：暖白底 + 淡珊瑚椭圆 + 双层红胶片波浪 + 两侧齿孔。
+/// 静态背景：暖白底 + 淡珊瑚椭圆 + 光晕 + 双层红胶片波浪 + 两侧齿孔。
 ///
 /// 没有任何随时间变化的参数，`shouldRepaint` 永远是 false。
 class _SplashBackgroundPainter extends CustomPainter {
@@ -227,7 +198,7 @@ class _SplashBackgroundPainter extends CustomPainter {
       Paint()..color = splashCanvas,
     );
 
-    // 左上角的淡珊瑚光斑只画一次，不做呼吸动画。
+    // 左上角的淡珊瑚光斑、中心的光晕都只画一次，不做呼吸动画。
     canvas.drawOval(
       Rect.fromCenter(
         center: Offset(width * 0.08, height * 0.18),
@@ -235,6 +206,17 @@ class _SplashBackgroundPainter extends CustomPainter {
         height: height * 0.78,
       ),
       Paint()..color = _corner,
+    );
+
+    // 0.8.47 还原：光晕圆心回到 0.35h（与三角标单独定位后的圆心重合），
+    // 字标仍在光晕之外的下方，和 0.8.45 逐像素一致。
+    final halo = math.min(width, height) * splashHaloRadiusRatio;
+    canvas.drawOval(
+      Rect.fromCircle(
+        center: Offset(width / 2, height * splashHaloCenterRatio),
+        radius: halo,
+      ),
+      Paint()..color = _halo,
     );
 
     final lightWave = Path()

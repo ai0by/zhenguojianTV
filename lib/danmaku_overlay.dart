@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import 'danmaku_controller.dart';
 import 'danmaku_models.dart';
@@ -181,141 +182,263 @@ class DanmakuOverlay extends StatefulWidget {
   State<DanmakuOverlay> createState() => _DanmakuOverlayState();
 }
 
-class _DanmakuOverlayState extends State<DanmakuOverlay> {
+/// 弹幕渲染层（0.8.47 重写）。
+///
+/// 借鉴姊妹项目 youniube/zhenguo-app：不再给每条弹幕挂一个
+/// `AnimationController` + `Positioned` + `AnimatedBuilder`（同屏 40 条就是
+/// 40 个 ticker、每帧 40 次 widget 重建），改成**单个 `Ticker` 驱动一个
+/// `CustomPaint`**，用缓存的 `TextPainter` 把当前在屏的弹幕画出来：
+///   - 每帧只 `_paint.value++` 触发 painter 重绘，**不重建 widget 树**；
+///   - 暂停 / 缓冲时停掉 ticker，零帧开销；
+///   - 弹幕时间轴由 `controller.timelinePositionMs` 自算，不依赖播放器事件
+///     频率，弱网下视频再抖也不会带着弹幕层一起重建。
+class _DanmakuOverlayState extends State<DanmakuOverlay>
+    with SingleTickerProviderStateMixin {
+  late final Ticker _ticker = createTicker((_) => _onTick());
+  final ValueNotifier<int> _paint = ValueNotifier<int>(0);
+  _DanmakuTextCache? _text;
   Object? _layout;
   List<DanmakuFlight> _schedule = const [];
+  double _rowHeight = 0;
 
   @override
-  Widget build(BuildContext context) => IgnorePointer(
-    child: ExcludeSemantics(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          if (!constraints.hasBoundedWidth ||
-              !constraints.hasBoundedHeight ||
-              constraints.maxWidth <= 0 ||
-              constraints.maxHeight <= 0) {
-            return const SizedBox.shrink();
-          }
-          final aspect = widget.aspectRatio.isFinite && widget.aspectRatio > 0
-              ? widget.aspectRatio
-              : 16 / 9;
-          final width = math.min(
-            constraints.maxWidth,
-            constraints.maxHeight * aspect,
-          );
-          final height = math.min(
-            constraints.maxHeight,
-            constraints.maxWidth / aspect,
-          );
-          final fontSize = widget.spacious ? 26.0 : width < 600 ? 16.0 : 20.0;
-          final scaler = MediaQuery.textScalerOf(context);
-          final rowHeight = scaler.scale(fontSize) * 1.45;
-          // 0.8.40：原来硬 clamp 到 4 行，竖屏弹幕只占屏幕上方 14%，
-          // 密集段落里绝大部分弹幕在 lane 判定那步就被丢掉了 —— 用户看到
-          // 的就是"弹幕偶尔不出来"。官方红果竖屏大约铺 6–8 行，这里放开到 8。
-          final rows = ((height * .55 - 8) / rowHeight).floor().clamp(0, 8);
-          // 0.8.40：字体加粗一档，投影改四向实心描边。
-          //
-          // 原来的 w600 + blurRadius 3 的投影在视频画面上糊成一团虚边，
-          // 用户反馈"字体有点怪"。官方是白色粗体 + 黑色硬描边，这里用四个
-          // 方向各 1px、零模糊的阴影模拟，边缘清晰、字也立得住。
-          final style = TextStyle(
-            fontSize: fontSize,
-            fontWeight: FontWeight.w700,
-            color: Colors.white,
-            height: 1.2,
-            shadows: const [
-              Shadow(color: Color(0xCC000000), offset: Offset(-1, 0)),
-              Shadow(color: Color(0xCC000000), offset: Offset(1, 0)),
-              Shadow(color: Color(0xCC000000), offset: Offset(0, -1)),
-              Shadow(color: Color(0xCC000000), offset: Offset(0, 1)),
-            ],
-          );
-          return Center(
-            child: SizedBox(
-              width: width,
-              height: height,
-              child: ClipRect(
-                child: AnimatedBuilder(
-                  animation: widget.controller,
-                  builder: (context, _) {
-                    final controller = widget.controller;
-                    if (!controller.visible || rows == 0) {
-                      return const SizedBox.shrink();
-                    }
-                    final layout = (
-                      controller,
-                      controller.dataRevision,
-                      width,
-                      rows,
-                      fontSize,
-                      scaler,
-                      widget.lifetimeMs,
-                      widget.pixelsPerSecond,
-                      widget.minLifetimeMs,
-                      widget.maxLifetimeMs,
-                      widget.spacious,
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_changed);
+    _syncTicker();
+  }
+
+  @override
+  void didUpdateWidget(DanmakuOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_changed);
+      widget.controller.addListener(_changed);
+      _layout = null;
+      _syncTicker();
+    }
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    _syncTicker();
+    setState(() {});
+  }
+
+  void _syncTicker() {
+    if (!mounted) return;
+    if (widget.controller.moving) {
+      if (!_ticker.isActive) _ticker.start();
+    } else if (_ticker.isActive) {
+      _ticker.stop();
+    }
+  }
+
+  void _onTick() {
+    if (!mounted || !widget.controller.visible) return;
+    _paint.value++;
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_changed);
+    _ticker.dispose();
+    _paint.dispose();
+    _text?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _syncTicker();
+    return IgnorePointer(
+      child: ExcludeSemantics(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            if (!constraints.hasBoundedWidth ||
+                !constraints.hasBoundedHeight ||
+                constraints.maxWidth <= 0 ||
+                constraints.maxHeight <= 0) {
+              return const SizedBox.shrink();
+            }
+            final aspect = widget.aspectRatio.isFinite && widget.aspectRatio > 0
+                ? widget.aspectRatio
+                : 16 / 9;
+            final width = math.min(
+              constraints.maxWidth,
+              constraints.maxHeight * aspect,
+            );
+            final height = math.min(
+              constraints.maxHeight,
+              constraints.maxWidth / aspect,
+            );
+            final controller = widget.controller;
+            if (!controller.visible) return const SizedBox.shrink();
+            final fontSize = widget.spacious ? 26.0 : width < 600 ? 16.0 : 20.0;
+            final scaler = MediaQuery.textScalerOf(context);
+            final rowHeight = scaler.scale(fontSize) * 1.45;
+            // 0.8.40：原来硬 clamp 到 4 行，竖屏弹幕只占屏幕上方 14%，
+            // 密集段落里绝大部分弹幕在 lane 判定那步就被丢掉了 —— 用户看到
+            // 的就是"弹幕偶尔不出来"。官方红果竖屏大约铺 6–8 行，这里放开到 8。
+            final rows = ((height * .55 - 8) / rowHeight).floor().clamp(0, 8);
+            // 0.8.40：字体加粗一档，投影改四向实心描边。
+            //
+            // 原来的 w600 + blurRadius 3 的投影在视频画面上糊成一团虚边，
+            // 用户反馈"字体有点怪"。官方是白色粗体 + 黑色硬描边，这里用四个
+            // 方向各 1px、零模糊的阴影模拟，边缘清晰、字也立得住。
+            final style = TextStyle(
+              fontSize: fontSize,
+              fontWeight: FontWeight.w700,
+              color: Colors.white,
+              height: 1.2,
+              shadows: const [
+                Shadow(color: Color(0xCC000000), offset: Offset(-1, 0)),
+                Shadow(color: Color(0xCC000000), offset: Offset(1, 0)),
+                Shadow(color: Color(0xCC000000), offset: Offset(0, -1)),
+                Shadow(color: Color(0xCC000000), offset: Offset(0, 1)),
+              ],
+            );
+            final layout = (
+              controller,
+              controller.dataRevision,
+              width,
+              rows,
+              fontSize,
+              scaler,
+              widget.lifetimeMs,
+              widget.pixelsPerSecond,
+              widget.minLifetimeMs,
+              widget.maxLifetimeMs,
+              widget.spacious,
+            );
+            if (_layout != layout) {
+              _layout = layout;
+              _text?.dispose();
+              final text = _DanmakuTextCache(style, scaler);
+              _text = text;
+              _rowHeight = rowHeight;
+              _schedule = rows == 0
+                  ? const []
+                  : planDanmaku(
+                      controller.items,
+                      width: width,
+                      rows: rows,
+                      lifetimeMs: widget.lifetimeMs,
+                      pixelsPerSecond: widget.pixelsPerSecond,
+                      minLifetimeMs: widget.minLifetimeMs,
+                      maxLifetimeMs: widget.maxLifetimeMs,
+                      measure: text.measure,
                     );
-                    if (_layout != layout) {
-                      _layout = layout;
-                      _schedule = planDanmaku(
-                        controller.items,
-                        width: width,
-                        rows: rows,
-                        lifetimeMs: widget.lifetimeMs,
-                        pixelsPerSecond: widget.pixelsPerSecond,
-                        minLifetimeMs: widget.minLifetimeMs,
-                        maxLifetimeMs: widget.maxLifetimeMs,
-                        measure: (text) {
-                          final painter = TextPainter(
-                            text: TextSpan(
-                              children: danmakuSpans(text, style),
-                            ),
-                            textDirection: TextDirection.ltr,
-                            textScaler: scaler,
-                            maxLines: 1,
-                          )..layout();
-                          final measured = painter.width;
-                          painter.dispose();
-                          return measured;
-                        },
-                      );
-                    }
-                    return Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        for (final flight in _schedule)
-                          if (controller.positionMs >= flight.item.timeMs &&
-                              controller.positionMs <
-                                  flight.item.timeMs + flight.lifetimeMs)
-                            Positioned(
-                              key: ValueKey('danmaku-item-${flight.item.id}'),
-                              left: 0,
-                              top: 8 + flight.lane * rowHeight,
-                              width: flight.width,
-                              height: rowHeight,
-                              child: _DanmakuMotion(
-                                flight: flight,
-                                width: width,
-                                positionMs: controller.positionMs,
-                                moving: controller.moving,
-                                rate: controller.rate,
-                                revision: controller.motionRevision,
-                                style: style,
-                                scaler: scaler,
-                              ),
-                            ),
-                      ],
-                    );
-                  },
+            }
+            final text = _text;
+            if (text == null || _schedule.isEmpty) return const SizedBox.shrink();
+            return Center(
+              child: SizedBox(
+                width: width,
+                height: height,
+                child: ClipRect(
+                  child: RepaintBoundary(
+                    child: CustomPaint(
+                      key: const ValueKey('danmaku-canvas'),
+                      size: Size(width, height),
+                      painter: _DanmakuPainter(
+                        repaint: _paint,
+                        controller: controller,
+                        schedule: _schedule,
+                        text: text,
+                        rowHeight: _rowHeight,
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
-    ),
-  );
+    );
+  }
+}
+
+/// 弹幕文字排版缓存（0.8.47）。
+///
+/// `TextPainter.layout()` 是弹幕渲染里最贵的一步，以前每帧、每条弹幕都新建
+/// 一个。这里按文本内容缓存：同一集里重复弹幕直接复用，测量和绘制共用同一份
+/// `TextPainter`，保证宽度一致不叠字。
+class _DanmakuTextCache {
+  _DanmakuTextCache(this.style, this.scaler);
+  final TextStyle style;
+  final TextScaler scaler;
+  final _cache = <String, TextPainter>{};
+
+  double measure(String text) => _obtain(text).width;
+
+  TextPainter _obtain(String text) {
+    final cached = _cache.remove(text);
+    if (cached != null) {
+      _cache[text] = cached;
+      return cached;
+    }
+    final painter = TextPainter(
+      text: TextSpan(children: danmakuSpans(text, style)),
+      textDirection: TextDirection.ltr,
+      textScaler: scaler,
+      maxLines: 1,
+    )..layout();
+    _cache[text] = painter;
+    while (_cache.length > 512) {
+      _cache.remove(_cache.keys.first)?.dispose();
+    }
+    return painter;
+  }
+
+  void paint(Canvas canvas, String text, Offset offset) {
+    _obtain(text).paint(canvas, offset);
+  }
+
+  void dispose() {
+    for (final painter in _cache.values) {
+      painter.dispose();
+    }
+    _cache.clear();
+  }
+}
+
+class _DanmakuPainter extends CustomPainter {
+  _DanmakuPainter({
+    required Listenable repaint,
+    required this.controller,
+    required this.schedule,
+    required this.text,
+    required this.rowHeight,
+  }) : super(repaint: repaint);
+  final DanmakuController controller;
+  final List<DanmakuFlight> schedule;
+  final _DanmakuTextCache text;
+  final double rowHeight;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (!controller.visible) return;
+    final time = controller.timelinePositionMs;
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    for (final flight in schedule) {
+      final start = flight.item.timeMs;
+      if (time < start || time >= start + flight.lifetimeMs) continue;
+      final progress = (time - start) / flight.lifetimeMs;
+      final x = size.width - (size.width + flight.width) * progress;
+      text.paint(canvas, flight.text, Offset(x, 8 + flight.lane * rowHeight));
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_DanmakuPainter oldDelegate) =>
+      oldDelegate.schedule != schedule ||
+      oldDelegate.text != text ||
+      oldDelegate.rowHeight != rowHeight ||
+      oldDelegate.controller != controller;
 }
 
 /// 弹幕加载失败时的小提示（0.8.21）。
@@ -367,102 +490,5 @@ class DanmakuRetryHint extends StatelessWidget {
         ),
       );
     },
-  );
-}
-
-class _DanmakuMotion extends StatefulWidget {
-  const _DanmakuMotion({
-    required this.flight,
-    required this.width,
-    required this.positionMs,
-    required this.moving,
-    required this.rate,
-    required this.revision,
-    required this.style,
-    required this.scaler,
-  });
-  final DanmakuFlight flight;
-  final double width;
-  final int positionMs;
-  final bool moving;
-  final double rate;
-  final int revision;
-  final TextStyle style;
-  final TextScaler scaler;
-
-  @override
-  State<_DanmakuMotion> createState() => _DanmakuMotionState();
-}
-
-class _DanmakuMotionState extends State<_DanmakuMotion>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _motion = AnimationController(vsync: this);
-
-  @override
-  void initState() {
-    super.initState();
-    _sync();
-  }
-
-  @override
-  void didUpdateWidget(_DanmakuMotion oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.revision != widget.revision ||
-        oldWidget.width != widget.width ||
-        oldWidget.flight.width != widget.flight.width ||
-        oldWidget.flight.lifetimeMs != widget.flight.lifetimeMs ||
-        oldWidget.flight.item.timeMs != widget.flight.item.timeMs) {
-      _sync();
-    }
-  }
-
-  void _sync() {
-    _motion.stop();
-    final lifetimeMs = widget.flight.lifetimeMs;
-    final elapsed = (widget.positionMs - widget.flight.item.timeMs).clamp(
-      0,
-      lifetimeMs,
-    );
-    _motion.value = elapsed / lifetimeMs;
-    if (widget.moving && elapsed < lifetimeMs) {
-      _motion.animateTo(
-        1,
-        duration: Duration(
-          microseconds: ((lifetimeMs - elapsed) * 1000 / widget.rate)
-              .round()
-              .clamp(1, 86400000000),
-        ),
-        curve: Curves.linear,
-      );
-    }
-  }
-
-  @override
-  void dispose() {
-    _motion.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: _motion,
-    child: RepaintBoundary(
-      child: Text.rich(
-        TextSpan(children: danmakuSpans(widget.flight.text, widget.style)),
-        style: widget.style,
-        textScaler: widget.scaler,
-        textDirection: TextDirection.ltr,
-        maxLines: 1,
-        softWrap: false,
-      ),
-    ),
-    builder: (context, child) => Transform.translate(
-      key: ValueKey('danmaku-motion-${widget.flight.item.id}'),
-      offset: Offset(
-        widget.width - (widget.width + widget.flight.width) * _motion.value,
-        0,
-      ),
-      child: child,
-    ),
   );
 }

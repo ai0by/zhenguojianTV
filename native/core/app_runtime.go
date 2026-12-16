@@ -110,20 +110,24 @@ type nativeInput struct {
 	Board            string                  `json:"board"`
 	Entries          []nativeDownloadEpisode `json:"entries"`
 	JobID            string                  `json:"jobId"`
-	Command          string                  `json:"command"`
-	Action           string                  `json:"action"`
-	Directory        string                  `json:"directory"`
-	Source           string                  `json:"source"`
-	Page             int                     `json:"page"`
-	Query            string                  `json:"query"`
-	Category         string                  `json:"category"`
-	Drama            nativeDrama             `json:"drama"`
-	Chapter          Chapter                 `json:"chapter"`
-	Index            int                     `json:"index"`
-	Quality          int                     `json:"quality"`
-	Session          string                  `json:"session"`
-	Sequence         int64                   `json:"sequence"`
-	Force            bool                    `json:"force"`
+	// LeaseHeld（0.8.47）只由 finalizeDownload 带上：调用方已经持有 `media`
+	// 本地任务租约（正在做 HLS→MP4 重封装），此时允许它自己收尾，不受
+	// mediaBusy 拦截；其他情况下 mediaBusy 仍保护正在被 FFmpeg 读取的分片。
+	LeaseHeld bool        `json:"leaseHeld"`
+	Command   string      `json:"command"`
+	Action    string      `json:"action"`
+	Directory string      `json:"directory"`
+	Source    string      `json:"source"`
+	Page      int         `json:"page"`
+	Query     string      `json:"query"`
+	Category  string      `json:"category"`
+	Drama     nativeDrama `json:"drama"`
+	Chapter   Chapter     `json:"chapter"`
+	Index     int         `json:"index"`
+	Quality   int         `json:"quality"`
+	Session   string      `json:"session"`
+	Sequence  int64       `json:"sequence"`
+	Force     bool        `json:"force"`
 	// BypassCache（0.8.30）只由播放失败重试的 `resolveFresh` 带上：把这一集
 	// 在进程内的红果片源短缓存作废，强制重新问上游。与 Force 分开 ——
 	// Force 是 resolveOnline / 目录刷新的「别用已下载本地文件 / 别用目录缓存」，
@@ -582,6 +586,10 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return map[string]int{"added": added}, err
 	case "controlDownloads":
 		return true, engine.downloads.control(input.JobID, input.Command)
+	case "finalizeDownload":
+		// 0.8.47：Dart 侧把 HLS 分片合并成 media.mp4 后，在这里替换记录并清理分片。
+		job, err := engine.downloads.finalizeMedia(input.JobID, input.ExpectedVersions[input.JobID], input.LeaseHeld)
+		return map[string]any{"job": job}, err
 	case "localPlayback":
 		plan, _, err := engine.downloads.localPlan(input.Drama.ID, input.Index)
 		return plan, err
