@@ -2,28 +2,28 @@
   "version": 1,
   "ttlSeconds": 21600,
   "latest": {
-    "version": "0.8.46",
-    "build": 128,
-    "tag": "v0.8.46",
-    "notes": "0.8.46 · 检查更新不再卡 GitHub + 下载可存公共媒体目录 + 开屏光晕对齐",
+    "version": "0.8.47",
+    "build": 129,
+    "tag": "v0.8.47",
+    "notes": "0.8.47 · 下载完成自动合并为 MP4 + 开屏还原文字只调图标 + 弹幕不再拖累播放",
     "assets": [
       {
         "abi": "all",
-        "name": "zhenguojianTV-0.8.46+128-all.apk",
-        "size": 73280176,
-        "sha256": "b5e5114bb47ce2f8e27815bf13b335ceb3cbd1649a13e9c267099d273bca1540"
+        "name": "zhenguojianTV-0.8.47+129-all.apk",
+        "size": 73306189,
+        "sha256": "c13a526e10f0ce1d3a0f33cc5bd4ed91bf2ebcfc6aaabffb3c1f7f69b7779446"
       },
       {
         "abi": "arm64-v8a",
-        "name": "zhenguojianTV-0.8.46+128-arm64-v8a.apk",
-        "size": 33172785,
-        "sha256": "89808f7a323d2f7f37d9e9d8f6a7469bd732f30ae4dcffb8595441f6340d197e"
+        "name": "zhenguojianTV-0.8.47+129-arm64-v8a.apk",
+        "size": 33188507,
+        "sha256": "796e199dcfa643c3fa736428f986d6aceea17ac2e080d5de61a92aa88bd06edc"
       },
       {
         "abi": "armeabi-v7a",
-        "name": "zhenguojianTV-0.8.46+128-armeabi-v7a.apk",
-        "size": 41744220,
-        "sha256": "ea0d5ff23d3dfd2a356de70cc703a8397844f8291ee5caa861620dbdf7ae9098"
+        "name": "zhenguojianTV-0.8.47+129-armeabi-v7a.apk",
+        "size": 41754530,
+        "sha256": "82d8e131c5751d1ef9f2c495c91f47130da3e81b95d8513b65fe9d5a362534a5"
       }
     ]
   },
