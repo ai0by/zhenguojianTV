@@ -61,6 +61,8 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = hemaSiteBaseURL
 	case sourceJinguo:
 		fallback = jinguoSiteBaseURL
+	case sourceAI2048:
+		fallback = ai2048SiteBaseURL
 	case sourceHuaguo:
 		fallback = huaguoBaseURL
 	case sourceWangguo:
@@ -118,6 +120,8 @@ func providerSourceForURL(raw string) string {
 		return sourceHema
 	case host == "jinguoduanju.app" || host == "www.jinguoduanju.app":
 		return sourceJinguo
+	case host == "2048ai.vip" || host == "www.2048ai.vip":
+		return sourceAI2048
 	case maccmsMirrorHost(host):
 		// 苹果CMS 采集站（花果 / 网果 / 发果 / 伍果），域名都登记在
 		// maccmsProfiles 里，加站只需要改那一张表。
@@ -279,6 +283,15 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	if chapter.Source == sourceJinguo && strings.HasPrefix(chapter.VideoURL, "jinguo-play://") {
 		var err error
 		media, err = d.resolveJinguoPlayback(ctx, task)
+		if err != nil {
+			return providerMedia{}, err
+		}
+	}
+	// 2048AI（2026-12）：详情里存 2048ai-play://<集号> 占位，播放时
+	// 重新拉详情换新鲜的 m3u8 路径再经解码代理改写。
+	if chapter.Source == sourceAI2048 && strings.HasPrefix(chapter.VideoURL, "2048ai-play://") {
+		var err error
+		media, err = d.resolveAI2048Playback(ctx, task)
 		if err != nil {
 			return providerMedia{}, err
 		}

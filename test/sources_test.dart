@@ -190,6 +190,18 @@ void main() {
     expect(jinguo.pagedSearch, isTrue);
   });
 
+  // 2026-12：2048AI 成人向 AI 短剧。归黑洞源（默认不展示），
+  // 可搜索、可分页，历史记录里的 2048ai: 也能认出来。
+  test('2048ai source is registered as a blackhole source', () {
+    expect(SourceSite.isAvailable('2048ai'), isTrue);
+    expect(SourceSite.isBlackhole('2048ai'), isTrue);
+    expect(SourceSite.isHidden('2048ai'), isFalse);
+    final ai2048 = SourceSite.byId('2048ai');
+    expect(ai2048.name, '2048AI');
+    expect(ai2048.onlineSearch, isTrue);
+    expect(ai2048.pagedSearch, isTrue);
+  });
+
   // 0.8.25：接入两个番剧站（MX动漫 / 囧次元），并把青空隐藏。
   //
   // 青空的隐藏走 [SourceSite.hiddenIds]（与黑洞同一处过滤），**不能**塞进

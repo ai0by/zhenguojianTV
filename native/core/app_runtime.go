@@ -827,6 +827,18 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		result.HasMore = more
 		return result, nil
 	}
+	// 2048AI（2026-12）：搜索走 /search?contentType=drama，与目录同一套 JSON。
+	if query != "" && source == sourceAI2048 {
+		items, more, err := d.fetchAI2048CatalogPage(ctx, page, "", query)
+		if err != nil {
+			return result, err
+		}
+		for _, drama := range items {
+			result.Items = append(result.Items, nativeNormalize(drama))
+		}
+		result.HasMore = more
+		return result, nil
+	}
 	if query != "" {
 		if profile, found := maccmsProfileFor(source); found && profile.SearchURL != nil {
 			items, more, err := d.fetchMaccmsCatalogPage(ctx, source, page, query)
@@ -938,6 +950,8 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		items, result.HasMore, err = d.fetchHemaCatalogPage(ctx, page, category, "")
 	case sourceJinguo:
 		items, result.HasMore, err = d.fetchJinguoCatalogPage(ctx, page, category, "")
+	case sourceAI2048:
+		items, result.HasMore, err = d.fetchAI2048CatalogPage(ctx, page, category, "")
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
 		items, result.HasMore, err = d.fetchMaccmsCatalogPage(ctx, source, page, "")
@@ -1008,6 +1022,8 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchHemaDetail(ctx, sourceID)
 	case sourceJinguo:
 		raw, chapters, err = engine.downloader.fetchJinguoDetail(ctx, sourceID)
+	case sourceAI2048:
+		raw, chapters, err = engine.downloader.fetchAI2048Detail(ctx, sourceID)
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
 		raw, chapters, err = engine.downloader.fetchMaccmsDetail(ctx, source, sourceID)

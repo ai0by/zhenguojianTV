@@ -264,13 +264,14 @@ func nativeDecodeCover(data []byte) []byte {
 			}
 		}
 	}
-	plain := append([]byte(nil), data...)
-	key := []byte("2019ysapp7527")
-	for index := 0; index < min(100, len(plain)); index++ {
-		plain[index] ^= key[index%len(key)]
-	}
-	if nativeIsCoverImage(plain) {
-		return plain
+	for _, key := range [][]byte{[]byte("2019ysapp7527"), []byte("2020-zq3-888")} {
+		plain := append([]byte(nil), data...)
+		for index := 0; index < min(100, len(plain)); index++ {
+			plain[index] ^= key[index%len(key)]
+		}
+		if nativeIsCoverImage(plain) {
+			return plain
+		}
 	}
 	return data
 }
