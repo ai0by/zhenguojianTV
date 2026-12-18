@@ -25,8 +25,8 @@ import (
 // 而是从当前 Nuxt chunk 动态发现并短时缓存，避免站点重新构建后失效。
 const (
 	sourceYeguo       = "yeguo"
-	yeguoBaseURL      = "https://blue.ekzhadks.cc"
-	yeguoAPIBaseURL   = "https://api.ekzhadks.cc"
+	yeguoBaseURL      = "https://22e8d4.jihhwozu.cc"
+	yeguoAPIBaseURL   = "https://api.jihhwozu.cc"
 	yeguoPageSize     = 20
 	yeguoCryptoTTL    = 30 * time.Minute
 	yeguoMaxChunkScan = 96
@@ -40,11 +40,24 @@ const (
 	yeguoCryptoRetryBackoff    = 20 * time.Second
 )
 
-// 0.8.9：原来还有 ygdj16.com 与 hoamqvgal.cc。实测这两个已不可用——
-// ygdj16.com 一律返回反爬挑战页（<meta name="style-origin"> + Base64 脚本），
-// hoamqvgal.cc 直接 EOF。四个域名一起竞速时，坏镜像有约一半概率"赢"，
-// 密钥发现因此 3/5 失败，整个站源时好时坏。留两个能用的即可。
+// 0.8.48：野果 2026-12 换了新一代域名（jihhwozu.cc）。这批域名国内直连 200，
+// 旧的 ekzhadks.cc / yeguodj.com 只有走代理才通。页面镜像和 API 是两套域名：
+// API 在 api.jihhwozu.cc，旧 api.ekzhadks.cc 放在池尾兜底。
+var yeguoAPIBaseMirrors = []string{
+	yeguoAPIBaseURL,
+	"https://api.ekzhadks.cc",
+}
+
+// 0.8.48：新增 22e8d4.jihhwozu.cc / as.jihhwozu.cc（直连可用，与旧站同构、
+// 同一套 AES key/iv，接口数据一致）。旧的 blue.ekzhadks.cc / yeguodj.com 留在
+// 池尾兜底（本机直连 RST，但用户网络下可能仍可用）。
+//
+// 0.8.9 记录：更早的 ygdj16.com / hoamqvgal.cc 已不可用——ygdj16.com 返回反爬
+// 挑战页（<meta name="style-origin"> + Base64 脚本），hoamqvgal.cc 已变成「51短剧
+// 入口」SEO 页。不要再加回来。
 var yeguoBaseMirrors = []string{
+	"https://22e8d4.jihhwozu.cc",
+	"https://as.jihhwozu.cc",
 	"https://blue.ekzhadks.cc",
 	"https://yeguodj.com",
 }
@@ -551,36 +564,56 @@ func (d *Downloader) yeguoAPICall(ctx context.Context, endpoint string, extras m
 	for key, value := range extras {
 		form.Set(key, value)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(yeguoAPIBaseURL, "/")+endpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, err
+	// 0.8.48：API 域名也做了候选兜底（新一代 api.jihhwozu.cc 直连优先，
+	// 旧的 api.ekzhadks.cc 兜底）。以前写死旧域名，直连网络下每次目录/取流都失败。
+	origin := d.providerBaseURL(sourceYeguo)
+	var (
+		body       []byte
+		statusCode int
+		lastErr    error
+	)
+	for _, apiBase := range yeguoAPIBaseMirrors {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(apiBase, "/")+endpoint, strings.NewReader(form.Encode()))
+		if reqErr != nil {
+			lastErr = reqErr
+			continue
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Referer", origin+"/")
+		req.Header.Set("User-Agent", userAgent)
+		resp, reqErr := d.doCatalogRequestWithTimeout(req, 20*time.Second)
+		if reqErr != nil {
+			lastErr = reqErr
+			continue
+		}
+		body, reqErr = io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
+		statusCode = resp.StatusCode
+		// 0.8.10：**读完立刻关掉 body**，把源级并发门还给限流器。
+		//
+		// 下面的 `decryptYeguoData` 在密钥还没缓存时会触发密钥发现，而发现要再发
+		// HTTP 请求；限流器对同一个站源只允许 1 个并发请求，如果这里还占着门，
+		// 发现就在等自己 —— 一路等到发现超时，用户看到的是「野果整站不可用」。
+		// 实测：不预热时点播 27 秒后失败，预热后 1.8 秒拿到 m3u8。
+		resp.Body.Close()
+		if reqErr != nil {
+			lastErr = reqErr
+			continue
+		}
+		if len(body) > 4<<20 {
+			lastErr = fmt.Errorf("野果 API 响应过大")
+			continue
+		}
+		if statusCode < 200 || statusCode >= 300 {
+			lastErr = fmt.Errorf("野果 API HTTP %d", statusCode)
+			continue
+		}
+		lastErr = nil
+		break
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Origin", d.providerBaseURL(sourceYeguo))
-	req.Header.Set("Referer", d.providerBaseURL(sourceYeguo)+"/")
-	req.Header.Set("User-Agent", userAgent)
-	resp, err := d.doCatalogRequestWithTimeout(req, 20*time.Second)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
-	if err != nil {
-		return nil, err
-	}
-	// 0.8.10：**读完立刻关掉 body**，把源级并发门还给限流器。
-	//
-	// 下面的 `decryptYeguoData` 在密钥还没缓存时会触发密钥发现，而发现要再发
-	// HTTP 请求；限流器对同一个站源只允许 1 个并发请求，如果这里还占着门，
-	// 发现就在等自己 —— 一路等到发现超时，用户看到的是「野果整站不可用」。
-	// 实测：不预热时点播 27 秒后失败，预热后 1.8 秒拿到 m3u8。
-	resp.Body.Close()
-	if len(body) > 4<<20 {
-		return nil, fmt.Errorf("野果 API 响应过大")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("野果 API HTTP %d", resp.StatusCode)
+	if lastErr != nil {
+		return nil, lastErr
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()

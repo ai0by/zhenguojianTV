@@ -13,9 +13,10 @@ import 'player_fixtures.dart';
 
 void main() {
   Future<LocalStore> store() async {
-    // 0.8.15 第二批：黄豆属于「黑洞」站源，默认不展示；
-    // 本用例要切到黄豆验证 VIP 过滤，先把它打开。
-    SharedPreferences.setMockInitialValues({'blackhole': true});
+    // 0.9.0：普通/黑洞互斥作用域，默认普通。这里保持默认（不预置作用域）：
+    // 首屏要断言红果的「测试短剧」，而红果属于普通作用域；黄豆在黑洞作用域，
+    // 用例里点「切换到黑洞站源」进去。
+    SharedPreferences.setMockInitialValues(const <String, Object>{});
     return LocalStore(await SharedPreferences.getInstance());
   }
 
@@ -43,7 +44,19 @@ void main() {
       expect(find.byTooltip('VIP：隐藏'), findsNothing);
       expect(find.text('测试短剧'), findsOneWidget);
       if (allSourcesEnabled) {
+        // 0.9.0：黄豆在黑洞作用域，先点弹窗里的切换按钮过去。
         await tester.tap(find.byKey(const ValueKey('source-switch')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('source-sheet-scope')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('scope-confirm')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('blackhole-password')),
+          'github-zhenguojianTV',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('blackhole-submit')));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('source-sheet-clear')));
         await tester.pumpAndSettle();
@@ -59,11 +72,42 @@ void main() {
         expect(find.text('会员测试剧'), findsOneWidget);
         await tester.tap(find.byTooltip('VIP：显示'));
         await tester.pumpAndSettle();
+        // 后续断言要回到红果（「测试短剧」）的详情，先切回普通作用域。
+        await tester.tap(find.byKey(const ValueKey('source-switch')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('source-sheet-scope')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('scope-confirm')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('source-sheet-clear')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('红果'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('source-sheet-confirm')));
+        await tester.pumpAndSettle();
+        // 0.9.0：切回普通作用域后应当只剩红果那批。
+        // 注意列表里可能有多个「测试短剧」文本（舞台标题 + 卡片标题）：
+        // 0.9.0 起分类/舞台在首帧固定下来，轮播会稳定地同时渲染剧名。
+        expect(find.text('测试短剧'), findsWidgets);
       } else {
         expect(find.text('黄豆'), findsNothing);
+        // 红果鉴分发线里没有黑洞站源：既没有 VIP 过滤入口，黄豆那部
+        // 「会员测试剧」也不在允许的站源里，压根不会出现。
+        expect(find.byTooltip('VIP：隐藏'), findsNothing);
+        expect(find.byTooltip('VIP：显示'), findsNothing);
+        expect(find.text('会员测试剧'), findsNothing);
       }
-      expect(find.text('会员测试剧'), findsNothing);
-      await tester.tap(find.text('测试短剧'));
+      // 0.9.0：VIP 过滤是**黄豆自己的能力**，离开黄豆分组就不再隐藏会员剧
+      // （红果等普通站源没有这个开关）。这条断言只在黄豆作用域里成立，
+      // 所以放在上面那个分支里，不再跨作用域统一断言。
+      // 0.9.0：舞台首帧固定后，同一部剧的名字会同时出现在轮播大标题和
+      // 卡片标题上；大标题不可点，取字号 14 的那张卡片标题。
+      final card = find.byWidgetPredicate(
+        (w) => w is Text && w.data == '测试短剧' && w.style?.fontSize == 14,
+      );
+      await tester.ensureVisible(card);
+      await tester.pumpAndSettle();
+      await tester.tap(card);
       await tester.pumpAndSettle();
       expect(repository.detailCalls, 1);
       expect(find.byKey(const ValueKey('episode-2')), findsOneWidget);
@@ -173,6 +217,53 @@ void main() {
     expect(find.text('合成网络错误'), findsNothing);
     expect(find.text('暂时无法加载'), findsNothing);
     expect(repository.requests, ['hongguo']);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('scope switch can toggle back and forth inside one source sheet', (
+    tester,
+  ) async {
+    if (!allSourcesEnabled) return;
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final repository = FixtureRepository();
+    final local = await store();
+    addTearDown(local.dispose);
+    await tester.pumpWidget(catalogApp(repository, local));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('source-switch')));
+    await tester.pumpAndSettle();
+    // 普通 → 黑洞：首次要口令。
+    await tester.tap(find.byKey(const ValueKey('source-sheet-scope')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('scope-confirm')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('blackhole-password')),
+      SourceSite.blackholePassword,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('blackhole-submit')));
+    await tester.pumpAndSettle();
+    expect(find.text('切换到普通站源'), findsOneWidget);
+    // 黑洞 → 普通：同一个弹窗内要能切回去（0.9.0 曾卡住：目标按存档作用域算）。
+    await tester.tap(find.byKey(const ValueKey('source-sheet-scope')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('scope-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.text('切换到黑洞站源'), findsOneWidget);
+    expect(find.byKey(const ValueKey('blackhole-password')), findsNothing);
+    // 再切回黑洞：已解锁过，不再问口令。
+    await tester.tap(find.byKey(const ValueKey('source-sheet-scope')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('scope-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.text('切换到普通站源'), findsOneWidget);
+    expect(find.byKey(const ValueKey('blackhole-password')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('source-sheet-cancel')));
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 

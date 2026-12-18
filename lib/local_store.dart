@@ -115,24 +115,50 @@ class LocalStore extends ChangeNotifier {
   bool allowsSource(String source) =>
       !locked && SourceSite.isAvailable(source) && profile.allows(source);
 
-  /// 「黑洞」开关（0.8.15 第二批）：默认关闭。
+  /// 站源作用域（0.9.0）：普通 / 黑洞，**互斥**，默认普通。
   ///
-  /// 关闭时黄豆 / 黄剧 / 黄果 / 51 / 野果这几站**不出现在站源列表**里，
-  /// 首页站源弹窗、站源管理、目录抓取都跟着少这一批。
+  /// 取代 [blackholeEnabled] 布尔开关：打开黑洞时**只**展示黑洞站源，
+  /// 切回普通时**只**展示普通站源，两批不再混在同一个列表里。
   /// 只影响"展示"，不影响权限判定（[allowsSource] 保持原样）：
   /// 已经下载好的、历史记录里的黑洞剧集照常能播。
-  bool get blackholeEnabled => !locked && (_bool(_key('blackhole')) ?? false);
+  ///
+  /// 老存档（存的是 `blackhole: true/false`）在 [_scopeId] 里兼容读取，
+  /// 首次写入新键后自然迁移。
+  SourceScope get sourceScope =>
+      locked ? SourceScope.normal : SourceScope.parse(_scopeId);
 
-  /// 当前**可展示**的站源：权限放行 + 黑洞开关过滤 + 已隐藏站源过滤。
+  /// 当前作用域的落盘值：优先新键 `sourceScope`，回退老布尔键 `blackhole`。
+  String? get _scopeId {
+    final stored = _string(_key('sourceScope'));
+    if (stored != null) return stored;
+    final legacy = _bool(_key('blackhole'));
+    if (legacy == null) return null;
+    return legacy ? SourceScope.blackhole.id : SourceScope.normal.id;
+  }
+
+  /// 是否已经用口令解过一次锁（0.9.0）。
+  ///
+  /// 用户要求「输入过口令后不再反复输入」：这里落一个独立的布尔位，
+  /// 和当前作用域分开存 —— 这样切回普通站源时黑洞的解锁状态不丢，
+  /// 下次再切进去就不用重新输口令了。
+  bool get scopeUnlocked => _bool(_key('scopeUnlocked')) ?? false;
+
+  /// 已废弃（0.9.0），仅为兼容旧调用方保留：等价 `sourceScope == blackhole`。
+  bool get blackholeEnabled => sourceScope == SourceScope.blackhole;
+
+  /// 当前**可展示**的站源：权限放行 + 作用域过滤 + 已隐藏站源过滤。
   ///
   /// 0.8.25：青空（sorani）进了 [SourceSite.hiddenIds]（见
   /// [SourceSite.displayValues]），只是不出现在站源列表 / 首页弹窗 /
   /// 目录抓取里；[allowsSource] 保持原样，老存档里指向它的历史记录与
   /// 已下载剧集照常能播。
-  List<SourceSite> get sources => SourceSite.displayValues
-      .where((site) => allowsSource(site.id))
-      .where((site) => blackholeEnabled || !SourceSite.isBlackhole(site.id))
-      .toList();
+  List<SourceSite> get sources {
+    final blackhole = sourceScope == SourceScope.blackhole;
+    return SourceSite.displayValues
+        .where((site) => allowsSource(site.id))
+        .where((site) => SourceSite.isBlackhole(site.id) == blackhole)
+        .toList();
+  }
 
   void _loadLibrary() {
     _lanDocumentCache = null;
@@ -482,19 +508,35 @@ class LocalStore extends ChangeNotifier {
   /// 弹幕开关（0.8.11）。
   Future<void> setDanmakuEnabled(bool value) =>
       _setting(_key('danmakuEnabled'), value);
-  /// 「黑洞」站源开关（0.8.15 第二批）。
-  Future<void> setBlackholeEnabled(bool value) =>
-      _setting(_key('blackhole'), value);
+  /// 切换站源作用域（0.9.0）：普通 ↔ 黑洞，可反复切换。
+  ///
+  /// 切进黑洞时把 [scopeUnlocked] 一起落盘（口令校验由调用方先做），
+  /// 切回普通只改作用域、不动解锁位 —— 下次再切进来就不用重输口令。
+  Future<void> setSourceScope(SourceScope scope) async {
+    if (scope == SourceScope.blackhole) {
+      await _setting(_key('scopeUnlocked'), true);
+    }
+    await _setting(_key('sourceScope'), scope.id);
+  }
 
-  /// 用口令解锁黑洞站源（0.8.16）：口令对了才落盘，返回是否解开。
+  /// 用口令解锁黑洞站源并切过去（0.8.16 / 0.9.0）：口令对了才落盘。
   ///
   /// 只是挡住误触，不是权限判定 —— 和 [allowsSource] 无关，
   /// 所以历史 / 已下载里的黑洞剧集一直都能播。
+  /// 返回是否解开（口令错 = false，作用域不动）。
   Future<bool> unlockBlackhole(String password) async {
     if (password.trim() != SourceSite.blackholePassword) return false;
-    await setBlackholeEnabled(true);
+    await setSourceScope(SourceScope.blackhole);
     return true;
   }
+
+  /// 已废弃（0.9.0）：保留给旧调用方，语义是"切到普通 / 黑洞"。
+  ///
+  /// 注意 `true` = 黑洞**不检查口令**，只供内部迁移与测试使用；
+  /// 用户入口必须走 [unlockBlackhole]。
+  Future<void> setBlackholeEnabled(bool value) => setSourceScope(
+    value ? SourceScope.blackhole : SourceScope.normal,
+  );
   Future<void> setHideVip(bool value) => _setting(_key('hideVip'), value);
   Future<void> setSource(String value) {
     if (!allowsSource(value)) return Future.error(StateError('当前用户没有此站源权限'));
@@ -921,6 +963,17 @@ class LocalStore extends ChangeNotifier {
             'discoverSections': jsonDecode(
               _string(_key('discoverSections', profile.id)) ?? '[]',
             ),
+            // 0.9.0：站源作用域也要备份 —— 否则恢复备份后黑洞解锁状态
+            // 和当前作用域会凭空重置，用户得重新输口令。
+            'sourceScope':
+                _string(_key('sourceScope', profile.id)) ??
+                // 老存档里只有布尔键，按它推断一次。
+                ((_bool(_key('blackhole', profile.id)) ?? false)
+                    ? SourceScope.blackhole.id
+                    : SourceScope.normal.id),
+            'scopeUnlocked':
+                _bool(_key('scopeUnlocked', profile.id)) ??
+                (_bool(_key('blackhole', profile.id)) ?? false),
           },
       },
     });
@@ -1048,6 +1101,17 @@ class LocalStore extends ChangeNotifier {
         _key('discoverSections', profile.id): jsonEncode(
           library['discoverSections'] ?? [],
         ),
+        // 0.9.0 站源作用域：老备份里没有这两项，缺省按「普通 + 未解锁」恢复，
+        // 和 0.9.0 的默认行为一致；只有旧布尔 `blackhole: true` 时按它推断。
+        _key('sourceScope', profile.id): SourceScope.parse(
+          (library['sourceScope'] as String?) ??
+              (library['blackhole'] == true
+                  ? SourceScope.blackhole.id
+                  : null),
+        ).id,
+        _key('scopeUnlocked', profile.id):
+            library['scopeUnlocked'] == true ||
+            library['blackhole'] == true,
       });
     }
     await _commit(values, replace: true);

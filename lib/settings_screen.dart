@@ -148,17 +148,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  /// 口令解锁黑洞站源（0.8.16）：口令不对就留在弹窗里提示，不会误开。
-  Future<void> _unlockBlackhole() async {
-    final unlocked = await showDialog<bool>(
-      context: context,
-      builder: (_) =>
-          _BlackholePasswordDialog(onSubmit: widget.store.unlockBlackhole),
-    );
-    if (unlocked != true || !mounted) return;
-    setState(() => _message = '已开启黑洞站源：黄豆、黄剧、黄果、51、野果已加入站源列表。');
-  }
-
+  /// 0.9.0：黑洞站源改由首页站源弹窗切换，设置页不再有入口，
+  /// 原来这里调用的 `_unlockBlackhole` 一并删除。
   Future<void> _backup(bool restore) async {
     setState(() {
       _busy = true;
@@ -299,37 +290,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         () => widget.store.setTvCompatMode(value),
                       ),
               ),
-              // 黑洞站源（0.8.15 第二批加开关，0.8.16 改成口令解锁）。
-              //
-              // 默认关闭：黄豆 / 黄剧 / 黄果 / 51 / 野果这几站要**输对口令**
-              // 才出现在站源列表里，免得普通用户随手点开。开启后可以直接
-              // 关掉，不用再输口令（口令只挡"开"这个方向）。
-              if (widget.store.blackholeEnabled)
-                SwitchListTile(
-                  key: const ValueKey('setting-blackhole'),
-                  value: true,
-                  secondary: const Icon(Icons.blur_on_rounded),
-                  title: const Text('黑洞站源'),
-                  subtitle: const Text(
-                    '已开启：黄豆、黄剧、黄果、51、野果已在站源列表里。'
-                    '关闭后它们只是不再展示，已下载的剧集照常能播。',
-                  ),
-                  onChanged: _busy
-                      ? null
-                      : (value) => saveUserChange(
-                          context,
-                          () => widget.store.setBlackholeEnabled(value),
-                        ),
-                )
-              else
-                ListTile(
-                  key: const ValueKey('setting-blackhole'),
-                  leading: const Icon(Icons.lock_outline_rounded),
-                  title: const Text('黑洞站源'),
-                  subtitle: const Text('默认不展示黄豆、黄剧、黄果、51、野果，需输入口令开启'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: _busy ? null : _unlockBlackhole,
-                ),
+              // 0.9.0：黑洞站源入口从设置页**移除**，改由首页站源弹窗里
+              // 的切换按钮统一处理（普通 ↔ 黑洞互斥作用域）。这里不再留开关。
               ListTile(
                 leading: const Icon(Icons.people_outline),
                 title: const Text('用户管理'),
@@ -504,23 +466,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
   );
 }
 
-/// 黑洞站源的口令弹窗（0.8.16）。
+/// 黑洞站源的口令弹窗（0.8.16 / 0.9.0）。
 ///
+/// 0.9.0 起入口从设置页挪到首页站源弹窗的切换按钮上，只在**第一次**
+/// 切进黑洞时弹；切回普通、再切回来都不再问。
 /// 口令错了就留在弹窗里提示，不关窗、不落盘 —— 关窗只在 [onSubmit]
 /// 返回 true 时发生。口令本身是客户端常量（`SourceSite.blackholePassword`），
 /// 只用来挡误触，不是安全边界。
-class _BlackholePasswordDialog extends StatefulWidget {
-  const _BlackholePasswordDialog({required this.onSubmit});
+class BlackholePasswordDialog extends StatefulWidget {
+  const BlackholePasswordDialog({super.key, required this.onSubmit});
 
   /// 校验并落盘：口令对返回 true。
   final Future<bool> Function(String password) onSubmit;
 
   @override
-  State<_BlackholePasswordDialog> createState() =>
+  State<BlackholePasswordDialog> createState() =>
       _BlackholePasswordDialogState();
 }
 
-class _BlackholePasswordDialogState extends State<_BlackholePasswordDialog> {
+class _BlackholePasswordDialogState extends State<BlackholePasswordDialog> {
   final _controller = TextEditingController();
   String? _error;
   bool _checking = false;
@@ -558,12 +522,12 @@ class _BlackholePasswordDialogState extends State<_BlackholePasswordDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('开启黑洞站源'),
+    title: const Text('切换到黑洞站源'),
     content: Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('开启后站源列表会多出黄豆、黄剧、黄果、51、野果这五站。请输入口令：'),
+        const Text('请输入口令：'),
         const SizedBox(height: 12),
         TextField(
           key: const ValueKey('blackhole-password'),
@@ -589,7 +553,7 @@ class _BlackholePasswordDialogState extends State<_BlackholePasswordDialog> {
       FilledButton(
         key: const ValueKey('blackhole-submit'),
         onPressed: _checking ? null : _submit,
-        child: const Text('开启'),
+        child: const Text('切换'),
       ),
     ],
   );

@@ -377,3 +377,88 @@ func (engine *nativeEngine) saveDetailMetadata(drama nativeDrama) error {
 	}
 	return nil
 }
+
+// absorbDramas 把「目录以外」顺带拿到的剧集条目（搜索结果 / 排行榜 /
+// 详情元数据）并进本地剧库缓存，让它们也能被轮播、排序、本地筛选用上
+// （0.9.0，用户要求：搜索与排行榜结果自动纳入缓存）。
+//
+// 与 saveCatalogCache 的区别很明确：
+//   - 这里**不动** catalogStates 的 Page / HasMore / UpdatedAt ——
+//     翻页状态属于"目录流"，搜索和榜单不是它的一部分，乱动会让首页
+//     目录误以为已经翻到第 N 页；
+//   - 仍然沿用 mergeNativeDrama 做**字段级合并**：新数据里有的字段覆盖旧值
+//     （热度、标签、上线日期本来就是我们要刷新的），空字段回填旧值。
+//
+// 返回被刷新过字段的条目数，供调用方判断要不要通知 UI。
+func (engine *nativeEngine) absorbDramas(source string, items []nativeDrama) (changed int, err error) {
+	source = canonicalProviderSource(source)
+	if source == "" || len(items) == 0 {
+		return 0, nil
+	}
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	previous := engine.catalogs[source]
+	index := make(map[string]int, len(previous))
+	for position, drama := range previous {
+		index[drama.ID] = position
+	}
+	fresh := make([]nativeDrama, 0, len(items))
+	for _, item := range items {
+		item = migrateNativeDrama(item)
+		if item.ID == "" || sourceFromDramaID(item.ID) != source {
+			continue
+		}
+		if position, found := index[item.ID]; found {
+			merged := mergeNativeDrama(previous[position], item)
+			if nativeDramaEqual(previous[position], merged) {
+				continue
+			}
+			previous[position] = merged
+			changed++
+			continue
+		}
+		index[item.ID] = len(previous) + len(fresh)
+		fresh = append(fresh, item)
+		changed++
+	}
+	if changed == 0 {
+		return 0, nil
+	}
+	engine.catalogs[source] = append(append([]nativeDrama{}, previous...), fresh...)
+	return changed, engine.writeCatalogDiskLocked()
+}
+
+// nativeDramaEqual 只比"用户能看到 / 筛选会用到"的字段。
+//
+// 用 == 直接比结构体的话，Tags 是切片没法比；全字段逐个比又太啰嗦。
+// 这里只覆盖会随远程刷新变化的那些字段，够用来判断"要不要落盘"。
+func nativeDramaEqual(first, second nativeDrama) bool {
+	if first.Heat != second.Heat || first.Views != second.Views ||
+		first.OnlineDate != second.OnlineDate || first.ReleaseStatus != second.ReleaseStatus ||
+		first.Title != second.Title || first.Cover != second.Cover ||
+		first.Episodes != second.Episodes || first.Category != second.Category ||
+		first.Description != second.Description || first.SourceID != second.SourceID {
+		return false
+	}
+	if len(first.Tags) != len(second.Tags) {
+		return false
+	}
+	for position := range first.Tags {
+		if first.Tags[position] != second.Tags[position] {
+			return false
+		}
+	}
+	return true
+}
+
+// cacheHongguoSearch 把红果搜索结果并进本地剧库（0.9.0）。
+//
+// 搜出来的条目大多只有标题/封面/集数，标签与热度要等详情元数据补；
+// 但"先入缓存"这步很关键 —— 用户搜到即收藏/播放，下次不联网也能在
+// 本地筛选里找到它。
+func (engine *nativeEngine) cacheHongguoSearch(result *nativeCatalogResult) {
+	if result == nil || len(result.Items) == 0 {
+		return
+	}
+	_, _ = engine.absorbDramas(sourceHongguo, result.Items)
+}

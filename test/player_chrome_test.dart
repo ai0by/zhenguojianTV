@@ -1,4 +1,3 @@
-import 'package:duanju_app/app_build.dart';
 import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/models.dart';
 import 'package:duanju_app/settings_screen.dart';
@@ -62,7 +61,7 @@ void main() {
     expect(find.byTooltip('返回'), findsNothing);
   });
 
-  testWidgets('设置页：黑洞站源默认关闭，要口令才能开，关掉不用口令', (tester) async {
+  testWidgets('设置页不再有黑洞站源入口（0.9.0 移到首页站源弹窗）', (tester) async {
     tester.view.physicalSize = const Size(420, 880);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -78,53 +77,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(store.blackholeEnabled, isFalse);
-    final tile = find.byKey(const ValueKey('setting-blackhole'));
-    expect(tile, findsOneWidget);
-
-    // 默认是「上锁」的入口：点开是口令弹窗，而不是直接把开关拨开。
-    await tester.ensureVisible(tile);
-    await tester.pumpAndSettle();
-    await tester.tap(tile);
-    await tester.pumpAndSettle();
-    final field = find.byKey(const ValueKey('blackhole-password'));
-    expect(field, findsOneWidget);
-
-    // 口令错：留在弹窗里提示，不关窗、不落盘。
-    await tester.enterText(field, 'wrong-password');
-    await tester.tap(find.byKey(const ValueKey('blackhole-submit')));
-    await tester.pumpAndSettle();
-    expect(find.text('口令不正确，请重试'), findsOneWidget);
-    expect(field, findsOneWidget);
-    expect(store.blackholeEnabled, isFalse);
-
-    // 口令对：弹窗关掉，开关落盘（写盘是异步队列，多泵几帧）。
-    await tester.enterText(field, SourceSite.blackholePassword);
-    await tester.tap(find.byKey(const ValueKey('blackhole-submit')));
-    for (var i = 0; i < 20 && !store.blackholeEnabled; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
-    await tester.pumpAndSettle();
-    expect(store.blackholeEnabled, isTrue);
-    expect(find.byKey(const ValueKey('blackhole-password')), findsNothing);
-    if (allSourcesEnabled) {
-      // 打开后黑洞站源回到可展示列表（红果鉴只有红果，不参与这条断言）。
-      // 基准用 `displayValues`：青空已隐藏，不进可展示列表。
-      expect(store.sources.map((site) => site.id), contains('huangdou'));
-      expect(store.sources.length, SourceSite.displayValues.length);
-    }
-
-    // 关掉不需要口令：开关直接拨回去。
-    await tester.ensureVisible(tile);
-    await tester.pumpAndSettle();
-    await tester.tap(tile);
-    await tester.pumpAndSettle();
-    for (var i = 0; i < 20 && store.blackholeEnabled; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
-    expect(store.blackholeEnabled, isFalse);
-    if (allSourcesEnabled) {
-      expect(store.sources.map((site) => site.id), isNot(contains('huangdou')));
-    }
+    // 0.9.0：入口统一收到首页站源弹窗的切换按钮上，设置页这一条已经删掉。
+    // 留着它会出现两套口径（一个是开关、一个是互斥作用域），用户会困惑。
+    expect(find.byKey(const ValueKey('setting-blackhole')), findsNothing);
+    expect(find.text('黑洞站源'), findsNothing);
+    expect(store.sourceScope, SourceScope.normal);
   });
 }

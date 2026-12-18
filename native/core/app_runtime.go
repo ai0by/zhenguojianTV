@@ -734,6 +734,9 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		} else if entry.Limited && result.Warning == "" {
 			result.Warning = "已显示当前可获取的匹配结果，使用更完整的剧名可继续查找"
 		}
+		// 0.9.0：搜索结果自动纳入本地剧库缓存 —— 用户搜到就能在本地筛选
+		// （标签 / 热度）里找到它，下次不联网也在。
+		engine.cacheHongguoSearch(&result)
 		return result, nil
 	}
 	if query != "" && source == sourceHuangju {

@@ -83,6 +83,25 @@ func providerSourceForHost(host string) string {
 	return providerSourceOrigins.hosts[host]
 }
 
+// rememberProviderOriginHost 登记单个「主机 → 站源」映射。
+// 供运行时动态发现出来的线路域名使用（51 短剧每次下发的随机子域）。
+func rememberProviderOriginHost(host, source string) {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return
+	}
+	canonical := canonicalProviderSource(source)
+	if canonical == "" {
+		canonical = source
+	}
+	providerSourceOrigins.Lock()
+	if providerSourceOrigins.hosts == nil {
+		providerSourceOrigins.hosts = map[string]string{}
+	}
+	providerSourceOrigins.hosts[host] = canonical
+	providerSourceOrigins.Unlock()
+}
+
 // resetProviderMirrorCaches 清空进程级的远程镜像缓存与"域名 → 站源"映射。
 // 这两份缓存都是包级变量、TTL 一小时，会跨用例共享：前一个用例写入的镜像
 // 会改变后一个用例里 providerBaseURL / providerSourceForURL 的结果，导致
@@ -95,6 +114,7 @@ func resetProviderMirrorCaches() {
 	providerSourceOrigins.Lock()
 	providerSourceOrigins.hosts = nil
 	providerSourceOrigins.Unlock()
+	resetDuanju51Discovery()
 }
 
 func validProviderMirrorOrigin(raw string) string {
@@ -242,6 +262,13 @@ func (d *Downloader) providerBaseCandidates(ctx context.Context, source string, 
 	d.providerMu.Lock()
 	add(d.providerHosts[source])
 	d.providerMu.Unlock()
+	// 51 短剧的线路域名由官方配置随机下发，发现结果只读缓存（过期时后台刷新），
+	// 不阻塞当前请求；内置 CloudFront 兜底保证首次请求可用。
+	if canonicalProviderSource(source) == sourceDuanju51 {
+		for _, origin := range d.duanju51DiscoveredOrigins() {
+			add(origin)
+		}
+	}
 	if remote := d.remoteProviderMirrors(ctx); remote != nil {
 		for _, origin := range remote[source] {
 			add(origin)

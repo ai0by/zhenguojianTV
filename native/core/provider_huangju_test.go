@@ -105,3 +105,70 @@ func TestHuangjuCatalogAcceptsMatchingPage(t *testing.T) {
 		t.Fatal("第 3 页之后应还有下一页")
 	}
 }
+
+// 0.9.1：无代理时 api.huangju.net 的 TLS 握手会被按 SNI 重置，改连 CloudFront
+// 分发域、Host 头写真实域名即可正常拿到数据。
+func TestHuangjuAPICloudFrontUsesRealHostHeader(t *testing.T) {
+	withProviderMirrorCacheForTest(t, nil)
+	var gotURLHost, gotHost string
+	downloader := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		gotURLHost, gotHost = request.URL.Hostname(), request.Host
+		return sourceFixtureResponse(request, http.StatusOK, huangjuCatalogFixture(1, 1)), nil
+	})
+	downloader.cfg.HuangjuAPIURL = "https://" + huangjuAPICloudFrontHost
+	client := downloader.huangjuClient()
+	client.mu.Lock()
+	client.token = "test-token"
+	client.mu.Unlock()
+	if _, _, err := downloader.fetchHuangjuCatalogPage(context.Background(), 1, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if gotURLHost != huangjuAPICloudFrontHost {
+		t.Fatalf("应连接 CloudFront 分发域，实际 %q", gotURLHost)
+	}
+	if gotHost != "api.huangju.net" {
+		t.Fatalf("Host 头应还原成 api.huangju.net，实际 %q", gotHost)
+	}
+}
+
+func TestHuangjuMediaRewritesToCloudFrontWithHostOverride(t *testing.T) {
+	address := huangjuMediaAddress("https://video.huangju.net/hls/abc/index.m3u8")
+	if address != "https://"+huangjuMediaCloudFrontHost+"/hls/abc/index.m3u8" {
+		t.Fatalf("播放地址未改写到 CloudFront: %q", address)
+	}
+	headers := http.Header{}
+	headers.Add("Set-Cookie", "CloudFront-Policy=policy; Path=/")
+	headers.Add("Set-Cookie", "CloudFront-Signature=sig; Path=/")
+	headers.Add("Set-Cookie", "CloudFront-Key-Pair-Id=key; Path=/")
+	credentials, err := huangjuMediaCredentials(headers, address, "https://huangju.net", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if credentials.origin != "https://"+huangjuMediaCloudFrontHost {
+		t.Fatalf("凭证 origin 应是分发域: %q", credentials.origin)
+	}
+	request, err := http.NewRequest(http.MethodGet, address+"?x=1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := credentials.apply(request); err != nil {
+		t.Fatal(err)
+	}
+	if request.Host != "video.huangju.net" {
+		t.Fatalf("Host 头未还原成真实域名: %q", request.Host)
+	}
+	if !strings.Contains(request.Header.Get("Cookie"), "CloudFront-Policy=policy") {
+		t.Fatalf("未带上签名 Cookie: %q", request.Header.Get("Cookie"))
+	}
+}
+
+func TestHuangjuCoverRequestUsesCloudFrontHost(t *testing.T) {
+	request, err := http.NewRequest(http.MethodGet, "https://video.huangju.net/posters/yanyu/drama-3215.jpg", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyHuangjuVideoHost(request)
+	if request.URL.Host != huangjuMediaCloudFrontHost || request.Host != "video.huangju.net" {
+		t.Fatalf("封面请求未改写到 CloudFront: url=%q host=%q", request.URL.Host, request.Host)
+	}
+}

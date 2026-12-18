@@ -17,7 +17,11 @@ class LocalSnapshot {
     'source',
     'multiSources',
     'hideVip',
-    // 0.8.15 第二批：「黑洞」站源开关（每个用户各自一份）。
+    // 0.8.15 第二批：「黑洞」站源作用域（每个用户各自一份）。
+    // 0.9.0 起 `sourceScope`（'normal'/'blackhole' 字符串）+ `scopeUnlocked`
+    // （布尔）取代旧的 `blackhole` 布尔；旧键保留在名单里只为兼容老存档读取。
+    'sourceScope',
+    'scopeUnlocked',
     'blackhole',
     'playback',
     'precache',
@@ -47,7 +51,7 @@ class LocalSnapshot {
       globalKeys.contains(key) ||
       libraryKeys.contains(key) ||
       RegExp(
-        r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|followStates|mediaHistory|source|multiSources|hideVip|blackhole|playback|precache|downloadPreferences|catalogView|recentSearches|discoverSections|lanRecords|lanSettings|lanReceipts)$',
+        r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|followStates|mediaHistory|source|multiSources|hideVip|sourceScope|scopeUnlocked|blackhole|playback|precache|downloadPreferences|catalogView|recentSearches|discoverSections|lanRecords|lanSettings|lanReceipts)$',
       ).hasMatch(key);
 
   Map<String, Object> get values => Map.of(_values);
@@ -80,8 +84,10 @@ class LocalSnapshot {
     for (final entry in values.entries) {
       final boolean = {
         'hideVip',
-        // 0.8.15 第二批：「黑洞」是布尔开关，漏在这里会直接抛
-        // 「本地配置字段无效」，写入即失败。
+        // 0.9.0：`scopeUnlocked` 是布尔；`sourceScope` 是字符串，走 else 分支。
+        'scopeUnlocked',
+        // 0.8.15 第二批的旧键：老存档里是布尔，读进来还要能过校验，
+        // 否则升级后直接抛「本地配置字段无效」把老用户锁在门外。
         'blackhole',
         'autoExport',
         'exportPosters',

@@ -162,8 +162,9 @@ class SourceSite {
 
   /// 「黑洞」站源（0.8.15 第二批）。
   ///
-  /// 用户要求：这几站在设置里打开「黑洞」之后才展示，默认关闭。
-  /// 关闭时它们只是**不出现在站源列表里**（也就不会被拉目录 / 搜索），
+  /// 0.9.0 起从「开关」改成**互斥作用域**（见 [SourceScope]）：
+  /// 同一时刻只能看到普通站源**或**黑洞站源，不会混在一起。
+  /// 不展示时它们只是**不出现在站源列表里**（也就不会被拉目录 / 搜索），
   /// 已经下载或历史记录里指向它们的剧集仍然能播 ——
   /// 因此判定放在 `LocalStore.sources`，**不要**塞进 `isAvailable`。
   static const blackholeIds = {
@@ -210,8 +211,31 @@ class SourceSite {
   ///
   /// **这不是安全边界**：口令是客户端常量，翻源码就能看到。它只是把入口
   /// 从「随手一点就开」变成「得知道口令」，免得普通用户误开这一批站源。
-  /// 关闭不需要口令。
+  /// 切回普通站源不需要口令。
+  ///
+  /// 0.9.0 起：口令只在**第一次**切进黑洞时问一次，之后同一个用户档
+  /// 反复往返切换都不再问（[SourceScope] 的 `unlocked` 位）。
   static const blackholePassword = 'github-zhenguojianTV';
+}
+
+/// 站源作用域（0.9.0）：普通 / 黑洞，**互斥**。
+///
+/// 取代 0.8.15 的 `blackhole` 布尔开关 —— 那个开关是"多出来一批"的语义，
+/// 打开后普通站源和黑洞站源混在同一个列表里；用户要求两批站源分开放，
+/// 切到黑洞就只看到黑洞，切回来就只看到普通站源。
+enum SourceScope {
+  normal('normal'),
+  blackhole('blackhole');
+
+  const SourceScope(this.id);
+
+  /// 落盘用的字符串值（`LocalStore` 快照里存的就是它）。
+  final String id;
+
+  /// 解析持久化值；老存档里 `blackhole: true/false` 的布尔时代
+  /// 由 `LocalStore` 单独兼容，这里只认新值。
+  static SourceScope parse(String? raw) =>
+      raw == blackhole.id ? blackhole : normal;
 }
 
 class SourceGroup {

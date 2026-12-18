@@ -335,7 +335,13 @@ class CatalogBrowser {
             (query.isEmpty || SourceSite.byId(source).pagedSearch) &&
             (result.hasMore || result.warning.isNotEmpty);
         entry.fresh = result.fresh && result.warning.isEmpty;
-        if (query.isEmpty) _remember(source, result.items);
+        // 0.9.0：搜索结果无条件进内存剧库，不再限「query 为空」。
+        //
+        // 红果标签筛选依赖本地剧库统计标签，但标签只挂在详情里；用户搜出来
+        // 的剧如果只在结果列表里闪一下、不进库，标签池就永远是登录首屏那批，
+        // 筛选面板里根本不会出现搜索命中的标签。搜索结果本身就是站源真实
+        // 返回的条目，进库比丢掉更划算。
+        _remember(source, result.items);
         if (result.warning.isNotEmpty) {
           failures[source] = result.warning;
         } else {

@@ -48,7 +48,7 @@ func (d *Downloader) providerBaseURL(source string) string {
 	case sourceHuangju:
 		configured, fallback = d.cfg.HuangjuURL, huangjuBaseURL
 	case sourceDuanju51:
-		fallback = duanju51BaseURL
+		fallback = duanju51PreferredOrigin()
 	case sourceYeguo:
 		fallback = yeguoBaseURL
 	case sourceXiangjiao:
@@ -81,6 +81,16 @@ func (d *Downloader) providerBaseURL(source string) string {
 	if configured != "" {
 		return strings.TrimRight(configured, "/")
 	}
+	// 0.8.48：优先用本进程最近一次竞速成功的域名。详情页走多候选竞速，
+	// 播放接口（fetchHgPlayMedia）却是单地址请求；以前只看远程配置第一条，
+	// 远程配置还没刷新（缓存 1 小时）或第一条已失效时，会出现「详情能打开、
+	// 点播放取不到地址」。竞速成功时 providerHosts 已经记住了能通的那台。
+	d.providerMu.Lock()
+	preferred := d.providerHosts[source]
+	d.providerMu.Unlock()
+	if origin := validProviderMirrorOrigin(preferred); origin != "" {
+		return origin
+	}
 	// 远程镜像优先于编译进 APK 的内置地址；这里只读缓存，绝不发起网络请求，
 	// 因为 providerBaseURL 会在构造每个地址时被同步调用。
 	if origin := cachedProviderMirrorOrigin(source); origin != "" {
@@ -96,7 +106,14 @@ func providerSourceForURL(raw string) string {
 	}
 	host := strings.ToLower(parsed.Hostname())
 	switch {
-	case host == "huangguoai.com" || strings.HasSuffix(host, ".ediayikma.cc") || strings.HasSuffix(host, ".agdkczeyx.cc") || strings.HasSuffix(host, ".dfyywnzli.cc"):
+	case host == "huangguoai.com" || host == "huangguoai.io" || host == "huangguodrama.io" ||
+		host == "d2f1636icqru0f.cloudfront.net" || host == "d2prlw64zv3q3a.cloudfront.net" ||
+		strings.HasSuffix(host, ".ebjztzjm.cc") || strings.HasSuffix(host, ".gcnvuvpqf.cc") ||
+		strings.HasSuffix(host, ".spvozikpe.cc") || strings.HasSuffix(host, ".tzxlhplk.cc") ||
+		strings.HasSuffix(host, ".yvpasnlo.cc") ||
+		// 旧一代线路（2026-12 之前）已不能直连，保留识别以兼容旧缓存里的 URL。
+		strings.HasSuffix(host, ".dfyywnzli.cc") || strings.HasSuffix(host, ".ediayikma.cc") ||
+		strings.HasSuffix(host, ".agdkczeyx.cc"):
 		return sourceHuangguoAI
 	case host == "huangguo.video" || host == "huangguoai.fit" || huangguoVideoMirrorHost(host):
 		return sourceHuangguoVideo
@@ -104,11 +121,12 @@ func providerSourceForURL(raw string) string {
 		return sourceHuangdou
 	case host == "hongguoduanju.com" || host == "www.hongguoduanju.com":
 		return sourceHongguo
-	case host == "huangju.net" || host == "www.huangju.net" || host == "api.huangju.net":
+	case host == "huangju.net" || host == "www.huangju.net" || host == "api.huangju.net" ||
+		host == "video.huangju.net" || host == huangjuAPICloudFrontHost || host == huangjuMediaCloudFrontHost:
 		return sourceHuangju
 	case duanju51MirrorHost(host):
 		return sourceDuanju51
-	case yeguoMirrorHost(host) || host == "api.ekzhadks.cc":
+	case yeguoMirrorHost(host) || host == "api.ekzhadks.cc" || strings.HasSuffix(host, ".jihhwozu.cc"):
 		return sourceYeguo
 	case xiangjiaoMirrorHost(host):
 		return sourceXiangjiao
@@ -331,11 +349,17 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 		// 黄果旧站没有这套接口，只对黄果AI 试。
 		if chapter.Source == sourceHuangguoAI {
 			if _, sourceID, valid := splitProviderDramaID(task.DramaID); valid {
-				base := strings.TrimRight(d.providerBaseURL(chapter.Source), "/")
-				if address := d.fetchHgPlayMedia(ctx, base, sourceID, hgPlayEpisodeNumber(chapter, task.Index), pageURL); address != "" {
-					media.URL = address
-					media.Referer = pageURL
-					chapter.PageURL = ""
+				episode := hgPlayEpisodeNumber(chapter, task.Index)
+				// 取流接口是单地址请求，基址不可用就直接失败；按「当前基址 →
+				// 内置线路池首条 → 第三方 API 反代」逐级兜底，避免刚换代/远程
+				// 配置缓存过期时「详情能开、点播放取不到地址」。
+				for _, base := range d.huangguoAIPlayBases() {
+					if address := d.fetchHgPlayMedia(ctx, base, sourceID, episode, pageURL); address != "" {
+						media.URL = address
+						media.Referer = pageURL
+						chapter.PageURL = ""
+						break
+					}
 				}
 			}
 		}

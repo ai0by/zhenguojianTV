@@ -2,9 +2,12 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -201,5 +204,82 @@ func TestYeguoCryptoDiscoveryIgnoresSourceGate(t *testing.T) {
 	}
 	if config.Key != "2acf7e91e9864673" || config.IV != "1c29882d3ddfcfd6" {
 		t.Fatalf("unexpected crypto config: %#v", config)
+	}
+}
+
+// 0.8.48：野果换成新一代 jihhwozu.cc 域名（国内直连 200），页面镜像与 API
+// 各自独立。内置池必须排在最前，远程配置同步；旧域名保留在池尾兜底。
+func TestYeguoMirrorsPreferDirectJihhwozu(t *testing.T) {
+	wantMirrors := []string{
+		"https://22e8d4.jihhwozu.cc",
+		"https://as.jihhwozu.cc",
+		"https://blue.ekzhadks.cc",
+		"https://yeguodj.com",
+	}
+	if len(yeguoBaseMirrors) != len(wantMirrors) {
+		t.Fatalf("yeguoBaseMirrors = %v, want %v", yeguoBaseMirrors, wantMirrors)
+	}
+	for index, want := range wantMirrors {
+		if yeguoBaseMirrors[index] != want {
+			t.Fatalf("yeguoBaseMirrors[%d] = %q, want %q", index, yeguoBaseMirrors[index], want)
+		}
+	}
+	if yeguoBaseURL != wantMirrors[0] {
+		t.Fatalf("yeguoBaseURL = %q, want %q", yeguoBaseURL, wantMirrors[0])
+	}
+	if len(yeguoAPIBaseMirrors) < 2 || yeguoAPIBaseMirrors[0] != "https://api.jihhwozu.cc" {
+		t.Fatalf("yeguoAPIBaseMirrors = %v, want api.jihhwozu.cc first", yeguoAPIBaseMirrors)
+	}
+	for _, host := range []string{"22e8d4.jihhwozu.cc", "as.jihhwozu.cc", "api.jihhwozu.cc"} {
+		if got := providerSourceForURL("https://" + host + "/x"); got != sourceYeguo {
+			t.Fatalf("providerSourceForURL(%s) = %q, want %q", host, got, sourceYeguo)
+		}
+	}
+
+	// 远程配置同步检查（与黄豆失效镜像单测同款）。
+	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "source_mirrors.json"))
+	if err != nil {
+		t.Fatalf("read source_mirrors.json: %v", err)
+	}
+	var doc struct {
+		Sources map[string][]string `json:"sources"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("parse source_mirrors.json: %v", err)
+	}
+	remote := doc.Sources["yeguo"]
+	if len(remote) != len(yeguoBaseMirrors) {
+		t.Fatalf("config yeguo mirrors = %v, want %v", remote, yeguoBaseMirrors)
+	}
+	for index := range yeguoBaseMirrors {
+		if remote[index] != yeguoBaseMirrors[index] {
+			t.Fatalf("config yeguo mirrors = %v, want %v", remote, yeguoBaseMirrors)
+		}
+	}
+}
+
+// API 域名候选：第一个域名失败（连接错误或非 2xx）必须自动落到下一个。
+func TestYeguoAPICallFallsBackToNextBase(t *testing.T) {
+	resetProviderMirrorCaches()
+	var hosts []string
+	downloader := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		if request.URL.String() == providerMirrorConfigURL {
+			return sourceFixtureResponse(request, http.StatusOK, `{"version":1,"ttl_seconds":3600,"sources":{}}`), nil
+		}
+		hosts = append(hosts, request.URL.Hostname())
+		if request.URL.Hostname() == "api.jihhwozu.cc" {
+			return sourceFixtureResponse(request, http.StatusBadGateway, `bad gateway`), nil
+		}
+		return sourceFixtureResponse(request, http.StatusOK, `{"errcode":0,"data":{"list":[{"video_id":"1","title":"新剧"}]}}`), nil
+	})
+	decoded, err := downloader.yeguoAPICall(context.Background(), "/api/theater/exploreList", map[string]string{"page": "1"})
+	if err != nil {
+		t.Fatalf("API 域名兜底失败: %v", err)
+	}
+	if len(hosts) < 2 || hosts[0] != "api.jihhwozu.cc" || hosts[1] != "api.ekzhadks.cc" {
+		t.Fatalf("请求域名顺序 = %v, want [api.jihhwozu.cc api.ekzhadks.cc]", hosts)
+	}
+	if items := yeguoDramas(decoded); len(items) != 1 || items[0].Title != "新剧" {
+		t.Fatalf("兜底响应解析异常: %#v", items)
 	}
 }

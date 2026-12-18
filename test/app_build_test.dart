@@ -38,51 +38,105 @@ void main() {
     },
   );
 
-  test('blackhole sources stay hidden until the setting is turned on', () async {
+  test('blackhole scope shows only blackhole sources by default', () async {
     SharedPreferences.setMockInitialValues({'source': 'huangdou'});
     final store = LocalStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
-    expect(store.blackholeEnabled, isFalse);
+    // 0.9.0：默认作用域是「普通」，黑洞站源一个都不展示。
+    expect(store.sourceScope, SourceScope.normal);
+    expect(store.scopeUnlocked, isFalse);
     if (!allSourcesEnabled) {
-      // 红果鉴这条分发线只有红果，黑洞开关对它没有可见影响。
+      // 红果鉴这条分发线只有红果，黑洞作用域对它没有可见影响。
       expect(store.sources.single.id, 'hongguo');
       return;
     }
     expect(store.sources.map((site) => site.id), isNot(contains('huangdou')));
     expect(store.sources.map((site) => site.id), isNot(contains('yeguo')));
     expect(store.sources.map((site) => site.id), isNot(contains('huangguoai')));
-    // 权限判定不受影响：黑洞只过滤"展示"，历史 / 下载里的剧仍能播。
+    // 权限判定不受影响：作用域只过滤"展示"，历史 / 下载里的剧仍能播。
     expect(store.allowsSource('huangdou'), isTrue);
 
-    await store.setBlackholeEnabled(true);
-    expect(store.blackholeEnabled, isTrue);
-    expect(store.sources.map((site) => site.id), contains('huangdou'));
-    expect(store.sources.map((site) => site.id), contains('yeguo'));
-    expect(store.sources.length, SourceSite.displayValues.length);
-    // 关掉之前存的是黄豆，重新打开后自动回到黄豆。
+    // 切到黑洞：**只**看到黑洞站源，普通站源一个都不剩（互斥）。
+    await store.setSourceScope(SourceScope.blackhole);
+    expect(store.sourceScope, SourceScope.blackhole);
+    final blackhole = store.sources.map((site) => site.id).toSet();
+    expect(blackhole, SourceSite.blackholeIds);
+    expect(blackhole, isNot(contains('hongguo')));
+    // 存档里的单选源还是黄豆，切过去之后自动对得上。
     expect(store.source, 'huangdou');
 
-    await store.setBlackholeEnabled(false);
+    // 切回普通：不用口令，黑洞站源全部消失。
+    await store.setSourceScope(SourceScope.normal);
+    expect(store.sourceScope, SourceScope.normal);
     expect(store.sources.map((site) => site.id), isNot(contains('huangdou')));
+    expect(store.sources.map((site) => site.id), contains('hongguo'));
   });
 
-  test('blackhole unlock needs the passphrase, near misses stay locked', () async {
+  test('blackhole unlock needs the passphrase and is remembered', () async {
     SharedPreferences.setMockInitialValues(const {});
     final store = LocalStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
 
-    expect(store.blackholeEnabled, isFalse);
-    // 空口令 / 少一位 / 大小写不同：一律不开，也不会把半开的存档写进去。
+    expect(store.sourceScope, SourceScope.normal);
+    // 空口令 / 少一位 / 大小写不同：一律不切，也不会把半开的存档写进去。
     expect(await store.unlockBlackhole(''), isFalse);
-    expect(await store.unlockBlackhole('github-zhenguojian'), isFalse);
-    expect(await store.unlockBlackhole('Github-ZhenguojianTV'), isFalse);
-    expect(store.blackholeEnabled, isFalse);
-    // 口令对（前后空格容错）才开。
+    expect(await store.unlockBlackhole('github-lxphoslbvqeD'), isFalse);
+    expect(await store.unlockBlackhole('Github-LxphoslbvqeDP'), isFalse);
+    expect(store.sourceScope, SourceScope.normal);
+    expect(store.scopeUnlocked, isFalse);
+    // 口令对（前后空格容错）才切过去。
     expect(await store.unlockBlackhole(' github-zhenguojianTV '), isTrue);
-    expect(store.blackholeEnabled, isTrue);
-    // 关掉不需要口令。
-    await store.setBlackholeEnabled(false);
-    expect(store.blackholeEnabled, isFalse);
+    expect(store.sourceScope, SourceScope.blackhole);
+    // 解锁位单独落盘：切回普通不该把它清掉。
+    expect(store.scopeUnlocked, isTrue);
+    await store.setSourceScope(SourceScope.normal);
+    expect(store.sourceScope, SourceScope.normal);
+    expect(store.scopeUnlocked, isTrue);
+  });
+
+  test('legacy blackhole boolean still restores the scope', () async {
+    // 老存档里存的是布尔：true 应视为已经在黑洞作用域里。
+    // 键必须是**当前 profile** 的 `_key('blackhole')` —— 默认档是裸键。
+    SharedPreferences.setMockInitialValues({'blackhole': true});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    expect(store.sourceScope, SourceScope.blackhole);
+    // 写一次新键后自然迁移过去。
+    await store.setSourceScope(SourceScope.normal);
+    expect(store.sourceScope, SourceScope.normal);
+  });
+
+  test('backup carries the scope and the unlock flag', () async {
+    SharedPreferences.setMockInitialValues(const <String, Object>{});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    // 0.9.0：作用域与「是否输过口令」都要随备份走 —— `importBackup`
+    // 会整份重建配置，漏了这两项用户换个机子就得重新切、重新输口令。
+    await store.setSourceScope(SourceScope.blackhole);
+    expect(store.sourceScope, SourceScope.blackhole);
+    expect(store.scopeUnlocked, isTrue);
+    final backup = await store.exportBackup();
+    final library =
+        (jsonDecode(backup)['libraries'] as Map)['default'] as Map;
+    expect(library['sourceScope'], 'blackhole');
+    expect(library['scopeUnlocked'], true);
+
+    // 先切回普通，再导入备份：应恢复到备份时的黑洞作用域。
+    await store.setSourceScope(SourceScope.normal);
+    expect(store.sourceScope, SourceScope.normal);
+    await store.importBackup(backup);
+    expect(store.sourceScope, SourceScope.blackhole);
+    expect(store.scopeUnlocked, isTrue);
+
+    // 老备份（没有 sourceScope 字段，只有旧的 blackhole 布尔）也能推断。
+    final legacy = jsonDecode(backup) as Map<String, dynamic>;
+    final legacyLibrary =
+        (legacy['libraries'] as Map)['default'] as Map<String, dynamic>;
+    legacyLibrary.remove('sourceScope');
+    legacyLibrary['blackhole'] = true;
+    await store.setSourceScope(SourceScope.normal);
+    await store.importBackup(jsonEncode(legacy));
+    expect(store.sourceScope, SourceScope.blackhole);
   });
 
   test(

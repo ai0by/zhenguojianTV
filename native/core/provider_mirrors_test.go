@@ -1,6 +1,9 @@
 package core
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -79,8 +82,15 @@ func TestHuangguoVideoAlternateLineRecognized(t *testing.T) {
 }
 
 func TestHuangguoAIAlternateMirrorsRecognized(t *testing.T) {
-	// 2026-12 实测可用的是 thu/pku/fdu.dfyywnzli.cc；旧的 ediayikma.cc 整段下线。
-	for _, host := range []string{"thu.dfyywnzli.cc", "pku.dfyywnzli.cc", "fdu.dfyywnzli.cc"} {
+	// 2026-12-17 实测：新一代线路（ebjztzjm.cc / gcnvuvpqf.cc / spvozikpe.cc 泛解析
+	// 与两条 CloudFront 高速线路）国内直连 200；旧一代 dfyywnzli.cc 等已直连超时，
+	// 但仍需识别，避免旧缓存 URL 被当成未知来源。
+	for _, host := range []string{
+		"f17d8.gcnvuvpqf.cc", "thu.ebjztzjm.cc", "nju.spvozikpe.cc", "46a98.tzxlhplk.cc",
+		"d2f1636icqru0f.cloudfront.net", "d2prlw64zv3q3a.cloudfront.net",
+		"huangguoai.io", "huangguodrama.io",
+		"thu.dfyywnzli.cc", "pku.dfyywnzli.cc", "fdu.dfyywnzli.cc",
+	} {
 		if got := providerSourceForURL("https://" + host + "/api/videos/1/play"); got != sourceHuangguoAI {
 			t.Errorf("providerSourceForURL(%q) = %q", host, got)
 		}
@@ -93,21 +103,21 @@ func TestHuangguoAIAlternateMirrorsRecognized(t *testing.T) {
 		t.Fatalf("候选过少: %#v", candidates)
 	}
 	joined := strings.Join(candidates, " ")
-	for _, want := range []string{"thu.dfyywnzli.cc", "huangguoai.com"} {
+	for _, want := range []string{"f17d8.gcnvuvpqf.cc", "ebjztzjm.cc", "huangguoai.com"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("候选里缺少 %s：%#v", want, candidates)
 		}
 	}
 	// 第一个候选必须是线路池里的第一条，否则 providerBaseURL 会把请求钉在
 	// 一个已经连不通的主机上（黄果AI 的播放入口不走竞速）。
-	if !strings.Contains(candidates[0], "thu.dfyywnzli.cc") {
+	if !strings.Contains(candidates[0], "f17d8.gcnvuvpqf.cc") {
 		t.Errorf("首个候选不是当前可用线路: %q", candidates[0])
 	}
 }
 
 func TestHuangguoAIBaseFallbackAvoidsBlockedOfficialHost(t *testing.T) {
 	// 远程镜像配置拉不到时（jsDelivr 被墙），providerBaseURL 的兜底不能是被
-	// DNS 污染的官方域名，否则整个站源直接不可用。
+	// DNS 污染的官方域名，也不能还是直连已超时的旧一代线路，否则整个站源不可用。
 	resetProviderMirrorCaches()
 	t.Cleanup(resetProviderMirrorCaches)
 	d := &Downloader{}
@@ -115,8 +125,126 @@ func TestHuangguoAIBaseFallbackAvoidsBlockedOfficialHost(t *testing.T) {
 	if strings.Contains(got, "huangguoai.com") {
 		t.Fatalf("兜底基址仍指向被污染的官方域名: %q", got)
 	}
-	if !strings.Contains(got, "dfyywnzli.cc") {
+	if !strings.Contains(got, "gcnvuvpqf.cc") {
 		t.Fatalf("兜底基址不是当前可用线路: %q", got)
+	}
+	if strings.Contains(got, "dfyywnzli.cc") {
+		t.Fatalf("兜底基址仍指向已不可直连的旧线路: %q", got)
+	}
+}
+
+// 0.9.1：黄剧接口走 CloudFront 分发域 + Host 头；51 短剧兜底用 CloudFront
+// 分发域。内置池与 config/source_mirrors.json 必须一致。
+func TestHuangjuAnd51MirrorsMatchRemoteConfig(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "source_mirrors.json"))
+	if err != nil {
+		t.Fatalf("读取 source_mirrors.json 失败: %v", err)
+	}
+	var doc struct {
+		Sources map[string][]string `json:"sources"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("解析 source_mirrors.json 失败: %v", err)
+	}
+	checks := map[string][]string{
+		"huangju-api": {"https://" + huangjuAPICloudFrontHost, huangjuAPIBaseURL},
+		"51duanju":    duanju51BaseMirrors,
+	}
+	for source, builtins := range checks {
+		configured := doc.Sources[source]
+		if len(configured) != len(builtins) {
+			t.Fatalf("%s 镜像数不一致: config=%d builtin=%d", source, len(configured), len(builtins))
+		}
+		for i := range configured {
+			if configured[i] != builtins[i] {
+				t.Fatalf("%s 第 %d 条镜像不一致: config=%q builtin=%q", source, i, configured[i], builtins[i])
+			}
+		}
+	}
+	if got := providerSourceForURL("https://" + huangjuAPICloudFrontHost + "/categories"); got != sourceHuangju {
+		t.Fatalf("黄剧 CloudFront 接口域识别错误: %q", got)
+	}
+	if got := providerSourceForURL("https://" + huangjuMediaCloudFrontHost + "/hls/a/index.m3u8"); got != sourceHuangju {
+		t.Fatalf("黄剧 CloudFront 视频域识别错误: %q", got)
+	}
+}
+
+func TestHuangguoAIMirrorsMatchRemoteConfig(t *testing.T) {
+	// 内置兜底池与 config/source_mirrors.json 必须一致：远端配置拉不到时靠内置池，
+	// 两边漂移会出现「改了一份另一份还是旧域名」的排查陷阱。
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "source_mirrors.json"))
+	if err != nil {
+		t.Fatalf("读取 source_mirrors.json 失败: %v", err)
+	}
+	var doc struct {
+		Sources map[string][]string `json:"sources"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("解析 source_mirrors.json 失败: %v", err)
+	}
+	configured := doc.Sources["huangguoai"]
+	if len(configured) != len(huangguoAIBaseMirrors) {
+		t.Fatalf("huangguoai 镜像数不一致: config=%d builtin=%d", len(configured), len(huangguoAIBaseMirrors))
+	}
+	for i := range configured {
+		if configured[i] != huangguoAIBaseMirrors[i] {
+			t.Fatalf("第 %d 条镜像不一致: config=%q builtin=%q", i, configured[i], huangguoAIBaseMirrors[i])
+		}
+	}
+}
+
+func TestHuangguoAIPlayBasesFallbackOrder(t *testing.T) {
+	// 取流接口是单地址请求：当前基址 → 内置线路池首条。
+	resetProviderMirrorCaches()
+	t.Cleanup(resetProviderMirrorCaches)
+	d := &Downloader{}
+	got := d.huangguoAIPlayBases()
+	if len(got) != 1 || got[0] != huangguoAIBaseMirrors[0] {
+		t.Fatalf("无缓存时取流基址应为 [内置首条]，得到 %#v", got)
+	}
+	d.providerHosts = map[string]string{sourceHuangguoAI: "https://thu.ebjztzjm.cc"}
+	got = d.huangguoAIPlayBases()
+	want := []string{"https://thu.ebjztzjm.cc", huangguoAIBaseMirrors[0]}
+	if len(got) != len(want) {
+		t.Fatalf("竞速成功域名应排第一: got=%#v want=%#v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("第 %d 条取流基址不一致: got=%q want=%q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestHuangdouMirrorsAvoidDeadDomains(t *testing.T) {
+	// 2026-12-17 直连 + 代理双测：以下 6 个黄豆镜像已无 DNS 记录（NXDOMAIN /
+	// 无 A 记录，阿里与腾讯 DoH 复核一致），必须从池子里清掉；兜底域名也不能
+	// 再指 tideember.cc。内置池与 config/source_mirrors.json 保持一致。
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "source_mirrors.json"))
+	if err != nil {
+		t.Fatalf("读取 source_mirrors.json 失败: %v", err)
+	}
+	var doc struct {
+		Sources map[string][]string `json:"sources"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("解析 source_mirrors.json 失败: %v", err)
+	}
+	configured := doc.Sources["huangdou"]
+	if len(configured) != len(huangdouBaseMirrors) {
+		t.Fatalf("huangdou 镜像数不一致: config=%d builtin=%d", len(configured), len(huangdouBaseMirrors))
+	}
+	for i := range configured {
+		if configured[i] != huangdouBaseMirrors[i] {
+			t.Fatalf("第 %d 条黄豆镜像不一致: config=%q builtin=%q", i, configured[i], huangdouBaseMirrors[i])
+		}
+	}
+	dead := []string{"tideember.cc", "ahievheved.cc", "momodrift.top", "zuzuspot.top", "zuzucast.top", "glowcanvas.cc"}
+	for _, origin := range append([]string{huangdouBaseURL}, huangdouBaseMirrors...) {
+		for _, host := range dead {
+			if strings.Contains(origin, host) {
+				t.Fatalf("镜像池仍含已失效域名 %s: %q", host, origin)
+			}
+		}
 	}
 }
 

@@ -62,7 +62,13 @@ void main() {
     // 0.8.15 第二批：黄豆等属于「黑洞」站源，默认不展示；
     // 这组用例按 `SourceSite.displayValues` 的分组顺序驱动站源弹窗（青空已隐藏，
     // 不在弹窗里），先打开黑洞。
-    SharedPreferences.setMockInitialValues({'blackhole': true});
+    // 0.9.0：作用域互斥 —— 进黑洞就只看到黑洞站源；弹窗里能切回普通。
+    // 红果鉴分发线没有黑洞站源，进黑洞作用域会一个源都没有。
+    SharedPreferences.setMockInitialValues(
+      allSourcesEnabled
+          ? {'sourceScope': SourceScope.blackhole.id}
+          : const <String, Object>{},
+    );
     final store = LocalStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
     return store;

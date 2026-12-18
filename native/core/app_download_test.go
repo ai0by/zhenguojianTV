@@ -542,7 +542,8 @@ func TestNativeDownloadFinalizeHLSBundleToMP4(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if done.File != "media.mp4" || done.Bytes != int64(len(mp4)) || done.Total != int64(len(mp4)) ||
+	wantName := "合并测试_EP1.mp4"
+	if done.File != wantName || done.Bytes != int64(len(mp4)) || done.Total != int64(len(mp4)) ||
 		done.Revision != job.Revision+1 || done.State != "completed" || done.Progress != 1 {
 		t.Fatalf("wrong finalized job: %+v", done)
 	}
@@ -550,24 +551,24 @@ func TestNativeDownloadFinalizeHLSBundleToMP4(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "media.mp4" {
-		t.Fatalf("shards were not cleaned: %v", entries)
+	if len(entries) != 1 || entries[0].Name() != wantName {
+		t.Fatalf("shards were not cleaned or file not renamed: %v", entries)
 	}
 	saved, err := os.ReadFile(filepath.Join(manager.root, "index.json"))
-	if err != nil || !strings.Contains(string(saved), `"file":"media.mp4"`) {
+	if err != nil || !strings.Contains(string(saved), `"file":"合并测试_EP1.mp4"`) {
 		t.Fatalf("finalized file not persisted: %s %v", saved, err)
 	}
 	jobs, err := manager.snapshot()
-	if err != nil || len(jobs) != 1 || jobs[0].File != "media.mp4" {
+	if err != nil || len(jobs) != 1 || jobs[0].File != wantName {
 		t.Fatalf("snapshot missing file field: %+v %v", jobs, err)
 	}
 	plan, found, err := manager.localPlan(drama.ID, 1)
-	if err != nil || !found || filepath.Base(plan.URL) != "media.mp4" {
+	if err != nil || !found || filepath.Base(plan.URL) != wantName {
 		t.Fatalf("local plan did not switch to mp4: %+v %v %v", plan, found, err)
 	}
 	// 6. 幂等：已合并的任务再调一次直接成功。
 	again, err := manager.finalizeMedia(id, "", true)
-	if err != nil || again.File != "media.mp4" || again.Revision != done.Revision {
+	if err != nil || again.File != wantName || again.Revision != done.Revision {
 		t.Fatalf("idempotent finalize changed record: %+v %v", again, err)
 	}
 	// 7. 直链下载（media.mp4）无需合并。
@@ -584,5 +585,75 @@ func TestNativeDownloadFinalizeHLSBundleToMP4(t *testing.T) {
 	// 8. 未完成 / 不存在的任务拒绝。
 	if _, err := manager.finalizeMedia("missing", "", true); err == nil {
 		t.Fatal("missing job accepted")
+	}
+}
+
+// 0.8.48：合并后的视频文件统一叫「剧名_EP<集号>.mp4」。
+func TestNativeDownloadMP4NameSanitizesTitle(t *testing.T) {
+	cases := []struct {
+		title string
+		index int
+		want  string
+	}{
+		{"合并测试", 1, "合并测试_EP1.mp4"},
+		{"  重生/复仇: 千金?  ", 12, "重生_复仇_ 千金__EP12.mp4"},
+		{"剧名...", 3, "剧名_EP3.mp4"},
+		{"", 2, "短剧_EP2.mp4"},
+		{strings.Repeat("长", 70), 5, strings.Repeat("长", 60) + "_EP5.mp4"},
+	}
+	for _, c := range cases {
+		got := nativeDownloadMP4Name(nativeDownloadJob{Drama: nativeDrama{Title: c.title}, Index: c.index})
+		if got != c.want {
+			t.Fatalf("nativeDownloadMP4Name(%q, %d) = %q, want %q", c.title, c.index, got, c.want)
+		}
+	}
+	for name, want := range map[string]bool{
+		"index.m3u8": true, "media.mp4": true, "合并测试_EP1.mp4": true, "": true,
+		"../x.mp4": false, "sub/x.mp4": false, "x.exe": false, "a:b.mp4": false, "x.mp4\x00": false,
+	} {
+		if got := nativeDownloadFileValid(name); got != want {
+			t.Fatalf("nativeDownloadFileValid(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// 改名后的记录必须能被重新加载并本地播放（旧的固定文件名校验不能把新名字判无效）。
+func TestNativeDownloadLoadsRenamedMP4Record(t *testing.T) {
+	directory := t.TempDir()
+	engine, err := newNativeEngine(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := engine.downloads
+	drama := nativeDrama{ID: "hongguo:300", Source: "hongguo", Title: "重载测试"}
+	id := nativeDownloadID(drama.ID, 2)
+	job := nativeDownloadJob{ID: id, Drama: drama, Index: 2, State: "completed", File: "重载测试_EP2.mp4",
+		Bytes: 4, Total: 4, Progress: 1, Created: 1700000000, Revision: 1}
+	manager.mu.Lock()
+	manager.jobs[id] = &nativeDownloadRecord{nativeDownloadJob: job}
+	if err := manager.saveLocked(); err != nil {
+		manager.mu.Unlock()
+		t.Fatal(err)
+	}
+	manager.mu.Unlock()
+	dir := manager.jobDirectory(job)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "重载测试_EP2.mp4"), []byte("1234"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager.close()
+	reopened, err := newNativeEngine(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.downloads.close()
+	if reopened.downloads.loadErr != nil {
+		t.Fatalf("load rejected renamed file: %v", reopened.downloads.loadErr)
+	}
+	plan, found, err := reopened.downloads.localPlan(drama.ID, 2)
+	if err != nil || !found || filepath.Base(plan.URL) != "重载测试_EP2.mp4" {
+		t.Fatalf("reloaded plan = %+v %v %v", plan, found, err)
 	}
 }

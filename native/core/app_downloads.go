@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -87,6 +88,50 @@ func nativeDownloadID(drama string, episode int) string {
 	return hex.EncodeToString(hash[:16])
 }
 
+// nativeDownloadFileValid 校验下载记录里的视频文件名是否合法。
+//
+// 0.8.48 起合并后的视频会改成「剧名_EP<集号>.mp4」，不再固定叫 media.mp4，
+// 所以这里不能再只认两个固定名字：只接受当前任务目录下的纯文件名，
+// 且要么是分片入口 index.m3u8，要么是以 .mp4 结尾的视频文件。
+func nativeDownloadFileValid(name string) bool {
+	if name == "" || name == "index.m3u8" || name == "media.mp4" {
+		return true
+	}
+	if len(name) > 200 || filepath.Base(name) != name || strings.ContainsAny(name, "/\\:\x00") {
+		return false
+	}
+	if name == "." || name == ".." {
+		return false
+	}
+	return strings.HasSuffix(strings.ToLower(name), ".mp4")
+}
+
+// nativeDownloadMP4Name 生成合并后视频的存储文件名：`剧名_EP<集号>.mp4`。
+//
+// 去掉三端文件名都不允许的字符（`<>:"/\|?*` 与控制字符），剧名过长时截断到
+// 60 个字符，去掉结尾的点和空格；剧名为空时退回「短剧」。
+func nativeDownloadMP4Name(job nativeDownloadJob) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(job.Drama.Title) {
+		switch {
+		case r < 0x20 || r == 0x7f:
+			continue
+		case strings.ContainsRune(`<>:"/\|?*`, r):
+			b.WriteRune('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	name := strings.TrimRight(strings.TrimSpace(b.String()), ". ")
+	if runes := []rune(name); len(runes) > 60 {
+		name = strings.TrimRight(string(runes[:60]), ". ")
+	}
+	if name == "" {
+		name = "短剧"
+	}
+	return fmt.Sprintf("%s_EP%d.mp4", name, job.Index)
+}
+
 func nativeDownloadVersion(job nativeDownloadJob) string {
 	version := fmt.Sprintf("%d-%d-%d", job.Created, job.Bytes, job.ActualQuality)
 	if job.Revision > 0 {
@@ -144,7 +189,7 @@ func (manager *nativeDownloads) load() error {
 		if record.Folder != "" && record.Folder != record.Drama.Source+"/"+record.ID {
 			return errors.New("下载目录记录无效，原文件已保留")
 		}
-		if record.File != "" && record.File != "media.mp4" && record.File != "index.m3u8" {
+		if record.File != "" && !nativeDownloadFileValid(record.File) {
 			return errors.New("下载记录文件信息无效，原索引和文件已保留")
 		}
 		switch record.State {
@@ -549,14 +594,14 @@ func (manager *nativeDownloads) transfer(ctx context.Context, job nativeDownload
 	return nativeDownloadResult{}, err
 }
 
-// finalizeMedia 把已下载的 HLS 分片包收尾成单个 media.mp4（0.8.47）。
+// finalizeMedia 把已下载的 HLS 分片包收尾成单个 MP4（0.8.47；0.8.48 改名）。
 //
 // 为什么不在原生里直接做：把 m3u8 + ts 重封装成 mp4 需要 ffmpeg，Go 核心没有
 // 带 ffmpeg，而 App 侧的 FFmpegKit 已经在做导出 / 合并。所以 Dart 侧先用
-// `-c copy` 生成 media.mp4 并校验时长，再调这里只做「记录替换 + 清理分片」：
+// `-c copy` 生成 media.mp4 并校验时长，再调这里只做「改名 + 记录替换 + 清理分片」：
 //   - 必须已 completed、文件仍是 index.m3u8、版本号匹配（防并发改写）；
-//   - media.mp4 必须真实存在、非空，且没有残留的 .part；
-//   - 先落盘新记录再删分片：保存失败时分片还在，不会出现「记录指向 mp4 但 mp4 不存在」。
+//   - 合并结果（media.mp4 或已经是 剧名_EPX.mp4）必须真实存在、非空，且没有残留的 .part；
+//   - 最终文件名统一成「剧名_EP<集号>.mp4」，失败时回滚，不会出现「记录指向不存在的文件」。
 //
 // 已 finalize 的任务再调一次直接返回成功（幂等）；任何失败都保留原分片，
 // 本地播放继续走 index.m3u8，用户感知不到。
@@ -580,35 +625,57 @@ func (manager *nativeDownloads) finalizeMedia(id, version string, holdingLease b
 	if version != "" && nativeDownloadVersion(record.nativeDownloadJob) != version {
 		return nativeDownloadJob{}, errors.New("下载内容已改变，已保留文件")
 	}
+	name := nativeDownloadMP4Name(record.nativeDownloadJob)
+	if record.File == name {
+		return record.nativeDownloadJob, nil
+	}
 	if record.File == "media.mp4" {
+		// 旧版本已收尾过的任务（或直链下载的 media.mp4）：保持原样，不重复处理。
 		return record.nativeDownloadJob, nil
 	}
 	if record.File != "index.m3u8" {
 		return nativeDownloadJob{}, errors.New("该下载不需要合并为 MP4")
 	}
 	directory := manager.jobDirectory(record.nativeDownloadJob)
-	target := filepath.Join(directory, "media.mp4")
-	if _, err := os.Stat(target + ".part"); err == nil {
-		return nativeDownloadJob{}, errors.New("视频文件尚未写完，请稍后重试")
+	target := filepath.Join(directory, name)
+	// Dart 侧先写 media.mp4.part 再改名 media.mp4；两种半成品名都要拦住。
+	for _, part := range []string{filepath.Join(directory, "media.mp4.part"), target + ".part"} {
+		if _, err := os.Stat(part); err == nil {
+			return nativeDownloadJob{}, errors.New("视频文件尚未写完，请稍后重试")
+		}
 	}
-	info, err := os.Stat(target)
+	source := target
+	if _, err := os.Stat(source); err != nil {
+		source = filepath.Join(directory, "media.mp4")
+	}
+	info, err := os.Stat(source)
 	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
 		return nativeDownloadJob{}, errors.New("合并后的视频文件缺失")
 	}
+	renamed := false
+	if source != target {
+		if err := os.Rename(source, target); err != nil {
+			return nativeDownloadJob{}, errors.New("无法重命名合并后的视频文件")
+		}
+		renamed = true
+	}
 	previous := *record
-	record.File = "media.mp4"
+	record.File = name
 	record.Bytes, record.Total = info.Size(), info.Size()
 	record.Progress, record.Error = 1, ""
 	record.Revision++
 	if err := manager.saveLocked(); err != nil {
 		*record = previous
+		if renamed {
+			_ = os.Rename(target, source)
+		}
 		return nativeDownloadJob{}, err
 	}
-	// 记录已经指向 media.mp4，分片 / 播放列表 / 密钥 / 断点元数据都没用了。
+	// 记录已经指向合并后的 MP4，分片 / 播放列表 / 密钥 / 断点元数据都没用了。
 	// 清理失败不算错误：残留文件不影响播放，下次删除任务会整目录删掉。
 	if entries, err := os.ReadDir(directory); err == nil {
 		for _, entry := range entries {
-			if entry.Name() == "media.mp4" || entry.Name() == "media.mp4.part" {
+			if entry.Name() == name || entry.Name() == name+".part" {
 				continue
 			}
 			_ = os.RemoveAll(filepath.Join(directory, entry.Name()))

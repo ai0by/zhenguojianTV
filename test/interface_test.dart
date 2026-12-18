@@ -18,9 +18,10 @@ import 'player_fixtures.dart';
 
 void main() {
   Future<LocalStore> localStore() async {
-    // 0.8.15 第二批：黄豆等属于「黑洞」站源，默认不展示；
-    // 这组界面用例要覆盖"多站源切换"，所以先把它打开。
-    SharedPreferences.setMockInitialValues({'blackhole': true});
+    // 0.9.0：普通/黑洞是互斥作用域，默认普通（红果等普通站源可见）。
+    // 需要黑洞站源的用例（黄豆）自己点弹窗里的切换按钮进去，不再预置作用域——
+    // 预置黑洞会让红果消失，海报对齐那组用例就只剩 2 张卡。
+    SharedPreferences.setMockInitialValues(const <String, Object>{});
     final store = LocalStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
     return store;
@@ -78,7 +79,7 @@ void main() {
           isNot(firstAngle),
         );
         expect(tester.widget<IconButton>(button).onPressed, isNull);
-        expect(find.text('短标题'), findsOneWidget);
+        expect(find.text('短标题'), findsWidgets);
         await tester.tap(refresh);
         expect(repository.requests.length, requests + 1);
         repository.pendingCatalog = null;
@@ -90,7 +91,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.widget<RotationTransition>(rotation).turns.value, 0);
         expect(tester.widget<IconButton>(button).onPressed, isNotNull);
-        expect(find.text('短标题'), findsOneWidget);
+        expect(find.text('短标题'), findsWidgets);
         // 0.8.38：加载失败不再在发现页展示任何错误文案或「重试」按钮，
         // 已有的列表原地保留，后台自己重试。
         if (fails) {
@@ -110,10 +111,38 @@ void main() {
     final store = await localStore();
     await tester.pumpWidget(catalogApp(repository, store));
     await tester.pumpAndSettle();
+    /// 弹窗内当前作用域的按钮文案 —— 由弹窗内 `_scope` 副本决定，
+    /// 是唯一能反映「用户刚点了切换」的信号（切换不到按「确定」不落盘）。
+    bool sheetInBlackhole() =>
+        find.text('切换到普通站源').evaluate().isNotEmpty;
+
     Future<void> select(String name) async {
       if (SourceGroup.fromSources(SourceSite.displayValues).length <= 1) return;
+      // 0.9.0：普通/黑洞作用域互斥，弹窗只列当前作用域的站源。目标站源不在
+      // 当前作用域时，得先点「切换到…站源」把作用域切过去，否则列表里根本
+      // 没有那个分组（黄豆在黑洞，红果在普通）。
+      final blackhole = SourceGroup.fromSources(
+        SourceSite.displayValues,
+      ).any((group) => group.name == name && SourceSite.isBlackhole(group.id));
       await tester.tap(find.byKey(const ValueKey('source-switch')));
       await tester.pumpAndSettle();
+      final scopeKey = find.byKey(const ValueKey('source-sheet-scope'));
+      if (sheetInBlackhole() != blackhole && scopeKey.evaluate().isNotEmpty) {
+        await tester.tap(scopeKey);
+        await tester.pumpAndSettle();
+        if (find.byKey(const ValueKey('scope-confirm')).evaluate().isNotEmpty) {
+          await tester.tap(find.byKey(const ValueKey('scope-confirm')));
+          await tester.pumpAndSettle();
+        }
+        // 首次进黑洞要口令；解锁过一次后不再弹。
+        final password = find.byKey(const ValueKey('blackhole-password'));
+        if (password.evaluate().isNotEmpty) {
+          await tester.enterText(password, 'github-zhenguojianTV');
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('blackhole-submit')));
+          await tester.pumpAndSettle();
+        }
+      }
       await tester.tap(find.byKey(const ValueKey('source-sheet-clear')));
       await tester.pumpAndSettle();
       // 0.8.11 起站源变多（新增四个苹果CMS 采集站），后面的条目在 390×844 上
@@ -128,17 +157,26 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    for (final group in SourceGroup.fromSources(SourceSite.displayValues)) {
-      await select(group.name);
-      if (group.id == 'huangdou') {
-        expect(find.text('会员合成剧'), findsNothing);
-        await tester.tap(find.byTooltip('VIP：隐藏'));
-        await tester.pumpAndSettle();
-        expect(find.text('会员合成剧'), findsOneWidget);
-      } else {
-        expect(find.byTooltip('VIP：隐藏'), findsNothing);
-        expect(find.byTooltip('VIP：显示'), findsNothing);
-        expect(find.text('会员合成剧'), findsWidgets);
+    // 0.9.0：作用域互斥后，两个作用域的分组要分别遍历——普通作用域里
+    // 根本看不到黄豆，黑洞作用域里也看不到红果。
+    for (final blackhole in [false, true]) {
+      final groups = SourceGroup.fromSources(
+        SourceSite.displayValues.where(
+          (site) => SourceSite.isBlackhole(site.id) == blackhole,
+        ),
+      );
+      for (final group in groups) {
+        await select(group.name);
+        if (group.id == 'huangdou') {
+          expect(find.text('会员合成剧'), findsNothing);
+          await tester.tap(find.byTooltip('VIP：隐藏'));
+          await tester.pumpAndSettle();
+          expect(find.text('会员合成剧'), findsOneWidget);
+        } else {
+          expect(find.byTooltip('VIP：隐藏'), findsNothing);
+          expect(find.byTooltip('VIP：显示'), findsNothing);
+          expect(find.text('会员合成剧'), findsWidgets);
+        }
       }
     }
     if (!allSourcesEnabled) {

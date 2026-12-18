@@ -119,6 +119,36 @@ void main() {
     expect(colors.contains(0xFFED0010), isTrue, reason: '红色 TV');
   });
 
+  testWidgets('三角标镂空与主体同一坐标系：白三角 + 5 个胶片齿孔（0.8.48）', (tester) async {
+    // 0.8.48：生成器以前没给 mask 镂空套上 `<g transform>`，开屏三角标只剩
+    // 半块白三角、胶片齿孔全偏出主体，看起来跟应用图标不是同一个标志。
+    final cutouts = brandMarkShapes().where((shape) => shape.isCutout).toList();
+    expect(cutouts.length, 6, reason: '1 个播放三角 + 5 个胶片齿孔');
+    final holes = <Rect>[];
+    Rect? triangle;
+    for (final cutout in cutouts) {
+      final rect = cutout.path.getBounds();
+      expect(
+        brandMarkBounds.contains(rect.topLeft) &&
+            brandMarkBounds.contains(rect.bottomRight),
+        isTrue,
+        reason: '镂空必须落在主体包围盒内：$rect',
+      );
+      if (rect.width > 300) {
+        triangle = rect;
+      } else {
+        holes.add(rect);
+      }
+    }
+    expect(triangle, isNotNull, reason: '播放三角镂空');
+    expect(holes.length, 5, reason: '左侧胶片条上的 5 个齿孔');
+    holes.sort((a, b) => a.top.compareTo(b.top));
+    for (final hole in holes) {
+      expect(hole.left, closeTo(160, 8), reason: '齿孔在左侧胶片条内：$hole');
+      expect(hole.right, lessThan(245), reason: '齿孔在左侧胶片条内：$hole');
+    }
+  });
+
   testWidgets('开屏不再使用位图，预热走矢量 Path', (tester) async {
     final ready = ValueNotifier<bool>(false);
     await tester.pumpWidget(

@@ -19,7 +19,37 @@ const (
 	huangjuBaseURL    = "https://huangju.net"
 	huangjuAPIBaseURL = "https://api.huangju.net"
 	huangjuUserAgent  = "Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.91 Mobile Safari/537.36"
+
+	// 0.9.1：黄剧接口与视频都在 CloudFront 后面。无代理时 api.huangju.net /
+	// video.huangju.net 的 TLS 握手会被按 SNI 直接重置，但对应的 CloudFront
+	// 分发域名（CNAME 目标）可以直连；连接分发域名、把真实域名放进 Host 头
+	// 就能在无代理环境下正常访问（2026-12-18 实测 categories/guest/dramas/
+	// play/m3u8/分片全部 200）。
+	huangjuAPICloudFrontHost   = "d29xyfpap7lij5.cloudfront.net"
+	huangjuMediaCloudFrontHost = "dommdqn0ugttz.cloudfront.net"
 )
+
+// huangjuHostForCloudFront 把 CloudFront 分发域名还原成黄剧真实域名（Host 头用）。
+func huangjuHostForCloudFront(host string) string {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case huangjuAPICloudFrontHost:
+		return "api.huangju.net"
+	case huangjuMediaCloudFrontHost:
+		return "video.huangju.net"
+	}
+	return ""
+}
+
+// applyHuangjuHostOverride 给发往 CloudFront 分发域的请求补上黄剧真实 Host 头。
+// SNI 仍用分发域名，所以 TLS 不会被重置，路由与签名校验看到的又是真实域名。
+func applyHuangjuHostOverride(request *http.Request) {
+	if request == nil || request.URL == nil {
+		return
+	}
+	if host := huangjuHostForCloudFront(request.URL.Hostname()); host != "" {
+		request.Host = host
+	}
+}
 
 var errHuangjuGuestExpired = errors.New("黄剧访客授权已失效，请重试")
 
@@ -136,7 +166,15 @@ func (client *huangjuAPIClient) get(ctx context.Context, route string, query url
 }
 
 func (client *huangjuAPIClient) request(ctx context.Context, method, route string, query url.Values, body []byte, token string, retryAuth bool, limit int64) (huangjuAPIResponse, error) {
-	bases := client.downloader.providerBaseCandidates(ctx, "huangju-api", []string{client.base, huangjuAPIBaseURL})
+	builtins := []string{client.base, huangjuAPIBaseURL}
+	// 默认接口域名 api.huangju.net 无代理直连会被 RST，把 CloudFront 分发域
+	// 排在前面（Host 头仍写 api.huangju.net）；显式配置的接口地址保持优先。
+	if strings.Contains(strings.ToLower(client.base), "huangju.net") {
+		builtins = append([]string{"https://" + huangjuAPICloudFrontHost}, builtins...)
+	} else {
+		builtins = append(builtins, "https://"+huangjuAPICloudFrontHost)
+	}
+	bases := client.downloader.providerBaseCandidates(ctx, "huangju-api", builtins)
 	if len(bases) == 0 {
 		bases = []string{client.base}
 	}
@@ -186,6 +224,7 @@ func (client *huangjuAPIClient) requestBase(ctx context.Context, baseAddress, me
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
+	applyHuangjuHostOverride(request)
 	d := client.downloader
 	if d.limiter != nil {
 		release, err := d.limiter.acquire(ctx, request)
@@ -201,6 +240,7 @@ func (client *huangjuAPIClient) requestBase(ctx context.Context, baseAddress, me
 		if len(via) >= 5 || providerMediaOrigin(next.URL) != providerMediaOrigin(base) {
 			return errors.New("黄剧接口重定向地址异常")
 		}
+		applyHuangjuHostOverride(next)
 		if previousRedirect != nil {
 			return previousRedirect(next, via)
 		}

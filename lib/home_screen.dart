@@ -149,6 +149,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// 换个开关就换一批分类会显得页面在乱跳。
   List<String> _stageNames = const [];
 
+  /// 本次会话是否已经把「首页展示分类」写回设置（0.9.0）。
+  ///
+  /// 只写一次：否则每次 `_ensureStage` 都把同一份清单再落一次盘，既浪费
+  /// 也会在用户手动改过设置（比如勾了别的分类）后被覆盖回去。
+  bool _stagePinnedOnce = false;
+
   /// 一个分类至少要这么多部剧才做成入口卡片：只有一两部的分类点进去是空页。
   static const _minSectionItems = 4;
 
@@ -157,7 +163,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   /// 轮播一批几部：一屏一部，5 部正好够看、又不至于让人等太久。
   static const _billboardSize = 5;
-  final _random = Random();
+  /// 0.9.0：分类入口不再随机挑（用户要求"首次固定就固定死"），
+  /// 原来的 `_random = Random()` 已删除。
   static const _retryDelays = [
     Duration(seconds: 4),
     Duration(seconds: 12),
@@ -363,7 +370,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _ensureStage(allowLocal: true);
   }
 
-  /// 舞台是否展示：只在"全部"分类、非搜索、非推荐页时出现。
+  /// 是否处于多选站源视图（0.9.0）。
+  ///
+  /// 用户要求：多选时**不展示轮播、不展示分类模块**，只按最新发布时间排一个
+  /// 聚合列表。轮播和分类入口都是"按某个站源的口径"算出来的（热度标准、
+  /// 分类体系各不相同），多源混在一起讲不清是什么榜、什么类。
+  bool get _multiView => _group.sources.length > 1;
+
+  /// 舞台是否展示：只在"全部"分类、非搜索、非推荐页时出现，且**单选**站源。
   ///
   /// 选了具体分类就说明用户想看那一类的完整列表，这时候再在顶上堆轮播和
   /// 分类入口是干扰。
@@ -372,6 +386,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// "当前站源支持在线搜索"这个**能力**，恒为真，拿它当开关会让舞台永远不出现
   /// （0.8.38 第一版就踩了这个坑，回归用例直接抓到）。
   bool get _stageVisible =>
+      !_multiView &&
       !_showRecommendations &&
       _submittedQuery.isEmpty &&
       _search.text.trim().isEmpty &&
@@ -390,6 +405,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// 时才退而用本地分类兜底。
   void _ensureStage({bool allowLocal = false}) {
     if (_stageBuilt || !mounted) return;
+    // 0.9.0：多选站源不建舞台（无轮播、无分类入口），直接清空即可。
+    if (_multiView) {
+      _stageBuilt = true;
+      if (_billboard.isNotEmpty || _categoryCards.isNotEmpty) {
+        setState(() {
+          _billboard = const [];
+          _categoryCards = const [];
+          _featured = const [];
+          _stageNames = const [];
+          _billboardOffset = 0;
+          _billboardStartRank = 1;
+        });
+      }
+      return;
+    }
     final counts = _browser.categoryCounts(_group);
     final entries = [
       for (final entry in _displayCategories)
@@ -438,16 +468,46 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ];
     }
     if (names.isEmpty) {
-      // 没配过才自动挑：存货多的优先，再在这批里随机，保证每次进来看着不一样。
+      // 没配过才自动挑（0.9.0）：**按存货从多到少取前 N 个，不再随机**。
+      //
+      // 用户反馈"首页分类老是变"：原来这里是 `take(12)..shuffle(_random)`
+      // 再 `take(_maxCategoryCards)`，每次冷启动/切源重算都是另一组。
+      // 现在纯确定性挑选 —— 同一份剧库算出来永远是同一批，再配合下面的
+      // 「选中后写回 discoverSections」，第一次看到的分类就固定死了。
+      // 并列时按名称排，保证结果稳定（sort 本身不稳定）。
       final pool =
           available.where((entry) => (counts[entry.name] ?? 0) > 0).toList()
-            ..sort(
-              (a, b) => (counts[b.name] ?? 0).compareTo(counts[a.name] ?? 0),
-            );
-      final top = pool.take(12).toList()..shuffle(_random);
-      names = [for (final entry in top.take(_maxCategoryCards)) entry.name];
+            ..sort((a, b) {
+              final byCount = (counts[b.name] ?? 0).compareTo(
+                counts[a.name] ?? 0,
+              );
+              return byCount != 0 ? byCount : a.name.compareTo(b.name);
+            });
+      names = [for (final entry in pool.take(_maxCategoryCards)) entry.name];
     }
     _stageNames = names.take(_maxCategoryCards).toList();
+
+    // 0.9.0：把这次算出来的分类**固化**到本地设置里。
+    //
+    // 用户要求"首次固定下来就固定死"。之后 `_stageNames` 的优先级最高，
+    // 就算剧库存货变了、换了作用域，也不会自己换一批分类；只有用户在
+    // 「首页展示」里改，或按「换一批」时才会变。
+    //
+    // 必须在**这一帧画完之后**再写：`setDiscoverSections` 会立刻通知
+    // `LocalStore` 的监听者，而在 `_ensureStage` 里同步 setState 会让当前
+    // 这帧多出一次重建 —— 回归用例（刷新按钮旋转）就是在第二次重建里
+    // 多渲染出一张重复卡片而挂掉的。
+    final pinned = widget.store.discoverSections;
+    if (!_stagePinnedOnce &&
+        _stageNames.isNotEmpty &&
+        (_stageNames.length != pinned.length ||
+            !_stageNames.every(pinned.contains))) {
+      _stagePinnedOnce = true;
+      final names = _stageNames;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(widget.store.setDiscoverSections(names));
+      });
+    }
 
     final cards = <DiscoverCategory>[];
     for (final name in _stageNames) {
@@ -751,12 +811,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  /// 打开站源选择弹窗（0.6.11 新增）。
+  /// 打开站源选择弹窗（0.6.11 新增，0.9.0 加作用域切换）。
   ///
   /// 弹窗内维护**临时**选中集合，只有按「确定」才调用 [_applyMultiSources]。
+  /// 作用域切换（普通 ↔ 黑洞）也走同一条"临时"路径：弹窗里点了切换后
+  /// 列表立刻变，但只有按「确定」才真正落盘；按「取消」等于没切过。
   Future<void> _openSourceSheet() async {
-    final groups = _sourceGroups;
-    if (groups.isEmpty) return;
+    if (widget.store.sources.isEmpty) return;
+    // 0.9.0：弹窗内的作用域切换是本地状态，可能先改了存档（首次输口令时
+    // `unlockBlackhole` 会直接落盘）。用打开弹窗前的值做基准，弹窗关闭后
+    // 无论「确定」还是「取消」，只要存档作用域变了就把页面状态同步过去。
+    final scopeBefore = widget.store.sourceScope;
     // 当前已选中的 group id 集合：多选时取 `_multiSources`，单选时取当前源。
     final initial = <String>{
       if (_multiSources.isNotEmpty)
@@ -768,9 +833,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // 底部弹窗在 16:9 电视上离视线中心太远，且容易被底部过扫描裁掉；
     // 同时遥控器的焦点在居中卡片里横向移动更自然。
     final television = AppLayout.isTelevision(context);
-    final Set<String>? result;
+    final ({SourceScope scope, Set<String> ids})? result;
     if (television) {
-      result = await showDialog<Set<String>>(
+      result = await showDialog<({SourceScope scope, Set<String> ids})>(
         context: context,
         barrierColor: Colors.black.withValues(alpha: .66),
         builder: (dialogContext) => Dialog(
@@ -783,16 +848,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 760),
             child: _SourcePickerSheet(
-              groups: groups,
+              groups: _sourceGroups,
               initial: initial,
-              allSources: widget.store.sources,
+              allSources: _allScopeSites,
+              scope: widget.store.sourceScope,
+              onScope: _requestScopeSwitch,
               television: true,
             ),
           ),
         ),
       );
     } else {
-      result = await showModalBottomSheet<Set<String>>(
+      result = await showModalBottomSheet<({SourceScope scope, Set<String> ids})>(
         context: context,
         backgroundColor: Colors.transparent,
         isScrollControlled: true,
@@ -801,26 +868,140 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
             child: _SourcePickerSheet(
-              groups: groups,
+              groups: _sourceGroups,
               initial: initial,
-              allSources: widget.store.sources,
+              allSources: _allScopeSites,
+              scope: widget.store.sourceScope,
+              onScope: _requestScopeSwitch,
             ),
           ),
         ),
       );
     }
-    if (result == null || !mounted) return;
+    if (result == null || !mounted) {
+      // 用户在弹窗里输入过口令（存档作用域已变）又点了取消：把首页状态
+      // 同步到新作用域，避免「列表还是旧作用域的源、站源却已换了一批」。
+      if (mounted && widget.store.sourceScope != scopeBefore) {
+        await _applyScope(widget.store.sourceScope);
+      }
+      return;
+    }
+    // 0.9.0：先落作用域，再按新作用域重新展开勾选的分组。
+    if (result.scope != scopeBefore) {
+      await _applyScope(result.scope);
+      if (!mounted) return;
+    }
     // 「确定」：把勾选的分组展开成站点 id 列表后应用。
     final ids = <String>[
-      for (final site in widget.store.sources)
-        if (result.contains(site.groupId)) site.id,
+      for (final site in _scopeSites(widget.store.sourceScope))
+        if (result.ids.contains(site.groupId)) site.id,
     ];
     if (ids.isEmpty) {
       // 一个都没勾 = 恢复单选当前源（不允许"什么都不选"的空状态）。
-      _changeSource(SourceSite.byId(_source.id));
+      _changeSource(_sourceOfScope());
       return;
     }
     await _applyMultiSources(ids);
+  }
+
+  /// 某个作用域下**可展示**的站点全集（权限放行 + 隐藏过滤 + 作用域过滤）。
+  ///
+  /// 直接复用 `LocalStore.sources` 的过滤顺序，但作用域可换 ——
+  /// 弹窗里切换作用域时 `store` 还没落盘，得按"目标作用域"现算。
+  List<SourceSite> _scopeSites(SourceScope scope) {
+    final blackhole = scope == SourceScope.blackhole;
+    return SourceSite.displayValues
+        .where((site) => widget.store.allowsSource(site.id))
+        .where((site) => SourceSite.isBlackhole(site.id) == blackhole)
+        .toList();
+  }
+
+  /// 两个作用域的并集（权限放行 + 隐藏过滤），交给站源弹窗自己按
+  /// `_scope` 过滤 —— 弹窗内的切换是本地状态，只有全集才能保证切完
+  /// 立刻看到新作用域的站源（0.9.0）。
+  List<SourceSite> get _allScopeSites => SourceSite.displayValues
+      .where((site) => widget.store.allowsSource(site.id))
+      .toList();
+
+  /// 当前作用域里"仍然存在"的单选源；不存在就退回该作用域第一个。
+  SourceSite _sourceOfScope() {
+    final sites = widget.store.sources;
+    return sites.where((site) => site.id == _source.id).firstOrNull ??
+        sites.firstOrNull ??
+        _source;
+  }
+
+  /// 用户点「切换到…站源」后的完整流程（0.9.0）：确认 → 口令 → 返回目标作用域。
+  ///
+  /// [current] 是**弹窗当前展示的作用域**（不是存档里的值）：弹窗内允许
+  /// 连续切换多次而尚未按「确定」，按它取反才能切回去。
+  ///
+  /// - 切到**普通**：不用口令，一句确认就切（用户要求所有小字去掉）。
+  /// - 切到**黑洞**：首次要口令（[LocalStore.scopeUnlocked] 落过就跳过），
+  ///   每次都要一句确认 —— "是否已满 18 岁"就体现在这条确认里。
+  ///
+  /// 返回 null = 用户取消，作用域不动。
+  Future<SourceScope?> _requestScopeSwitch(SourceScope current) async {
+    final target = current == SourceScope.blackhole
+        ? SourceScope.normal
+        : SourceScope.blackhole;
+    final toBlackhole = target == SourceScope.blackhole;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(toBlackhole ? '切换到黑洞站源？' : '切换到普通站源？'),
+        content: Text(
+          toBlackhole ? '已满 18 岁并确认切换？' : '将离开黑洞站源，确认切换？',
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('scope-cancel'),
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const ValueKey('scope-confirm'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('确认切换'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return null;
+    if (!toBlackhole || widget.store.scopeUnlocked) return target;
+    final unlocked = await showDialog<bool>(
+      context: context,
+      builder: (_) => BlackholePasswordDialog(
+        onSubmit: widget.store.unlockBlackhole,
+      ),
+    );
+    if (unlocked != true || !mounted) return null;
+    return target;
+  }
+
+  /// 把作用域落盘，并把选择收敛到新作用域里合法的源上（0.9.0）。
+  Future<void> _applyScope(SourceScope scope) async {
+    await widget.store.setSourceScope(scope);
+    if (!mounted) return;
+    setState(() {
+      // 多选集合属于旧作用域，清掉；
+      // 当前单选源若不在新作用域里，退回新作用域第一个。
+      _multiSources = const [];
+      _allSources = false;
+      _showRecommendations = false;
+      _selectionMode = false;
+      _selectedDramas.clear();
+      _feedGenre = 'all';
+    });
+    await widget.store.setMultiSources(const []);
+    if (!mounted) return;
+    final next = _sourceOfScope();
+    if (next.id != _source.id) {
+      _changeSource(next, force: true);
+    } else {
+      _load(useCache: true);
+      _loadCategories();
+    }
   }
 
   /// 切换到「多选站源」状态：同时聚合勾选的若干个源。
@@ -952,7 +1133,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _openRankings() {
     _pauseCatalog();
-    Navigator.push<void>(
+    unawaited(_openRankingsThenSync());
+  }
+
+  /// 排行榜页退出后重读本地缓存（0.9.0：热度双向同步）。
+  ///
+  /// 排行榜每次进入都强制走远程，native 侧拿到新热度后会写回本地剧库
+  /// （`absorbRankingsLocked`）。这里等页面退出再重读一次缓存并重建舞台，
+  /// 用户从榜单回来就能看到轮播和「热度」排序跟着变了 —— 而首页本身
+  /// 依然一次网络请求都不发。
+  Future<void> _openRankingsThenSync() async {
+    await Navigator.push<void>(
       context,
       MaterialPageRoute(
         builder: (_) => RankingsScreen(
@@ -962,6 +1153,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
       ),
     );
+    if (!mounted) return;
+    await _load(useCache: true);
+    if (!mounted) return;
+    _refreshStage();
   }
 
   Future<void> _manageSources() async {
@@ -1203,12 +1398,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_tvLandingApplied || widget.initialTab != null) return;
-    _tvLandingApplied = true;
-    // 电视的 0 号页是 TvHomeScreen（横向海报首页），不是竖滑流。
-    // 手机 / Windows 的 0 号页才是刷剧，落地页必须是「发现」。
-    if (AppLayout.isTelevision(context)) {
-      setState(() => _tab = _feedIndex);
+    final television = AppLayout.isTelevision(context);
+    if (!_tvLandingApplied) {
+      _tvLandingApplied = true;
+      // 电视的 0 号页是 TvHomeScreen（横向海报首页），不是竖滑流。
+      // 手机 / Windows 的 0 号页才是刷剧，落地页必须是「发现」。
+      if (widget.initialTab == null && television) {
+        setState(() => _tab = _feedIndex);
+      }
+      return;
+    }
+    if (widget.initialTab != null) return;
+    // 0.9.0：从电视切回「手机 / 电脑」时，0 号槽在手机上已经不是首页、
+    // 而是竖滑流 —— 停在 0 号会一进来就自动播，和 0.8.40 定下的
+    // 「手机落地页是发现」相悖。这里拨回发现页。
+    if (!television && _tab == _feedIndex) {
+      setState(() => _tab = _discoverIndex);
     }
   }
 
@@ -1512,8 +1717,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// 是否给「排序与筛选」面板提供标签（0.9.0）：**只有单选红果**。
+  ///
+  /// 标签来自红果剧集详情里的 `category_list` / `category_schema`，
+  /// 其它站源压根没有这套数据，传过去只会多出一块空面板。
+  bool get _tagFilterEnabled =>
+      _group.sources.length == 1 && _group.sources.first.id == 'hongguo';
+
   Future<void> _chooseCatalogView() async {
-    final selected = await chooseCatalogView(context, widget.store.catalogView);
+    final selected = await chooseCatalogView(
+      context,
+      widget.store.catalogView,
+      tagsFrom: _tagFilterEnabled ? _tagPool : const [],
+    );
     if (selected != null && mounted) {
       await saveUserChange(
         context,
@@ -1521,6 +1737,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
       if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
     }
+  }
+
+  /// 统计标签用的池子（0.9.0）：当前红果剧库（已加载 + 已缓存）。
+  ///
+  /// 用 `_visible` 的源数据（不是筛选后的结果），否则选中一个标签后
+  /// 剩下的标签就会从面板里消失，用户没法再叠加或取消。
+  List<Drama> get _tagPool {
+    if (!_tagFilterEnabled) return const [];
+    return _items;
   }
 
   void _openDrama(Drama drama, {bool resume = false, bool download = false}) {
@@ -1775,6 +2000,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       view.sort.name,
       view.release,
       view.allSources.toString(),
+      // 0.9.0：标签筛选也参与签名。漏掉这一项，勾选/取消标签后 `_visible`
+      // 会命中旧缓存，列表不刷新（看起来像筛选没生效）。
+      (view.tags.toList()..sort()).join(','),
     ].join('|');
     final cached = _visibleCache;
     if (cached != null && key == _visibleCacheKey) return cached;
@@ -3055,12 +3283,24 @@ class _SourcePickerSheet extends StatefulWidget {
     required this.groups,
     required this.initial,
     required this.allSources,
+    required this.scope,
+    required this.onScope,
     this.television = false,
   });
 
   final List<SourceGroup> groups;
   final Set<String> initial;
   final List<SourceSite> allSources;
+
+  /// 当前站源作用域（0.9.0）：普通 / 黑洞，互斥。
+  final SourceScope scope;
+
+  /// 点「切换到…站源」时回调；参数是弹窗当前展示的作用域，返回 null 表示
+  /// 用户取消（不切换）。
+  ///
+  /// 由 [HomeScreen] 负责口令与确认弹窗 —— 弹窗自己不做二次确认，
+  /// 这样电视端遥控器焦点不会被多层弹窗打断。
+  final Future<SourceScope?> Function(SourceScope current) onScope;
 
   /// 电视模式：加大字号/点击区，并给每一行挂 RemoteTarget 焦点。
   ///
@@ -3074,6 +3314,13 @@ class _SourcePickerSheet extends StatefulWidget {
 
 class _SourcePickerSheetState extends State<_SourcePickerSheet> {
   late final Set<String> _selected = {...widget.initial};
+
+  /// 弹窗内维护的作用域副本（0.9.0）：点了切换立刻刷新列表，
+  /// 但只有在按「确定」时才把作用域一起写回，按「取消」等于没切过。
+  late SourceScope _scope = widget.scope;
+
+  /// 切换按钮是否正在跑（口令弹窗 / 落盘），防重复点。
+  bool _switching = false;
 
   bool get _tv => widget.television || AppLayout.isTelevision(context);
 
@@ -3096,19 +3343,56 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
     setState(() {
       _selected
         ..clear()
-        ..addAll(widget.groups.map((group) => group.id));
+        ..addAll(_visibleGroups.map((group) => group.id));
     });
   }
 
   void _clearAll() => setState(_selected.clear);
+
+  /// 弹窗里显示的站源分组：按 [_scope] 现算，切换后立刻换成另一批。
+  ///
+  /// 传进来的 [allSources] 必须是**两个作用域的全集**：弹窗内的切换只在
+  /// 本地改 `_scope`，不到按「确定」不落盘，所以这里不能依赖调用方已经
+  /// 按作用域过滤好的列表——否则切过去之后过滤结果互相矛盾，列表直接空掉。
+  List<SourceGroup> get _visibleGroups {
+    final sites = widget.allSources
+        .where((site) => SourceSite.isBlackhole(site.id) ==
+            (_scope == SourceScope.blackhole))
+        .toList();
+    return SourceGroup.fromSources(sites);
+  }
+
+  Future<void> _switchScope() async {
+    if (_switching) return;
+    setState(() => _switching = true);
+    SourceScope? next;
+    try {
+      next = await widget.onScope(_scope);
+    } finally {
+      if (mounted) setState(() => _switching = false);
+    }
+    if (next == null || !mounted || next == _scope) return;
+    setState(() {
+      _scope = next!;
+      // 换了一批站源，原来的勾选已经全都不在列表里了：
+      // 直接勾上新作用域的第一个分组，避免"确定"时一个都没选。
+      _selected
+        ..clear()
+        ..addAll(
+          _visibleGroups.isEmpty ? const [] : {_visibleGroups.first.id},
+        );
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final tv = _tv;
+    final groups = _visibleGroups;
     final selectedCount = _selected.length;
-    final groupCount = widget.groups.length;
+    final groupCount = groups.length;
+    final blackhole = _scope == SourceScope.blackhole;
     return Container(
       decoration: BoxDecoration(
         color: colors.surface,
@@ -3185,7 +3469,53 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
               ),
             ],
           ),
-          SizedBox(height: tv ? 6 : 2),
+          SizedBox(height: tv ? 10 : 8),
+          // 0.9.0：作用域切换按钮 —— **一个按钮**，点一次切一次，
+          // 不搞「普通 | 黑洞」那种分段 tab。按钮文字写的是"点了会发生什么"。
+          RemoteTarget(
+            key: const ValueKey('source-sheet-scope'),
+            onPressed: _switching ? null : _switchScope,
+            label: blackhole ? '切换到普通站源' : '切换到黑洞站源',
+            child: Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: tv ? 14 : 12,
+                vertical: tv ? 10 : 9,
+              ),
+              decoration: BoxDecoration(
+                color: blackhole
+                    ? colors.primary.withValues(alpha: .16)
+                    : colors.surfaceContainerHighest.withValues(alpha: .7),
+                borderRadius: BorderRadius.circular(tv ? 12 : 10),
+                border: Border.all(
+                  color: blackhole
+                      ? colors.primary.withValues(alpha: .55)
+                      : colors.outlineVariant.withValues(alpha: .7),
+                ),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    blackhole
+                        ? Icons.light_mode_outlined
+                        : Icons.blur_on_rounded,
+                    size: tv ? 20 : 18,
+                    color: blackhole ? colors.primary : colors.onSurfaceVariant,
+                  ),
+                  SizedBox(width: tv ? 10 : 8),
+                  Text(
+                    blackhole ? '切换到普通站源' : '切换到黑洞站源',
+                    style: TextStyle(
+                      fontSize: tv ? 15 : 14,
+                      fontWeight: FontWeight.w700,
+                      color: blackhole ? colors.primary : colors.onSurface,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          SizedBox(height: tv ? 12 : 8),
           Text(
             tv
                 ? '共 ${widget.allSources.length} 个站源，可同时勾选多个聚合浏览'
@@ -3197,13 +3527,13 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
             constraints: BoxConstraints(
               maxHeight: tv
                   ? (MediaQuery.sizeOf(context).height < 600
-                        ? (MediaQuery.sizeOf(context).height - 300).clamp(
-                            160.0,
-                            260.0,
+                        ? (MediaQuery.sizeOf(context).height - 340).clamp(
+                            140.0,
+                            240.0,
                           )
-                        : (MediaQuery.sizeOf(context).height * 0.52).clamp(
-                            200.0,
-                            460.0,
+                        : (MediaQuery.sizeOf(context).height * 0.46).clamp(
+                            180.0,
+                            420.0,
                           ))
                   : MediaQuery.sizeOf(context).height * 0.45,
             ),
@@ -3212,8 +3542,8 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (var index = 0; index < widget.groups.length; index++)
-                    _groupTile(widget.groups[index], index, tv),
+                  for (var index = 0; index < groups.length; index++)
+                    _groupTile(groups[index], index, tv),
                 ],
               ),
             ),
@@ -3236,7 +3566,8 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
                   label: '确定',
                   tv: tv,
                   filled: true,
-                  onPressed: () => Navigator.of(context).pop({..._selected}),
+                  onPressed: () =>
+                      Navigator.of(context).pop((scope: _scope, ids: {..._selected})),
                 ),
               ),
             ],

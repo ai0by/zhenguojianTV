@@ -82,7 +82,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
             boards.firstOrNull;
         _loading = false;
       });
-      if (_board != null) await _load();
+      if (_board != null) await _load(force: true);
     } catch (error) {
       if (mounted && generation == _generation) {
         setState(() {
@@ -93,7 +93,14 @@ class _RankingsScreenState extends State<RankingsScreen> {
     }
   }
 
-  Future<void> _load({bool more = false, bool force = false}) async {
+  /// 拉取榜单（0.9.0：**进榜一律走远程**）。
+  ///
+  /// [force] 为 true 时跳过 `rankingCacheTTL` 内存缓存，强制重问上游。
+  /// 首次进入、切榜、下拉刷新都传 true —— 用户明确要求"进入排行榜一定走
+  /// 远程不走本地，只有轮播是本地"。翻页（more）仍然不做 force：
+  /// 同一批数据连翻几页再重新拉一遍纯属浪费，且容易触发上游限流。
+  /// 远程失败时 native 侧会回退 24h 内的旧榜并标 `Stale`，不会白屏。
+  Future<void> _load({bool more = false, bool force = true}) async {
     final board = _board;
     if (board == null || more && (_loading || _more || !_hasMore)) return;
     final generation = ++_generation;
@@ -322,7 +329,11 @@ class _RankingsScreenState extends State<RankingsScreen> {
                     TextButton(
                       onPressed: _loading || _more
                           ? null
-                          : () => _load(more: _failedMore, force: true),
+                          : () => _load(
+                              more: _failedMore,
+                              // 翻页失败重试不强制远程，回到第一页才重置。
+                              force: !_failedMore,
+                            ),
                       child: const Text('重试'),
                     ),
                   ],

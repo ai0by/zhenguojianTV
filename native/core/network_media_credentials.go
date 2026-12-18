@@ -15,6 +15,9 @@ type providerMediaCredentials struct {
 	referer   string
 	userAgent string
 	expires   time.Time
+	// hostOverride 非空时，发往 origin 的请求会把 Host 头改成它。
+	// 用于「连接 CloudFront 分发域、但按真实域名路由/验签」的黄剧视频。
+	hostOverride string
 }
 
 type providerMediaCredentialsKey struct{}
@@ -51,6 +54,9 @@ func (credentials *providerMediaCredentials) apply(request *http.Request) error 
 			return errors.New("播放凭证已过期，请重新解析播放")
 		}
 		request.Header.Set("Cookie", credentials.cookie)
+		if credentials.hostOverride != "" {
+			request.Host = credentials.hostOverride
+		}
 	}
 	return nil
 }

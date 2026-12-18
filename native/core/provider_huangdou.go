@@ -22,7 +22,9 @@ import (
 )
 
 const (
-	huangdouBaseURL     = "https://tideember.cc"
+	// 原默认域名 tideember.cc 已无 DNS 记录（2026-12-17 实测 NXDOMAIN），
+	// 兜底改用镜像池里直连/代理都能通的 iwgsqufx.cc。
+	huangdouBaseURL     = "https://iwgsqufx.cc"
 	huangdouVersion     = "2.0.0"
 	huangdouDeviceType  = "web"
 	huangdouPlatformKey = "7961beb44246e3012ce228d6b5ced05a"

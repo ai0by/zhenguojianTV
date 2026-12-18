@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -237,7 +238,20 @@ func TestDuanju51InitialDataAndEpisodeIndexes(t *testing.T) {
 func duanju51FixtureDownloader(t *testing.T, handler func(*http.Request) (*http.Response, error)) *Downloader {
 	t.Helper()
 	withProviderMirrorCacheForTest(t, nil)
+	withDuanju51DiscoveryForTest(t, nil)
 	return sourceFixtureDownloader(t, sourceFixtureTransport(handler))
+}
+
+// withDuanju51DiscoveryForTest 把 51 线路发现缓存钉成「已刷新」状态，
+// 避免单测里触发后台发现请求、或受其它用例残留域名影响。
+func withDuanju51DiscoveryForTest(t *testing.T, origins []string) {
+	t.Helper()
+	duanju51Discovery.mu.Lock()
+	duanju51Discovery.origins = append([]string(nil), origins...)
+	duanju51Discovery.expires = time.Now().Add(time.Hour)
+	duanju51Discovery.inflight = false
+	duanju51Discovery.mu.Unlock()
+	t.Cleanup(resetDuanju51Discovery)
 }
 
 func TestDuanju51DetailBuildsPlayPlaceholders(t *testing.T) {
@@ -255,7 +269,7 @@ func TestDuanju51DetailBuildsPlayPlaceholders(t *testing.T) {
 	if drama.ID != "51duanju:14194" || drama.Title != "沉默的羔羊" || drama.TotalEpisode != "3" {
 		t.Errorf("详情元信息错误: %+v", drama)
 	}
-	if drama.Cover != "https://blue.xdrgcewe.cc/upload/cover/14194.jpeg" {
+	if drama.Cover != "https://dq8n1stgzdrm7.cloudfront.net/upload/cover/14194.jpeg" {
 		t.Errorf("相对封面未补成绝对地址: %v", drama.Cover)
 	}
 	if drama.CategoryName != "AI成人短剧" || len(drama.Tags) != 2 {
@@ -498,6 +512,156 @@ func TestDuanju51RankingUsesSinglePageRoutes(t *testing.T) {
 		ID: "51duanju-total", Source: sourceDuanju51, upstreamKey: "total",
 	}, 2); err == nil {
 		t.Error("单页榜第 2 页应被拒绝")
+	}
+}
+
+// 0.9.1：51 短剧官方线路配置解析（domain → cf_url → official_backup → backup_domain）。
+func TestDuanju51ConfigOriginsParsesOfficialPayload(t *testing.T) {
+	body := []byte(`{"data":{
+		"domain":[{"name":"线路 01","value":"https://aa.uovkdugj.cc/"},{"name":"线路 02","value":"https://bb.uovkdugj.cc/"}],
+		"cf_url":"https://cf.cloudfront.net/",
+		"app_url":"https://app.example/",
+		"official_backup":"https://ob.uovkdugj.cc/",
+		"backup_domain":[{"name":"备用线路 01","value":"https://bk.kptdguuh.cc/"}]
+	}}`)
+	got := duanju51ConfigOrigins(body)
+	want := []string{
+		"https://aa.uovkdugj.cc",
+		"https://bb.uovkdugj.cc",
+		"https://cf.cloudfront.net",
+		"https://ob.uovkdugj.cc",
+		"https://bk.kptdguuh.cc",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("线路解析错误:\n got=%#v\nwant=%#v", got, want)
+	}
+	for _, origin := range got {
+		if strings.Contains(origin, "app.example") {
+			t.Fatalf("App 下载页不是站点线路: %#v", got)
+		}
+	}
+	if got := duanju51ConfigOrigins([]byte(`{"data":{}}`)); len(got) != 0 {
+		t.Fatalf("空配置不应产出线路: %#v", got)
+	}
+}
+
+func TestDuanju51EntryParsers(t *testing.T) {
+	// 入口页 meta 的属性顺序可能互换（content 在前 / name 在前）。
+	for _, page := range []string{
+		`<meta name="redirect-config-url" content="https://qhcywnvu.cc/redirect/config">`,
+		`<meta content="https://qhcywnvu.cc/redirect/config" name="redirect-config-url">`,
+	} {
+		if got := duanju51EntryConfigURL(page); got != "https://qhcywnvu.cc/redirect/config" {
+			t.Fatalf("入口页配置地址解析错误: %q -> %q", page, got)
+		}
+	}
+	if got := duanju51EntryConfigURL(`<meta name="redirect-config-url" content="http://insecure.example/config">`); got != "" {
+		t.Fatalf("非 https 配置地址不应被接受: %q", got)
+	}
+	jump := `<html><body><a id="x" href="https://civrcshe.cc/" target="_self">加载中...</a></body></html>`
+	if got := duanju51EntryRedirectURL(jump); got != "https://civrcshe.cc/" {
+		t.Fatalf("跳转页目标解析错误: %q", got)
+	}
+}
+
+func TestDuanju51DynamicHostsRecognized(t *testing.T) {
+	withProviderMirrorCacheForTest(t, nil)
+	withDuanju51DiscoveryForTest(t, nil)
+	if !duanju51MirrorHost("dq8n1stgzdrm7.cloudfront.net") {
+		t.Fatal("CloudFront 兜底域应被认成 51 短剧")
+	}
+	if got := providerSourceForURL("https://dq8n1stgzdrm7.cloudfront.net/newest"); got != sourceDuanju51 {
+		t.Fatalf("CloudFront 兜底域的站源识别错误: %q", got)
+	}
+	rememberProviderOriginHost("aa.uovkdugj.cc", sourceDuanju51)
+	if !duanju51MirrorHost("aa.uovkdugj.cc") {
+		t.Fatal("动态发现域名应被认成 51 短剧")
+	}
+	if got := providerSourceForURL("https://aa.uovkdugj.cc/video/1/"); got != sourceDuanju51 {
+		t.Fatalf("动态发现域名的站源识别错误: %q", got)
+	}
+}
+
+func TestDuanju51DefaultBaseUsesCloudFrontAndDiscoveredOrigins(t *testing.T) {
+	withProviderMirrorCacheForTest(t, nil)
+	withDuanju51DiscoveryForTest(t, nil)
+	d := &Downloader{providerHosts: map[string]string{}}
+	if got := d.providerBaseURL(sourceDuanju51); got != duanju51CloudFrontOrigin {
+		t.Fatalf("无发现缓存时应回退 CloudFront 分发域: %q", got)
+	}
+	withDuanju51DiscoveryForTest(t, []string{"https://aa.uovkdugj.cc"})
+	if got := d.providerBaseURL(sourceDuanju51); got != "https://aa.uovkdugj.cc" {
+		t.Fatalf("有发现缓存时应优先动态线路: %q", got)
+	}
+	got := d.providerBaseCandidates(context.Background(), sourceDuanju51, []string{duanju51CloudFrontOrigin})
+	want := []string{"https://aa.uovkdugj.cc", duanju51CloudFrontOrigin}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("候选顺序错误: got=%#v want=%#v", got, want)
+	}
+}
+
+func TestDiscoverDuanju51OriginsFallsBackToEntryPage(t *testing.T) {
+	withProviderMirrorCacheForTest(t, nil)
+	withDuanju51DiscoveryForTest(t, nil)
+	d := duanju51FixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		switch {
+		case request.URL.Hostname() == "qhcywnvu.cc":
+			return sourceFixtureResponse(request, http.StatusInternalServerError, "boom"), nil
+		case request.URL.Hostname() == "51djapp.com":
+			return sourceFixtureResponse(request, http.StatusOK,
+				`<meta name="redirect-config-url" content="https://cfg.example/redirect/config">`), nil
+		case request.URL.Hostname() == "cfg.example":
+			return sourceFixtureResponse(request, http.StatusOK,
+				`{"data":{"domain":[{"name":"线路 01","value":"https://line.example/"}],"cf_url":"https://cf.example/"}}`), nil
+		default:
+			return sourceFixtureResponse(request, http.StatusNotFound, "missing"), nil
+		}
+	})
+	origins := d.discoverDuanju51Origins(context.Background())
+	want := []string{"https://line.example", "https://cf.example"}
+	if !reflect.DeepEqual(origins, want) {
+		t.Fatalf("入口页回退发现失败: got=%#v want=%#v", origins, want)
+	}
+}
+
+func TestDuanju51FirstLaunchUsesWildcardOriginsImmediately(t *testing.T) {
+	withProviderMirrorCacheForTest(t, nil)
+	withDuanju51DiscoveryForTest(t, nil)
+	d := duanju51FixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		if request.URL.Hostname() == "qhcywnvu.cc" {
+			return sourceFixtureResponse(request, http.StatusOK,
+				`{"data":{"domain":[{"name":"线路 01","value":"https://line.example/"}],"cf_url":"https://cf.example/"}}`), nil
+		}
+		return sourceFixtureResponse(request, http.StatusNotFound, "missing"), nil
+	})
+	resetDuanju51Discovery()
+	t.Cleanup(resetDuanju51Discovery)
+	got := d.providerBaseCandidates(context.Background(), sourceDuanju51, []string{duanju51CloudFrontOrigin})
+	if len(got) != 3 || got[2] != duanju51CloudFrontOrigin {
+		t.Fatalf("首次启动应立即给出通配兜底线路: %#v", got)
+	}
+	for i, root := range duanju51WildcardRoots {
+		host := strings.TrimPrefix(got[i], "https://")
+		if !strings.HasSuffix(host, "."+root) {
+			t.Fatalf("通配兜底线路顺序错误: %#v", got)
+		}
+		if !duanju51MirrorHost(host) {
+			t.Fatalf("通配子域应被认成 51 短剧: %q", host)
+		}
+	}
+	// 后台刷新完成后切到官方配置里的线路。
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if duanju51PreferredOrigin() == "https://line.example" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if duanju51PreferredOrigin() != "https://line.example" {
+		t.Fatalf("后台发现应更新为首选线路: %q", duanju51PreferredOrigin())
+	}
+	if !duanju51MirrorHost("line.example") {
+		t.Fatal("发现到的线路域名应被认成 51 短剧")
 	}
 }
 

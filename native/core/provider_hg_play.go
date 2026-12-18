@@ -146,6 +146,33 @@ func (d *Downloader) fetchHgPlayMedia(ctx context.Context, base, sourceID string
 	return d.fetchHgPlaybackStreams(ctx, base, sourceID, episode, referer)
 }
 
+// huangguoAIPlayBases 返回黄果AI 按集取流接口要依次尝试的基址。
+//
+// 取流接口（fetchHgPlayMedia）是单地址请求、不走多候选竞速，基址错了就是
+// 「详情能打开、点播放取不到地址」。顺序：
+//  1. 当前基址（providerBaseURL：本进程竞速成功域名 → 远程配置 → 内置首条）；
+//  2. 内置线路池第一条（远程配置缓存还停留在旧域名时兜住，比如刚换代、配置
+//     还没刷新的那一小时）。
+//
+// 去重并只保留合法 origin；基址不可用时该级直接跳过。
+func (d *Downloader) huangguoAIPlayBases() []string {
+	var bases []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		origin := validProviderMirrorOrigin(raw)
+		if origin == "" || seen[origin] {
+			return
+		}
+		seen[origin] = true
+		bases = append(bases, origin)
+	}
+	add(d.providerBaseURL(sourceHuangguoAI))
+	if len(huangguoAIBaseMirrors) > 0 {
+		add(huangguoAIBaseMirrors[0])
+	}
+	return bases
+}
+
 // parseHgPlayURL 解析第一代（GET）取流接口的响应。
 func parseHgPlayURL(body, endpoint string) string {
 	body = strings.TrimSpace(body)

@@ -126,7 +126,13 @@ void main() {
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     // 0.8.15 第二批：黄果（黄果 AI / 剧场 / 旧版）属于「黑洞」站源，
     // 默认不展示；本组用例要验证黄果入口的目录行为，先把它打开。
-    SharedPreferences.setMockInitialValues({'blackhole': true});
+    // 0.9.0：布尔开关换成互斥作用域 —— 而且**互斥**，进黑洞就看不到红果。
+    // 所以只有用例本身要挂黑洞站源时才进黑洞，其余保持普通作用域，
+    // 否则 `setSource('hongguo')` 会指向一个不在当前作用域里的源。
+    final blackhole = allSourcesEnabled && SourceSite.isBlackhole(source);
+    SharedPreferences.setMockInitialValues(
+      blackhole ? {'sourceScope': SourceScope.blackhole.id} : const <String, Object>{},
+    );
     final store = LocalStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
     await store.setSource(source);
@@ -322,7 +328,8 @@ void main() {
       await mount(tester, repository);
       await tester.tap(find.byKey(const ValueKey('open-rankings')));
       await tester.pumpAndSettle();
-      expect(repository.rankRequests, ['hongguo-hot|1|false']);
+      // 0.9.0：进榜一律走远程（force=true），不吃 TTL 内存缓存。
+      expect(repository.rankRequests, ['hongguo-hot|1|true']);
       expect(find.text('总热播榜'), findsOneWidget);
       await tester.tap(find.text('加载更多'));
       await tester.pumpAndSettle();
@@ -332,7 +339,7 @@ void main() {
       );
       await tester.tap(find.text('真人剧榜'));
       await tester.pumpAndSettle();
-      expect(repository.rankRequests.last, 'hongguo-real|1|false');
+      expect(repository.rankRequests.last, 'hongguo-real|1|true');
       expect(
         find.byKey(const ValueKey('rank-21-hongguo:rank:hongguo-hot:2')),
         findsNothing,

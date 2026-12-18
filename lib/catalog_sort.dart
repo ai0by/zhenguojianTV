@@ -18,25 +18,35 @@ class CatalogView {
     this.sort = CatalogSort.source,
     this.release = '',
     this.allSources = false,
+    this.tags = const {},
   });
   final CatalogSort sort;
   final String release;
   final bool allSources;
 
+  /// 标签筛选（0.9.0，目前只有红果有标签数据）。
+  ///
+  /// 空集 = 不筛。多选是**与**语义：选中「甜宠」「逆袭」只留下两个标签都有的剧。
+  /// 标签来自本地剧库缓存（`Drama.tags`），所以这是纯本地筛选，不发远程请求。
+  final Set<String> tags;
+
   CatalogView copyWith({
     CatalogSort? sort,
     String? release,
     bool? allSources,
+    Set<String>? tags,
   }) => CatalogView(
     sort: sort ?? this.sort,
     release: release ?? this.release,
     allSources: allSources ?? this.allSources,
+    tags: tags ?? this.tags,
   );
 
   Map<String, dynamic> toJson() => {
     'sort': sort.name,
     'release': release,
     'allSources': allSources,
+    'tags': tags.toList()..sort(),
   };
 
   factory CatalogView.fromJson(Map<String, dynamic> value) => CatalogView(
@@ -49,6 +59,10 @@ class CatalogView {
         ? value['release'] as String
         : '',
     allSources: value['allSources'] == true,
+    tags: {
+      for (final tag in value['tags'] as List? ?? const [])
+        if (tag is String && tag.trim().isNotEmpty) tag.trim(),
+    },
   );
 }
 
@@ -173,8 +187,50 @@ int _descending(num? a, num? b) => a == null
     ? -1
     : b.compareTo(a);
 
+/// 一部剧是否命中选中的标签（0.9.0）。
+///
+/// **与**语义：每选中一个标签，这部剧都得带着它。比较用 [normalizedSearchText]，
+/// 免得「甜 宠」和「甜宠」被当成两个标签。
+bool matchesTags(Drama drama, Set<String> tags) {
+  if (tags.isEmpty) return true;
+  final own = {for (final tag in drama.tags) normalizedSearchText(tag)};
+  for (final tag in tags) {
+    if (!own.contains(normalizedSearchText(tag))) return false;
+  }
+  return true;
+}
+
+/// 从一批剧集里统计标签，按出现次数从多到少排（0.9.0）。
+///
+/// 只留出现过的标签：红果的标签是运营随手加的，长尾里有大量只挂一部剧的
+/// 冷门词，全塞进筛选条会把面板撑爆。
+List<({String tag, int count})> catalogTagCounts(Iterable<Drama> rows) {
+  final counts = <String, int>{};
+  final display = <String, String>{};
+  for (final drama in rows) {
+    for (final tag in drama.tags) {
+      final trimmed = tag.trim();
+      if (trimmed.isEmpty) continue;
+      final key = normalizedSearchText(trimmed);
+      if (key.isEmpty) continue;
+      display.putIfAbsent(key, () => trimmed);
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+  }
+  final entries = [
+    for (final entry in counts.entries)
+      (tag: display[entry.key]!, count: entry.value),
+  ];
+  entries.sort((a, b) {
+    final byCount = b.count.compareTo(a.count);
+    return byCount != 0 ? byCount : a.tag.compareTo(b.tag);
+  });
+  return entries;
+}
+
 List<Drama> sortCatalog(Iterable<Drama> rows, CatalogView view) {
   final items = rows.where((drama) {
+    if (!matchesTags(drama, view.tags)) return false;
     if (view.release.isEmpty) return true;
     final release = drama.releaseStatus == 'completed'
         ? 'finished'

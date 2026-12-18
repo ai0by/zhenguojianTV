@@ -40,19 +40,32 @@ var (
 	huangguoAIBaseURL = "https://huangguoai.com"
 	// 黄果AI 镜像池与 config/source_mirrors.json 的 huangguoai 段保持一致。
 	// 官方 huangguoai.com 在国内被 DNS 污染（解析到 face:b00c 之类），实际能用的是
-	// 运营方那套 `<thu|pku|fdu>.<随机>.cc` 生成域名；2026-12 实测 dfyywnzli.cc
-	// 三个前缀都能直连、4 部剧走完 m3u8 → key → 分片。旧的 ediayikma.cc /
-	// agdkczeyx.cc 已经全部打不通，留作别的网络环境兜底，排在后面。
+	// 运营方那套 `<大学前缀>.<随机>.cc` 生成域名 + CloudFront 高速线路。
+	//
+	// 2026-12-17 实测（国内网络直连，不走代理）：旧一代 dfyywnzli.cc / ediayikma.cc /
+	// agdkczeyx.cc 已经全部直连超时（只能走代理）；新一代线路池换成官方发布页
+	// huangguo88.pages.dev/publish.js 与 huangguoai.io/go-home/ 公布的
+	// gcnvuvpqf.cc / ebjztzjm.cc 泛解析（18 个前缀，实测全部直连 200）以及两条
+	// CloudFront 高速线路 d2f1636icqru0f / d2prlw64zv3q3a.cloudfront.net。
+	// 详情页、播放接口、m3u8 均可在无代理环境直接跑通，旧域名只保留在
+	// providerSourceForURL 的识别列表里兼容旧缓存，不再放进候选池浪费首包时间。
 	huangguoAIBaseMirrors = []string{
-		"https://thu.dfyywnzli.cc",
-		"https://pku.dfyywnzli.cc",
-		"https://fdu.dfyywnzli.cc",
+		"https://f17d8.gcnvuvpqf.cc",
+		"https://thu.ebjztzjm.cc",
+		"https://d2f1636icqru0f.cloudfront.net",
+		"https://pku.ebjztzjm.cc",
+		"https://fdu.ebjztzjm.cc",
+		"https://nju.ebjztzjm.cc",
+		"https://zju.ebjztzjm.cc",
+		"https://xmu.ebjztzjm.cc",
+		"https://d2prlw64zv3q3a.cloudfront.net",
+		"https://fdu.gcnvuvpqf.cc",
+		"https://thu.gcnvuvpqf.cc",
+		"https://46a98.tzxlhplk.cc",
+		"https://huangguoai.io",
+		"https://huangguodrama.io",
+		"https://nju.spvozikpe.cc",
 		"https://huangguoai.com",
-		"https://thu.agdkczeyx.cc",
-		"https://ttvoij.ediayikma.cc",
-		"https://thu.ediayikma.cc",
-		"https://pku.ediayikma.cc",
-		"https://fdu.ediayikma.cc",
 	}
 	huangguoVideoBaseURL = "https://huangguo.video"
 	// 黄果剧场线路池。官方发布页 https://huangguo-publish.com/ 只登记两条：
@@ -75,18 +88,17 @@ var (
 
 	// 黄豆镜像池与 config/source_mirrors.json 的 huangdou 段保持一致。
 	// 远程配置拉取失败时靠这份内置列表兜底，媒体代理也用它识别 Referer。
+	//
+	// 2026-12-17 直连 + 代理双测清理：tideember.cc / ahievheved.cc /
+	// momodrift.top / zuzuspot.top / zuzucast.top / glowcanvas.cc 已经连 DNS
+	// 记录都没有（NXDOMAIN / 无 A 记录，阿里与腾讯 DoH 复核一致），直连与代理
+	// 全失败，已从池子里删掉；剩下的按「直连+代理都能通」优先排前面。
 	huangdouBaseMirrors = []string{
-		"https://tideember.cc",
-		"https://xqjurgek.top",
 		"https://iwgsqufx.cc",
 		"https://roufquunbu.cc",
-		"https://ahievheved.cc",
-		"https://momodrift.top",
-		"https://zuzuspot.top",
-		"https://zuzucast.top",
-		"https://glowcanvas.cc",
-		"https://eyeonneb.cc",
 		"https://lzlukvca.cc",
+		"https://xqjurgek.top",
+		"https://eyeonneb.cc",
 	}
 
 	huangguoAISlugs     = []string{"recommend", "newest", "ai-duanju", "ai-manju", "ai-huanlian", "ai-mogai", "ranks/hot"}
@@ -212,11 +224,14 @@ func canonicalProviderSource(source string) string {
 		return sourceHuangdou
 	case "hongguo", "hongguoduanju.com":
 		return sourceHongguo
-	case "huangju", "huangju.net", "api.huangju.net":
+	case "huangju", "huangju.net", "api.huangju.net", "huangju-api", "video.huangju.net",
+		huangjuAPICloudFrontHost, huangjuMediaCloudFrontHost:
 		return sourceHuangju
-	case "51duanju", "51短剧", "51dj", "blue.xdrgcewe.cc":
+	case "51duanju", "51短剧", "51dj", "blue.xdrgcewe.cc", "dq8n1stgzdrm7.cloudfront.net",
+		"51djapp.com", "51dj44.com", "civrcshe.cc", "qhcywnvu.cc":
 		return sourceDuanju51
-	case "yeguo", "野果", "野果短剧", "blue.ekzhadks.cc", "api.ekzhadks.cc":
+	case "yeguo", "野果", "野果短剧", "blue.ekzhadks.cc", "api.ekzhadks.cc",
+		"22e8d4.jihhwozu.cc", "as.jihhwozu.cc", "api.jihhwozu.cc":
 		return sourceYeguo
 	case "xiangjiao", "香蕉", "香蕉短剧", "xiangjiaoai.ai", "xiangjiao01.com":
 		return sourceXiangjiao
@@ -716,6 +731,11 @@ func (d *Downloader) raceProviderCandidates(ctx context.Context, rawURL, referer
 	// 代理可用时代理路径先发，直连路径晚 400ms 补位；没配代理时两发都是直连，
 	// 与旧行为一致。
 	proxyActive := d.proxyRouter != nil && d.proxyRouter.proxyConfigured()
+	// 2026-12-17：黄果AI 换成新一代线路（gcnvuvpqf.cc / ebjztzjm.cc / CloudFront）
+	// 后是「国内直连可用、走代理反而超时」，与黄果剧场的旧线路正好相反。
+	// 配了代理时也先发直连、代理那路 400ms 后补位，省掉每次详情/取流 400ms 的
+	// 空等；海外出口直连不通时仍由补位的代理路径兜住。
+	directFirst := providerSourceForURL(rawURL) == sourceHuangguoAI
 	total := len(candidates) * copies
 	raceCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -732,9 +752,12 @@ func (d *Downloader) raceProviderCandidates(ctx context.Context, rawURL, referer
 	}
 	for index, candidate := range candidates {
 		for copyIndex := 0; copyIndex < copies; copyIndex++ {
-			// 有代理：第一发走代理（遵循用户设置），第二发强制直连兜底。
+			// 有代理：一路走代理（遵循用户设置），一路强制直连兜底。
 			// 无代理：两发都直连（和以前完全一样）。
 			direct := copyIndex == 1 || !proxyActive
+			if directFirst && proxyActive {
+				direct = copyIndex == 0
+			}
 			if index == 0 && copyIndex == 0 {
 				launch(candidate, direct)
 				continue
@@ -839,9 +862,9 @@ func providerURLCandidates(rawURL string) []string {
 		add(rehostProviderURL(u, mirror))
 	}
 	// 以前这里还会拼 `<sha256 前 6 位>.ediayikma.cc` 之类的"生成镜像"兜底。
-	// 2026-12 实测 ediayikma.cc 整段已下线（8 个已知子域全部连不通），而新一
-	// 代线路是 thu/pku/fdu.dfyywnzli.cc 这种固定前缀，哈希拼出来的子域名一个
-	// 都不存在 —— 留着只会每次请求多白等两路，直接去掉。
+	// 2026-12 实测 ediayikma.cc 整段已下线（8 个已知子域全部连不通），而且新一
+	// 代线路（gcnvuvpqf.cc / ebjztzjm.cc）是固定前缀的泛解析，哈希拼出来的子域名
+	// 一样不存在 —— 留着只会每次请求多白等两路，直接去掉。
 	if len(out) == 0 {
 		return []string{rawURL}
 	}

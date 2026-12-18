@@ -223,11 +223,23 @@ def convert(svg_path):
     svg = open(svg_path, encoding="utf-8").read()
     grads = parse_gradients(svg)
 
-    # 单独取出 mask 里的镂空路径（logo_mark 用它挖掉书页白线）
-    cutouts = []
-    for mm in re.finditer(r"<mask[^>]*>(.*?)</mask>", svg, re.S):
-        for pm in re.finditer(r'<path[^>]*\sd="([^"]+)"[^>]*>', mm.group(1)):
-            cutouts.append(parse_path(pm.group(1)))
+    # mask 定义先按 id 建表，等解析到真正引用它的元素时再套用当时的
+    # transform（见下面的 `<g mask="url(#...)">` 分支）。
+    #
+    # 以前这里脱离上下文直接取 mask 里的原始坐标，而 logo_mark.svg 的
+    # 镂空放在 `<g transform="translate(-283 2) scale(1.45)">` 里面 ——
+    # 内容路径套了变换、镂空路径没套，开屏三角标就只剩半块白三角、
+    # 胶片齿孔也全偏了（0.8.48 修复）。
+    mask_paths = {}
+    for mm in re.finditer(r'<mask([^>]*)>(.*?)</mask>', svg, re.S):
+        mid = re.search(r'id="([^"]+)"', mm.group(1))
+        if not mid:
+            continue
+        ops_list = []
+        for pm in re.finditer(r'<path[^>]*\sd="([^"]+)"[^>]*>', mm.group(2)):
+            ops_list.append(parse_path(pm.group(1)))
+        mask_paths[mid.group(1)] = ops_list
+    cutout_ops = []
 
     vb = re.search(r'viewBox="([^"]+)"', svg)
     vw, vh = [float(v) for v in NUM.findall(vb.group(1))][2:4]
@@ -266,8 +278,15 @@ def convert(svg_path):
                     stroke_stack.pop()
             elif not selfclose:
                 tm = re.search(r'transform="([^"]+)"', attrs)
-                stack.append(compose(stack[-1],
-                                     parse_transform(tm.group(1) if tm else "")))
+                new_xf = compose(stack[-1],
+                                 parse_transform(tm.group(1) if tm else ""))
+                mask_ref = re.search(r'mask="url\(#([^)]+)\)"', attrs)
+                if mask_ref:
+                    for ops in mask_paths.get(mask_ref.group(1), []):
+                        transformed = transform_ops(ops, new_xf)
+                        if transformed:
+                            cutout_ops.append(transformed)
+                stack.append(new_xf)
                 fm = re.search(r'fill="([^"]+)"', attrs)
                 sm = re.search(r'stroke="([^"]+)"', attrs)
                 fill_stack.append(fm.group(1) if fm else fill_stack[-1])
@@ -329,7 +348,7 @@ def convert(svg_path):
             })
 
     cut_shapes = []
-    for ops in cutouts:
+    for ops in cutout_ops:
         if ops:
             cut_shapes.append({"kind": "path", "ops": ops, "fill": None,
                                "stroke": None, "strokeWidth": 0, "opacity": 1.0,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -64,6 +65,16 @@ class UpdateDownloader extends ChangeNotifier {
   bool _cancelled = false;
   DateTime _lastNotify = DateTime.fromMillisecondsSinceEpoch(0);
 
+  /// 0.8.48：下载速度改为「所有分片合计」的滚动采样。
+  ///
+  /// 以前是每个分片在自己的 12 秒窗口结束时写一次 `bytesPerSecond`，谁最后
+  /// 写谁生效：界面显示的是**单条连接**的速度（约为总速度的 1/4），而且分片
+  /// 陆续完成后数字会往下掉，看起来就像「越下越慢」。现在每 500ms 按
+  /// `received` 的增量算总速度，卡住时也会自然回落到 0。
+  Timer? _speedTimer;
+  int _speedBase = 0;
+  DateTime _speedAt = DateTime.fromMillisecondsSinceEpoch(0);
+
   bool get busy =>
       stage == UpdateDownloadStage.probing ||
       stage == UpdateDownloadStage.downloading ||
@@ -112,6 +123,7 @@ class UpdateDownloader extends ChangeNotifier {
       if (total <= 0) total = await _resolveSize(ranked.first);
       if (_aborted(generation)) return;
       _emit(UpdateDownloadStage.downloading);
+      _startSpeedSampling();
 
       if (total <= 0) {
         // 连总大小都问不出来，只能单连接硬下，靠 sha256 兜底。
@@ -130,7 +142,7 @@ class UpdateDownloader extends ChangeNotifier {
       if (_aborted(generation)) return;
       await _deleteQuietly(work);
       file = target;
-      bytesPerSecond = 0;
+      _stopSpeedSampling();
       _emit(UpdateDownloadStage.ready);
     } on _Cancelled {
       // 用户主动取消：保留已下的分片，下次接着下。
@@ -138,6 +150,8 @@ class UpdateDownloader extends ChangeNotifier {
       if (!_aborted(generation)) _fail(failure.message);
     } catch (_) {
       if (!_aborted(generation)) _fail('下载失败，请稍后再试');
+    } finally {
+      _stopSpeedSampling();
     }
   }
 
@@ -146,13 +160,14 @@ class UpdateDownloader extends ChangeNotifier {
     if (!busy) return;
     _cancelled = true;
     _generation++;
-    bytesPerSecond = 0;
+    _stopSpeedSampling();
     _emit(UpdateDownloadStage.idle);
   }
 
   /// 回到初始态（安装成功后调用）。已下载的文件不删，留着手动安装也能用。
   void reset() {
     if (busy) cancel();
+    _stopSpeedSampling();
     stage = UpdateDownloadStage.idle;
     file = null;
     error = '';
@@ -161,6 +176,33 @@ class UpdateDownloader extends ChangeNotifier {
     total = 0;
     bytesPerSecond = 0;
     _notify(force: true);
+  }
+
+  // —— 速度采样 ——
+
+  void _startSpeedSampling() {
+    _speedTimer?.cancel();
+    _speedBase = received;
+    _speedAt = DateTime.now();
+    bytesPerSecond = 0;
+    _speedTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!busy) return;
+      final now = DateTime.now();
+      final elapsed = now.difference(_speedAt).inMilliseconds;
+      if (elapsed <= 0) return;
+      final delta = received - _speedBase;
+      _speedBase = received;
+      _speedAt = now;
+      // 重新下载（非续传）时 received 会被重置，delta 为负就当作本窗口没数据。
+      bytesPerSecond = delta > 0 ? (delta * 1000 / elapsed).round() : 0;
+      _notify(force: true);
+    });
+  }
+
+  void _stopSpeedSampling() {
+    _speedTimer?.cancel();
+    _speedTimer = null;
+    bytesPerSecond = 0;
   }
 
   // —— 节点测速 ——
@@ -476,7 +518,8 @@ class UpdateDownloader extends ChangeNotifier {
       windowBytes += chunk.length;
       if (window.elapsed >= _speedWindow) {
         final speed = windowBytes * 1000 / window.elapsedMilliseconds;
-        bytesPerSecond = speed.round();
+        // 这里只负责「低速换节点」的看门狗；界面显示的速度由
+        // `_startSpeedSampling` 按所有分片合计采样（见文件顶部 0.8.48 说明）。
         if (speed < _minBytesPerSecond) {
           throw const UpdateException('节点太慢，已换下一个');
         }

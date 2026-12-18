@@ -38,6 +38,10 @@ func syntheticNativeCover(t *testing.T) ([]byte, []byte) {
 }
 
 func TestNativeCoverDecryptsAndPersistsAcrossRestart(t *testing.T) {
+	// 远程镜像缓存是包级全局的：别的用例拉过 GitHub 上的旧配置（首条还是上一代
+	// 域名）会污染这里的 providerBaseURL，导致 Referer 断言单跑过、全量挂。
+	resetProviderMirrorCaches()
+	t.Cleanup(resetProviderMirrorCaches)
 	plain, encrypted := syntheticNativeCover(t)
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -147,6 +151,8 @@ func TestNativeCoverFormatsFailuresAndOfflineFallback(t *testing.T) {
 }
 
 func TestNativeCoverRedirectAndBoundedDiskCache(t *testing.T) {
+	resetProviderMirrorCaches()
+	t.Cleanup(resetProviderMirrorCaches)
 	plain, _ := syntheticNativeCover(t)
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

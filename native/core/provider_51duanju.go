@@ -6,11 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
+	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	xhtml "golang.org/x/net/html"
 )
@@ -34,14 +38,306 @@ import (
 // `hg-card-grid` 子树，避免把 SEO 模板和隐藏面板混进目录。
 const (
 	sourceDuanju51     = "51duanju"
-	duanju51BaseURL    = "https://blue.xdrgcewe.cc"
 	duanju51PlayScheme = "51duanju-play://"
+
+	// 0.9.1：旧域名 blue.xdrgcewe.cc 已停用（无代理直连 RST），站点现在走
+	// CloudFront 分发域 + 每次从官方入口页动态下发的随机线路域名。
+	// 这里把 CloudFront 分发域当内置兜底（实测直连 200，页面结构完全一致），
+	// 动态线路由 discoverDuanju51Origins 从 https://qhcywnvu.cc/redirect/config
+	// 拉取并缓存。
+	duanju51CloudFrontOrigin = "https://dq8n1stgzdrm7.cloudfront.net"
+	duanju51LegacyOrigin     = "https://blue.xdrgcewe.cc"
+
+	duanju51DiscoveryTTL    = 6 * time.Hour
+	duanju51DiscoveryRetry  = 10 * time.Minute
+	duanju51DiscoveryBudget = 8 * time.Second
 )
 
+// 51 短剧的线路其实是 CloudFront 上的**通配子域**：`*.uovkdugj.cc` 下任意
+// 6 位标签都能解析并返回同一份站点（2026-12 实测），官方配置只是每次随机
+// 发几个标签做防封。配置接口本身也会被间歇性阻断，所以自己生成随机标签
+// 就能直接兜底，不必等配置。
+var duanju51WildcardRoots = []string{"uovkdugj.cc", "kptdguuh.cc"}
+
+// duanju51BaseURL 是站点默认基址（内置兜底），与 config/source_mirrors.json 的
+// 51duanju 段保持一致。
+const duanju51BaseURL = duanju51CloudFrontOrigin
+
 // 镜像池与 config/source_mirrors.json 的 51duanju 段保持一致。
-// 该站换域名很勤，新地址优先改远程配置，这份内置列表只作兜底。
+// 该站换域名很勤：动态线路由官方配置接口下发，这份内置列表只作兜底。
 var duanju51BaseMirrors = []string{
-	"https://blue.xdrgcewe.cc",
+	duanju51CloudFrontOrigin,
+	duanju51LegacyOrigin,
+}
+
+// duanju51DiscoveryURLs 是「取线路配置」的入口，按顺序尝试：
+//   - qhcywnvu.cc/redirect/config 直接返回线路 JSON（官方入口页 meta 里的地址）；
+//   - 51djapp.com / civrcshe.cc 是官方入口页，meta redirect-config-url 指向配置；
+//   - 51dj44.com 是 JS 跳转页，跳到入口页后再取 meta。
+//
+// 入口页会随官方换域名变化，所以配置地址失败时逐级回退到入口页重新发现。
+var duanju51DiscoveryURLs = []string{
+	"https://qhcywnvu.cc/redirect/config",
+	"https://51djapp.com/",
+	"https://civrcshe.cc/",
+	"https://51dj44.com/",
+}
+
+type duanju51Link struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+type duanju51DiscoveryState struct {
+	mu       sync.Mutex
+	origins  []string
+	expires  time.Time
+	inflight bool
+}
+
+var duanju51Discovery duanju51DiscoveryState
+
+// resetDuanju51Discovery 清空进程级线路发现缓存（测试隔离用）。
+func resetDuanju51Discovery() {
+	duanju51Discovery.mu.Lock()
+	duanju51Discovery.origins = nil
+	duanju51Discovery.expires = time.Time{}
+	duanju51Discovery.mu.Unlock()
+}
+
+// duanju51PreferredOrigin 返回当前已知的首选线路（同步、不触发网络请求）。
+// 供 providerBaseURL 这类高频同步调用使用。
+func duanju51PreferredOrigin() string {
+	duanju51Discovery.mu.Lock()
+	defer duanju51Discovery.mu.Unlock()
+	if time.Now().Before(duanju51Discovery.expires) && len(duanju51Discovery.origins) > 0 {
+		return duanju51Discovery.origins[0]
+	}
+	return duanju51BaseURL
+}
+
+// duanju51GeneratedOrigins 生成通配子域线路（配置接口不可用时的即时兜底）。
+func duanju51GeneratedOrigins() []string {
+	origins := make([]string, 0, len(duanju51WildcardRoots))
+	for _, root := range duanju51WildcardRoots {
+		label := randomHex(3)
+		if label == "" {
+			continue
+		}
+		origins = append(origins, "https://"+label+"."+root)
+	}
+	return origins
+}
+
+// duanju51DiscoveredOrigins 返回缓存的线路。
+//   - 首次启动（缓存为空）：立刻用通配随机子域兜底，同时在后台拉官方配置，
+//     不阻塞首屏；
+//   - 已有缓存但过期：先返回旧线路，同时在后台刷新。
+func (d *Downloader) duanju51DiscoveredOrigins() []string {
+	now := time.Now()
+	duanju51Discovery.mu.Lock()
+	origins := append([]string(nil), duanju51Discovery.origins...)
+	if now.Before(duanju51Discovery.expires) {
+		duanju51Discovery.mu.Unlock()
+		return origins
+	}
+	if len(origins) == 0 {
+		origins = duanju51GeneratedOrigins()
+		duanju51Discovery.origins = origins
+		duanju51Discovery.expires = now.Add(duanju51DiscoveryRetry)
+	}
+	if !duanju51Discovery.inflight {
+		duanju51Discovery.inflight = true
+		go d.refreshDuanju51Discovery(duanju51DiscoveryBudget)
+	}
+	duanju51Discovery.mu.Unlock()
+	return origins
+}
+
+func (d *Downloader) refreshDuanju51Discovery(budget time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	origins := d.discoverDuanju51Origins(ctx)
+	now := time.Now()
+	duanju51Discovery.mu.Lock()
+	if len(origins) > 0 {
+		duanju51Discovery.origins = origins
+		duanju51Discovery.expires = now.Add(duanju51DiscoveryTTL)
+	} else {
+		// 配置接口不可用：保留现有线路（首次启动时是通配随机子域），10 分钟后再试。
+		if len(duanju51Discovery.origins) == 0 {
+			duanju51Discovery.origins = duanju51GeneratedOrigins()
+		}
+		duanju51Discovery.expires = now.Add(duanju51DiscoveryRetry)
+	}
+	duanju51Discovery.inflight = false
+	duanju51Discovery.mu.Unlock()
+	for _, origin := range origins {
+		if parsed, err := url.Parse(origin); err == nil && parsed.Hostname() != "" {
+			rememberProviderOriginHost(parsed.Hostname(), sourceDuanju51)
+		}
+	}
+}
+
+// discoverDuanju51Origins 并发尝试所有入口，返回最先解析出的线路。
+// 入口域名随时可能被墙/失效（2026-12 实测 qhcywnvu.cc 会间歇性挂起），
+// 串行等超时会把整个发现预算耗在第一条上，所以这里谁先回用谁。
+func (d *Downloader) discoverDuanju51Origins(ctx context.Context) []string {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan []string, len(duanju51DiscoveryURLs))
+	for _, entry := range duanju51DiscoveryURLs {
+		go func(entry string) {
+			results <- d.discoverDuanju51FromEntry(ctx, entry)
+		}(entry)
+	}
+	for range duanju51DiscoveryURLs {
+		select {
+		case <-ctx.Done():
+			return nil
+		case origins := <-results:
+			if len(origins) > 0 {
+				cancel()
+				return origins
+			}
+		}
+	}
+	return nil
+}
+
+// discoverDuanju51FromEntry 从单个入口（配置 JSON / 入口页 meta / 跳转页）发现线路。
+func (d *Downloader) discoverDuanju51FromEntry(ctx context.Context, entry string) []string {
+	body, err := d.fetchDuanju51DiscoveryText(ctx, entry)
+	if err != nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(body)
+	if strings.HasPrefix(trimmed, "{") {
+		return duanju51ConfigOrigins([]byte(body))
+	}
+	configURL := duanju51EntryConfigURL(body)
+	if configURL == "" {
+		next := duanju51EntryRedirectURL(body)
+		if next == "" || strings.EqualFold(strings.TrimRight(next, "/"), strings.TrimRight(entry, "/")) {
+			return nil
+		}
+		nextBody, nextErr := d.fetchDuanju51DiscoveryText(ctx, next)
+		if nextErr != nil {
+			return nil
+		}
+		configURL = duanju51EntryConfigURL(nextBody)
+	}
+	if configURL == "" {
+		return nil
+	}
+	configBody, err := d.fetchDuanju51DiscoveryText(ctx, configURL)
+	if err != nil {
+		return nil
+	}
+	return duanju51ConfigOrigins([]byte(configBody))
+}
+
+func (d *Downloader) fetchDuanju51DiscoveryText(ctx context.Context, rawURL string) (string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("User-Agent", userAgent)
+	request.Header.Set("Accept", "text/html,application/json,*/*")
+	response, err := d.doCatalogRequestWithTimeout(request, 3*time.Second)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+	if err != nil {
+		return "", err
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 || catalogResponseBlockReason(response, body) != "" {
+		return "", fmt.Errorf("51短剧线路入口 HTTP %d", response.StatusCode)
+	}
+	return string(body), nil
+}
+
+// duanju51EntryConfigURL 从官方入口页的 meta redirect-config-url 取配置地址。
+func duanju51EntryConfigURL(page string) string {
+	for _, tag := range duanju51MetaTagPattern.FindAllString(page, 32) {
+		if !strings.Contains(strings.ToLower(tag), "redirect-config-url") {
+			continue
+		}
+		match := duanju51MetaContentPattern.FindStringSubmatch(tag)
+		if len(match) != 2 {
+			continue
+		}
+		parsed, err := url.Parse(strings.TrimSpace(match[1]))
+		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || len(parsed.String()) > 512 {
+			continue
+		}
+		return parsed.String()
+	}
+	return ""
+}
+
+// duanju51EntryRedirectURL 从跳转页取 https 跳转目标（如 51dj44.com → civrcshe.cc）。
+func duanju51EntryRedirectURL(page string) string {
+	match := duanju51HrefPattern.FindStringSubmatch(page)
+	if len(match) != 2 {
+		return ""
+	}
+	parsed, err := url.Parse(strings.TrimSpace(match[1]))
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || len(parsed.String()) > 512 {
+		return ""
+	}
+	return parsed.String()
+}
+
+// duanju51ConfigOrigins 解析官方线路配置 JSON，返回按优先级排好的站点 origin。
+//
+// 配置结构（2026-12 实测）：
+//
+//	{"data":{"domain":[{"name":"线路 01","value":"https://xxx.uovkdugj.cc/"}],
+//	         "cf_url":"https://xxx.cloudfront.net/",
+//	         "official_backup":"https://xxx.uovkdugj.cc/",
+//	         "backup_domain":[{"name":"备用线路 01","value":"https://xxx.kptdguuh.cc/"}]}}
+//
+// app_url 是 App 下载落地页（/newest 回 404），不放进站点候选。
+func duanju51ConfigOrigins(body []byte) []string {
+	var payload struct {
+		Data *struct {
+			Domain   []duanju51Link `json:"domain"`
+			Display  []duanju51Link `json:"display_domain"`
+			Backup   []duanju51Link `json:"backup_domain"`
+			CFURL    string         `json:"cf_url"`
+			Official string         `json:"official_backup"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &payload) != nil || payload.Data == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var origins []string
+	add := func(raw string) {
+		origin := validProviderMirrorOrigin(raw)
+		if origin == "" || seen[origin] || len(origins) >= 12 {
+			return
+		}
+		seen[origin] = true
+		origins = append(origins, origin)
+	}
+	for _, item := range payload.Data.Domain {
+		add(item.Value)
+	}
+	if len(origins) == 0 {
+		for _, item := range payload.Data.Display {
+			add(item.Value)
+		}
+	}
+	add(payload.Data.CFURL)
+	add(payload.Data.Official)
+	for _, item := range payload.Data.Backup {
+		add(item.Value)
+	}
+	return origins
 }
 
 var duanju51Categories = []nativeCategory{
@@ -71,6 +367,10 @@ var (
 	// 徽标放在集数前面，直接 FindString("[0-9]+") 会拿到 3，于是整张卡
 	// 在列表里都显示 3 集。
 	duanju51CardEpisodePattern = regexp.MustCompile(`(?i)(?:更新至|共|全|完结)?\s*0*(\d+)\s*(?:集|话|期)`)
+	// 官方入口页 / 跳转页解析（线路发现用）。
+	duanju51MetaTagPattern     = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
+	duanju51MetaContentPattern = regexp.MustCompile(`(?i)content=["']([^"']+)["']`)
+	duanju51HrefPattern        = regexp.MustCompile(`(?i)href=["'](https://[^"'\s>]+)["']`)
 )
 
 func duanju51MirrorHost(host string) bool {
@@ -83,7 +383,14 @@ func duanju51MirrorHost(host string) bool {
 			return true
 		}
 	}
-	return false
+	// 通配线路根域下的任意子域都是 51 短剧（含运行时随机生成的线路）。
+	for _, root := range duanju51WildcardRoots {
+		if host == root || strings.HasSuffix(host, "."+root) {
+			return true
+		}
+	}
+	// 动态发现出来的其他线路域名在发现时登记到 providerSourceOrigins，这里按登记表识别。
+	return providerSourceForHost(host) == sourceDuanju51
 }
 
 func duanju51NumericID(value string) bool {
@@ -196,7 +503,8 @@ func (d *Downloader) fetchDuanju51CatalogPage(ctx context.Context, page int, cat
 	if err != nil {
 		return nil, false, err
 	}
-	items := duanju51CardDramas(body)
+	// 相对封面要拼在「这次实际命中的线路」上，不能用写死的旧域名。
+	items := duanju51CardDramasWithBase(body, d.providerBaseURL(sourceDuanju51))
 	// 分页以页面里的「下一页」链接为准，避免最后一页翻出 404。
 	more := len(items) > 0 && duanju51HasNextPage(body, page)
 	return items, more, nil
@@ -241,7 +549,7 @@ func (d *Downloader) fetchDuanju51Detail(ctx context.Context, sourceID string) (
 	chapters = uniqueChapters(chapters)
 
 	title := firstNonEmpty(mapString(data, "title"), "短剧"+sourceID)
-	cover := duanju51AbsoluteURL(mapString(data, "coverSrc", "posterSrc"))
+	cover := duanju51AbsoluteURL(mapString(data, "coverSrc", "posterSrc"), base)
 	description := mapString(data, "description")
 	vip := false
 	drama := Drama{
@@ -455,6 +763,10 @@ func duanju51HasNextPage(rawHTML string, page int) bool {
 
 // duanju51CardDramas 解析列表页 / 搜索页 / 榜单页的卡片。
 func duanju51CardDramas(rawHTML string) []Drama {
+	return duanju51CardDramasWithBase(rawHTML, duanju51BaseURL)
+}
+
+func duanju51CardDramasWithBase(rawHTML, base string) []Drama {
 	doc := maccmsDocument(rawHTML)
 	if doc == nil {
 		return nil
@@ -480,7 +792,7 @@ func duanju51CardDramas(rawHTML string) []Drama {
 		if duanju51HiddenCard(card) {
 			continue
 		}
-		drama, ok := duanju51CardDrama(card)
+		drama, ok := duanju51CardDrama(card, base)
 		if !ok || seen[drama.SourceID] {
 			continue
 		}
@@ -500,7 +812,7 @@ func duanju51HiddenCard(node *xhtml.Node) bool {
 	return false
 }
 
-func duanju51CardDrama(card *xhtml.Node) (Drama, bool) {
+func duanju51CardDrama(card *xhtml.Node, base string) (Drama, bool) {
 	videoID := maccmsAttr(card, "data-track-id")
 	if videoID == "" {
 		for _, anchor := range maccmsNodes(card, func(node *xhtml.Node) bool {
@@ -535,7 +847,7 @@ func duanju51CardDrama(card *xhtml.Node) (Drama, bool) {
 		if candidate == "" || strings.Contains(candidate, "cover-placeholder") {
 			continue
 		}
-		cover = duanju51AbsoluteURL(candidate)
+		cover = duanju51AbsoluteURL(candidate, base)
 		break
 	}
 
@@ -631,7 +943,7 @@ func duanju51VisibleText(node *xhtml.Node) string {
 	return strings.Join(strings.Fields(builder.String()), " ")
 }
 
-func duanju51AbsoluteURL(raw string) string {
+func duanju51AbsoluteURL(raw, base string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return ""
@@ -640,7 +952,11 @@ func duanju51AbsoluteURL(raw string) string {
 		return "https:" + raw
 	}
 	if strings.HasPrefix(raw, "/") {
-		return duanju51BaseURL + raw
+		base = strings.TrimRight(strings.TrimSpace(base), "/")
+		if base == "" {
+			base = duanju51BaseURL
+		}
+		return base + raw
 	}
 	return raw
 }

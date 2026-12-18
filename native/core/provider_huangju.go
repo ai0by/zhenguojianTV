@@ -346,10 +346,45 @@ func huangjuMediaCredentials(headers http.Header, address, site string, expirati
 	if err != nil || !isProviderHTTPMediaURL(address) || parsed.User != nil {
 		return nil, errors.New("黄剧播放地址无效")
 	}
-	return &providerMediaCredentials{
+	credentials := &providerMediaCredentials{
 		cookie: strings.Join(values, "; "), origin: providerMediaOrigin(parsed),
 		referer: site + "/", userAgent: huangjuUserAgent, expires: expires,
-	}, nil
+	}
+	// 播放地址已改写到 CloudFront 分发域，请求时 Host 头要还原成
+	// video.huangju.net（签名 Cookie 的 Resource 与 CloudFront 路由都按真实域名）。
+	if huangjuHostForCloudFront(parsed.Hostname()) == "video.huangju.net" {
+		credentials.hostOverride = "video.huangju.net"
+	}
+	return credentials, nil
+}
+
+// huangjuMediaAddress 把黄剧视频地址改写到 CloudFront 分发域。
+// video.huangju.net 无代理直连会被 RST，分发域可直连；Host 头由
+// providerMediaCredentials.hostOverride 还原成真实域名。
+func huangjuMediaAddress(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || huangjuMediaCloudFrontHost == "" {
+		return raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(parsed.Hostname(), "video.huangju.net") {
+		return raw
+	}
+	parsed.Host = huangjuMediaCloudFrontHost
+	return parsed.String()
+}
+
+// applyHuangjuVideoHost 把发往 video.huangju.net 的普通 GET（封面等无签名请求）
+// 改写到 CloudFront 分发域，并用 Host 头保留真实域名。
+func applyHuangjuVideoHost(request *http.Request) {
+	if request == nil || request.URL == nil || huangjuMediaCloudFrontHost == "" {
+		return
+	}
+	if !strings.EqualFold(request.URL.Hostname(), "video.huangju.net") {
+		return
+	}
+	request.Host = "video.huangju.net"
+	request.URL.Host = huangjuMediaCloudFrontHost
 }
 
 func (d *Downloader) resolveHuangjuMedia(ctx context.Context, task Task) (providerMedia, error) {
@@ -368,6 +403,7 @@ func (d *Downloader) resolveHuangjuMedia(ctx context.Context, task Task) (provid
 	}
 	row, _ := huangjuPayload(response.value).(map[string]any)
 	address, _ := row["url"].(string)
+	address = huangjuMediaAddress(address)
 	credentials, err := huangjuMediaCredentials(response.headers, address, d.providerBaseURL(sourceHuangju), row["expiresAt"])
 	if err != nil {
 		return providerMedia{}, err
