@@ -2,28 +2,28 @@
   "version": 1,
   "ttlSeconds": 21600,
   "latest": {
-    "version": "0.9.3",
-    "build": 134,
-    "tag": "v0.9.3",
-    "notes": "0.9.3 · 新增 91短剧 / 热浪短剧黑洞站源",
+    "version": "0.9.3-rc.1",
+    "build": 135,
+    "tag": "v0.9.3-rc.1",
+    "notes": "0.9.3 · 筛选面板可上下滑动 + 入口改名「筛选」 + 91/热浪大陆线路修复（rc.1）",
     "assets": [
       {
         "abi": "all",
-        "name": "zhenguojianTV-0.9.3+134-all.apk",
-        "size": 73408915,
-        "sha256": "717ad621f8a607bec8dc0b0d280e792253908426825a871f88aea387e2c159b4"
+        "name": "zhenguojianTV-0.9.3+135-all.apk",
+        "size": 73411471,
+        "sha256": "1f7d47dcd737ea39ec70d20f12cd7aa48913605d715d70b24d17a5d7b01118f2"
       },
       {
         "abi": "arm64-v8a",
-        "name": "zhenguojianTV-0.9.3+134-arm64-v8a.apk",
-        "size": 33234299,
-        "sha256": "f1d2741a4b448b3cb5c83e06cd7fe2da00fca23bf5e50f7d222e1ebbcb9ff9ae"
+        "name": "zhenguojianTV-0.9.3+135-arm64-v8a.apk",
+        "size": 33235319,
+        "sha256": "16c58f0621d98c394330a7cb56e82dff8c5f3e7cd24a61ff723301eaf8025240"
       },
       {
         "abi": "armeabi-v7a",
-        "name": "zhenguojianTV-0.9.3+134-armeabi-v7a.apk",
-        "size": 41811612,
-        "sha256": "c1c74bd01936ac1925f1a154fa995e774c1375406e720990573a1e1199b360bd"
+        "name": "zhenguojianTV-0.9.3+135-armeabi-v7a.apk",
+        "size": 41813137,
+        "sha256": "ba6df6977ad90107819ed8cb809b5678508b05749e5cdf41b9c2d8f2a1ef7949"
       }
     ]
   },
