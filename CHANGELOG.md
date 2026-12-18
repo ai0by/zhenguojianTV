@@ -4,6 +4,13 @@
 
 > 每个 `### <版本> · <主题>` 小节会被 `Build APK` 工作流自动抓取，用来生成对应 Release 的发布说明，新增版本时请沿用这个标题格式。
 
+### 0.9.3 · 新增 91短剧 / 热浪短剧黑洞站源
+
+- **新增两个成人向黑洞站源**：「91短剧」（`91dj`）和「热浪」（`relang`）已加入站源列表，默认归黑洞作用域，需解锁后才会展示，普通作用域不受影响。两站共用 `provider_playlet.go`：目录、搜索、详情、取流都走同一套 `POST /api.php/api/...` 接口，请求带前端固定字段，响应信封里的 `data` 用前端公开 JS 中的 AES-128-CBC 密钥 / IV 解密；站点接口基址与播放 CDN 独立配置。
+- **取流不缓存旧地址**：详情只保存 `playlet-play://<episode_id>` 占位，真正播放时再调 `/api/playlet/play` 换新鲜 m3u8 地址，避免直接缓存播放链接导致过期；分集按 `sort` 排序，搜索走 `/api/search/result`。
+- **线路与镜像同步**：`config/source_mirrors.json` 为两站加入国内随机子域 / CloudFront 线路与永久海外域名兜底；封面按当前站点地址解析，域名识别覆盖两站主域与新线路根域，历史记录 / 局域网同步里的 `91dj:` / `relang:` 剧集 ID 能正常解析。
+- **验证**：新增 Go 单测覆盖接口加解密、目录 / 搜索 / 详情 / 取流解析与 ID 校验，另有 `PLAYLET_LIVE_TEST=1` 才会跑的真网用例；Dart `test/sources_test.dart` 新增两站注册为黑洞源、可搜索、可分段的断言。`go build/vet/gofmt/test` 全绿（`ok duanjuapp/native/core`），全站源线 `flutter test --dart-define=ALL_SOURCES=true --concurrency=1` 通过（273 passed / 1 skipped），`flutter analyze --no-fatal-infos --no-fatal-warnings` 0 error。版本 `0.9.3+134`。
+
 ### 0.9.2 · 切站源作用域不再卡顿 + 升级后默认普通站源 + 排序与筛选行内展开 + 标签筛选覆盖六站源
 
 - **切换普通 / 黑洞站源不再卡顿**：以前切换作用域时，`sourceScope`、`scopeUnlocked`、`source`、`multiSources`、`catalogView` 各自写一次盘、各自通知一次界面，整份快照被 `jsonEncode` 并落盘 5 遍，`HomeScreen` 整棵树也跟着重建 5 遍，还夹着重复的 `_load` / `_loadCategories`。现在合并成 `LocalStore.setScopeAndSources` 一次提交、一次通知，`_applyScope` 单次 `setState` 后只触发一次剧库与分类重载；`setSourceScope` 同样合并为一次提交；`setCatalogSource` / `setMultiSources` 值没变时直接跳过，不再空写盘、空通知。
