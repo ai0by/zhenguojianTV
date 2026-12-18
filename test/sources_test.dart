@@ -202,6 +202,21 @@ void main() {
     expect(ai2048.pagedSearch, isTrue);
   });
 
+  // 2026-12：91短剧 / 热浪短剧成人向短剧。归黑洞源（默认不展示），
+  // 可搜索、可分页，历史记录里的 91dj: / relang: 也能认出来。
+  test('91dj and relang sources are registered as blackhole sources', () {
+    for (final id in ['91dj', 'relang']) {
+      expect(SourceSite.isAvailable(id), isTrue, reason: '$id 应可选');
+      expect(SourceSite.isBlackhole(id), isTrue);
+      expect(SourceSite.isHidden(id), isFalse);
+      final site = SourceSite.byId(id);
+      expect(site.onlineSearch, isTrue);
+      expect(site.pagedSearch, isTrue);
+    }
+    expect(SourceSite.byId('91dj').name, '91短剧');
+    expect(SourceSite.byId('relang').name, '热浪');
+  });
+
   // 0.8.25：接入两个番剧站（MX动漫 / 囧次元），并把青空隐藏。
   //
   // 青空的隐藏走 [SourceSite.hiddenIds]（与黑洞同一处过滤），**不能**塞进

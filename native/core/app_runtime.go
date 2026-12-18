@@ -830,6 +830,18 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		result.HasMore = more
 		return result, nil
 	}
+	// 91短剧 / 热浪短剧（2026-12）：成人向，搜索走 /api/search/result。
+	if query != "" && (source == source91DJ || source == sourceRelang) {
+		items, more, err := d.fetchPlayletCatalogPage(ctx, source, page, "", query)
+		if err != nil {
+			return result, err
+		}
+		for _, drama := range items {
+			result.Items = append(result.Items, nativeNormalize(drama))
+		}
+		result.HasMore = more
+		return result, nil
+	}
 	// 2048AI（2026-12）：搜索走 /search?contentType=drama，与目录同一套 JSON。
 	if query != "" && source == sourceAI2048 {
 		items, more, err := d.fetchAI2048CatalogPage(ctx, page, "", query)
@@ -955,6 +967,8 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		items, result.HasMore, err = d.fetchJinguoCatalogPage(ctx, page, category, "")
 	case sourceAI2048:
 		items, result.HasMore, err = d.fetchAI2048CatalogPage(ctx, page, category, "")
+	case source91DJ, sourceRelang:
+		items, result.HasMore, err = d.fetchPlayletCatalogPage(ctx, source, page, category, "")
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
 		items, result.HasMore, err = d.fetchMaccmsCatalogPage(ctx, source, page, "")
@@ -1027,6 +1041,8 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchJinguoDetail(ctx, sourceID)
 	case sourceAI2048:
 		raw, chapters, err = engine.downloader.fetchAI2048Detail(ctx, sourceID)
+	case source91DJ, sourceRelang:
+		raw, chapters, err = engine.downloader.fetchPlayletDetail(ctx, source, sourceID)
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
 		raw, chapters, err = engine.downloader.fetchMaccmsDetail(ctx, source, sourceID)

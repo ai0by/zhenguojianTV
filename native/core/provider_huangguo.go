@@ -206,7 +206,7 @@ func isHuangguoProviderSource(source string) bool {
 	switch canonicalProviderSource(source) {
 	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceDuanju51, sourceYeguo, sourceXiangjiao, sourceCloudFront, sourceEZDMW,
 		sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo, sourceSorani, sourceHema,
-		sourceJinguo, sourceMxdm, sourceJcydm, sourceAI2048:
+		sourceJinguo, sourceMxdm, sourceJcydm, sourceAI2048, source91DJ, sourceRelang:
 		return true
 	default:
 		return false
@@ -253,6 +253,12 @@ func canonicalProviderSource(source string) string {
 	// 局域网同步与旧存档里的 `2048ai:123` 才能正确回落到这个站源。
 	case "2048ai", "2048AI", "2048ai.vip", "www.2048ai.vip":
 		return sourceAI2048
+	// 91短剧 / 热浪短剧（2026-12）：成人向，黑洞站源。名字 / 域名都收进来，
+	// 局域网同步与旧存档里的 `91dj:123` / `relang:123` 才能正确回落。
+	case "91dj", "91短剧", "91dj1.com", "www.91dj1.com":
+		return source91DJ
+	case "relang", "热浪", "热浪短剧", "relang66.com", "www.relang66.com":
+		return sourceRelang
 	// 0.8.11：苹果CMS 采集站。名字 / 域名都收进来，局域网同步与旧存档里的
 	// `huaguo:123` 才能正确回落到对应站源。
 	case "huaguo", "花果", "花生", "www.zywest263.com", "zywest263.com":

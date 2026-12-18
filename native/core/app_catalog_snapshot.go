@@ -185,6 +185,8 @@ func CatalogSnapshotSources() []string {
 		sourceMxdm,
 		sourceJcydm,
 		sourceAI2048,
+		source91DJ,
+		sourceRelang,
 	}
 	sources := make([]string, 0, len(candidates))
 	for _, source := range candidates {

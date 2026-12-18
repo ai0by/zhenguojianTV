@@ -22,6 +22,9 @@ class SourceSite {
       id == 'jinguo' ||
       // 2048AI（2026-12）：成人向 AI 短剧，搜索走 /search?contentType=drama。
       id == '2048ai' ||
+      // 91短剧 / 热浪短剧（2026-12）：成人向，搜索走 /api/search/result。
+      id == '91dj' ||
+      id == 'relang' ||
       // 苹果CMS 采集站（0.8.11）：网果的搜索页被 WAF 拦死（返回"安全验证"），
       // 只走本地缓存搜索，所以不在这个列表里。
       id == 'huaguo' ||
@@ -40,6 +43,8 @@ class SourceSite {
     'hema' ||
     'jinguo' ||
     '2048ai' ||
+    '91dj' ||
+    'relang' ||
     'faguo' ||
     'wuguo' ||
     'jcydm' => true,
@@ -71,6 +76,9 @@ class SourceSite {
   static const jinguo = SourceSite('jinguo', '禁果', '短剧 · 全站可播');
   // 2048AI（2026-12）：成人向 AI 短剧，JSON API，黑洞站源默认不展示。
   static const ai2048 = SourceSite('2048ai', '2048AI', 'AI 短剧 · 成人向');
+  // 91短剧 / 热浪短剧（2026-12）：成人向短剧，同一后端体系，黑洞默认不展示。
+  static const dj91 = SourceSite('91dj', '91短剧', '短剧 · 成人向');
+  static const relang = SourceSite('relang', '热浪', '短剧 · 成人向');
   // 苹果CMS 采集站（0.8.11）。四个站都是整部剧一个视频，只有发果按集拆开。
   static const huaguo = SourceSite('huaguo', '花果', '短剧 · 花生短剧');
   static const wangguo = SourceSite('wangguo', '网果', '短剧 · 短剧网');
@@ -115,6 +123,8 @@ class SourceSite {
     hema,
     jinguo,
     ai2048,
+    dj91,
+    relang,
     huaguo,
     wangguo,
     faguo,
@@ -145,6 +155,8 @@ class SourceSite {
           hema,
           jinguo,
           ai2048,
+          dj91,
+          relang,
           huaguo,
           wangguo,
           faguo,
@@ -176,6 +188,9 @@ class SourceSite {
     'jinguo',
     // 2048AI（2026-12）：成人向内容，沿用黑洞开关，默认不展示。
     '2048ai',
+    // 91短剧 / 热浪短剧（2026-12）：成人向内容，沿用黑洞开关，默认不展示。
+    '91dj',
+    'relang',
     // 黄果三入口（剧场 / AI / 旧版）都算黑洞；0.8.36 起它们展示上已拆开，
     // 但开关仍共用一个「黑洞」口令，避免用户只开一个却漏掉另外两个。
     'huangguo-video',

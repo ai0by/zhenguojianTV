@@ -63,6 +63,8 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = jinguoSiteBaseURL
 	case sourceAI2048:
 		fallback = ai2048SiteBaseURL
+	case source91DJ, sourceRelang:
+		fallback = playletSiteBases[source]
 	case sourceHuaguo:
 		fallback = huaguoBaseURL
 	case sourceWangguo:
@@ -140,6 +142,13 @@ func providerSourceForURL(raw string) string {
 		return sourceJinguo
 	case host == "2048ai.vip" || host == "www.2048ai.vip":
 		return sourceAI2048
+	case host == "91dj1.com" || host == "www.91dj1.com" ||
+		strings.HasSuffix(host, ".cpcusxhw.cc") || strings.HasSuffix(host, ".qsutaxxc.cc"):
+		return source91DJ
+	case host == "relang66.com" || host == "www.relang66.com" ||
+		strings.HasSuffix(host, ".bcumrxvb.cc") || strings.HasSuffix(host, ".hukznunz.cc") ||
+		strings.HasSuffix(host, ".scxsezhs.cc") || strings.HasSuffix(host, ".lseijffl.cc"):
+		return sourceRelang
 	case maccmsMirrorHost(host):
 		// 苹果CMS 采集站（花果 / 网果 / 发果 / 伍果），域名都登记在
 		// maccmsProfiles 里，加站只需要改那一张表。
@@ -310,6 +319,16 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	if chapter.Source == sourceAI2048 && strings.HasPrefix(chapter.VideoURL, "2048ai-play://") {
 		var err error
 		media, err = d.resolveAI2048Playback(ctx, task)
+		if err != nil {
+			return providerMedia{}, err
+		}
+	}
+	// 91短剧 / 热浪短剧（2026-12）：详情里存 playlet-play://<episode_id>
+	// 占位，播放时调 /api/playlet/play 换新鲜 m3u8。
+	if (chapter.Source == source91DJ || chapter.Source == sourceRelang) &&
+		strings.HasPrefix(chapter.VideoURL, "playlet-play://") {
+		var err error
+		media, err = d.resolvePlayletPlayback(ctx, task)
 		if err != nil {
 			return providerMedia{}, err
 		}
