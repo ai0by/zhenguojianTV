@@ -4,6 +4,14 @@
 
 > 每个 `### <版本> · <主题>` 小节会被 `Build APK` 工作流自动抓取，用来生成对应 Release 的发布说明，新增版本时请沿用这个标题格式。
 
+### 0.9.2 · 切站源作用域不再卡顿 + 升级后默认普通站源 + 排序与筛选面板可下拉关闭
+
+- **切换普通 / 黑洞站源不再卡顿**：以前切换作用域时，`sourceScope`、`scopeUnlocked`、`source`、`multiSources`、`catalogView` 各自写一次盘、各自通知一次界面，整份快照被 `jsonEncode` 并落盘 5 遍，`HomeScreen` 整棵树也跟着重建 5 遍，还夹着重复的 `_load` / `_loadCategories`。现在合并成 `LocalStore.setScopeAndSources` 一次提交、一次通知，`_applyScope` 单次 `setState` 后只触发一次剧库与分类重载；`setSourceScope` 同样合并为一次提交；`setCatalogSource` / `setMultiSources` 值没变时直接跳过，不再空写盘、空通知。
+- **首次进入默认回到普通站源的红果**：之前读作用域时会回退旧键 `blackhole: true`（0.8.x 时代的开关），老用户升级后第一次打开会直接落在黑洞站源。现在作用域只认新键 `sourceScope`，旧布尔只用来推断「已解锁过口令」（`scopeUnlocked`），不再决定当前作用域；普通作用域首屏就是红果。备份导出 / 恢复同样只按 `sourceScope` 决定作用域，老备份缺该字段时按普通恢复、仍保留解锁标记。
+- **排序与筛选面板可以下拉关闭**：面板内容在滚动视图里，下拉手势被滚动视图吃掉，外层 BottomSheet 抢不到，拉下来弹不回去。现在监听滚动通知：列表在顶部继续下拉累计超过 64px（Android 负向 overscroll / iOS 负偏移）即关闭面板，同时右上角加了关闭按钮，点「应用」保存、点关闭 / 下拉 / 遮罩都等于放弃。
+- **筛选生效时外面胶囊显示「已筛选」**：之前外面胶囊只判断了「评分 / 清晰度 / 类型 / 年份」等条件，只勾了标签筛选时仍显示「默认顺序」或排序名。现在只要任一筛选条件（含标签）生效就显示「已筛选」，手机端胶囊与电视端「排序」按钮同步生效。
+- **验证**：新增用例覆盖「作用域与站源一次提交只通知一次」「值未变不重复写盘」「旧 `blackhole` 布尔不再强制黑洞作用域」「排序与筛选面板下拉关闭」「只勾标签筛选时胶囊显示已筛选」；全站源线 `flutter test --dart-define=ALL_SOURCES=true --concurrency=1` 通过（267 passed / 1 skipped），`flutter analyze --no-fatal-infos --no-fatal-warnings` 0 error。本版未改 Go 原生层。版本 `0.9.2+133`。
+
 ### 0.9.1 · 黄剧 / 51 短剧无代理可用 + 站源作用域切换修复
 
 - **黄剧无代理可用**：`api.huangju.net` / `video.huangju.net` 的 TLS 握手在国内会被按 SNI 直接重置，但站点的 CloudFront 分发域可以直连。接口、封面、播放地址现在统一改走分发域（接口 `d29xyfpap7lij5.cloudfront.net`、视频与封面 `dommdqn0ugttz.cloudfront.net`），并把 `Host` 头还原成 `api.huangju.net` / `video.huangju.net` —— 连接走分发域、路由与签名校验仍按真实域名，重定向也逐跳保留真实 Host。签名 Cookie 只对真实域名生效，所以播放凭证同步带上 Host 覆盖；分片与 key 请求沿用同一套规则。无代理实测跑通分类 → 详情 → 取流 → m3u8 → key → `seg_00000.ts`（200、同步字节 `0x47`）。内置线路池与 `config/source_mirrors.json` 同步加入分发域，旧接口域名保留兜底；显式配置了自定义接口地址时仍以配置为准。

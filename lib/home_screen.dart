@@ -886,16 +886,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       return;
     }
-    // 0.9.0：先落作用域，再按新作用域重新展开勾选的分组。
-    if (result.scope != scopeBefore) {
-      await _applyScope(result.scope);
-      if (!mounted) return;
-    }
-    // 「确定」：把勾选的分组展开成站点 id 列表后应用。
+    // 先按目标作用域展开勾选的分组；作用域变了就走一次性落盘 + 单次重载
+    // （0.9.2：原来先 _applyScope 落盘+重载一次、再 _applyMultiSources
+    // 又写盘+重载一次，切换时明显卡顿/闪一下）。
     final ids = <String>[
-      for (final site in _scopeSites(widget.store.sourceScope))
+      for (final site in _scopeSites(result.scope))
         if (result.ids.contains(site.groupId)) site.id,
     ];
+    if (result.scope != scopeBefore) {
+      await _applyScope(result.scope, ids: ids);
+      return;
+    }
     if (ids.isEmpty) {
       // 一个都没勾 = 恢复单选当前源（不允许"什么都不选"的空状态）。
       _changeSource(_sourceOfScope());
@@ -980,28 +981,60 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   /// 把作用域落盘，并把选择收敛到新作用域里合法的源上（0.9.0）。
-  Future<void> _applyScope(SourceScope scope) async {
-    await widget.store.setSourceScope(scope);
-    if (!mounted) return;
+  ///
+  /// 0.9.2：作用域、解锁位、单选源、多选集合合并成**一次**存储提交，
+  /// 页面只 setState / 重载一次；[ids] 是弹窗里新勾选的站点 id，
+  /// 传空表示只切作用域（例如输完口令又取消）。
+  Future<void> _applyScope(SourceScope scope, {List<String> ids = const []}) async {
+    final sites = _scopeSites(scope);
+    final picked = <String>[
+      for (final site in sites)
+        if (ids.contains(site.id)) site.id,
+    ];
+    final multi = picked.length > 1 ? picked : const <String>[];
+    final singleId = picked.length == 1
+        ? picked.first
+        : (sites.where((site) => site.id == _source.id).firstOrNull?.id ??
+              sites.firstOrNull?.id ??
+              _source.id);
+    final single = SourceSite.byId(singleId);
+    await saveUserChange(
+      context,
+      () => widget.store.setScopeAndSources(
+        scope: scope,
+        source: single.id,
+        multiSources: multi,
+        allSources: false,
+      ),
+    );
+    if (!mounted || widget.store.sourceScope != scope) return;
+    _debounce?.cancel();
+    _search.clear();
     setState(() {
-      // 多选集合属于旧作用域，清掉；
-      // 当前单选源若不在新作用域里，退回新作用域第一个。
-      _multiSources = const [];
+      _source = single;
+      _multiSources = multi;
       _allSources = false;
       _showRecommendations = false;
       _selectionMode = false;
       _selectedDramas.clear();
       _feedGenre = 'all';
+      _items = [];
+      _hasMore = true;
+      _submittedQuery = '';
+      _pinyinQuery = '';
+      _pinyinPool = const [];
+      // 换了一批站源 = 换了一套分类与舞台，全部重建。
+      _stageBuilt = false;
+      _stageNames = const [];
+      _billboard = const [];
+      _billboardOffset = 0;
+      _billboardStartRank = 1;
+      _categoryCards = const [];
+      _featured = const [];
     });
-    await widget.store.setMultiSources(const []);
-    if (!mounted) return;
-    final next = _sourceOfScope();
-    if (next.id != _source.id) {
-      _changeSource(next, force: true);
-    } else {
-      _load(useCache: true);
-      _loadCategories();
-    }
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    _load(useCache: true);
+    _loadCategories();
   }
 
   /// 切换到「多选站源」状态：同时聚合勾选的若干个源。
@@ -1024,7 +1057,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
     if (available.length == 1) {
-      final leavingMulti = _multiSources.isNotEmpty;
+      final leavingMulti =
+          _multiSources.isNotEmpty || widget.store.multiSources.isNotEmpty;
       setState(() {
         _multiSources = const [];
         _allSources = false;
@@ -2661,19 +2695,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return MediaQuery.sizeOf(context).width < 360 || scaled > 17;
   }
 
+  /// 当前筛选是否生效（剧集状态或标签任一非空）。
+  bool _catalogViewFiltered(CatalogView view) =>
+      view.release.isNotEmpty || view.tags.isNotEmpty;
+
   /// 排序与筛选入口（0.8.41：从顶栏 / 溢出菜单搬到「全部剧集」旁边）。
   ///
   /// 常态是淡填充胶囊，显示当前排序（默认「默认顺序」）；排序非默认或筛了
-  /// 剧集状态时整颗点亮品牌色，用户一眼能看出"列表被改过"。
+  /// 剧集状态 / 标签时整颗点亮品牌色，用户一眼能看出"列表被改过"。
+  /// 0.9.2：筛选生效时按钮上直接显示「已筛选」—— 之前只认剧集状态、漏了
+  /// 标签筛选，只勾标签时外面还显示排序名，看不出列表被筛过。
   Widget _catalogViewChip() {
     final scheme = Theme.of(context).colorScheme;
     final view = widget.store.catalogView;
-    final filtered = view.release.isNotEmpty;
+    final filtered = _catalogViewFiltered(view);
     final active = view.sort != CatalogSort.source || filtered;
     final dense = _denseCatalogHeader;
-    final label = filtered && view.sort == CatalogSort.source
-        ? '已筛选'
-        : view.sort.label;
+    final label = filtered ? '已筛选' : view.sort.label;
     final foreground = active ? scheme.primary : scheme.onSurfaceVariant;
     return Material(
       key: const ValueKey('open-catalog-view'),
@@ -2903,7 +2941,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 const SizedBox(width: 6),
                 RemoteButton(
                   key: const ValueKey('tv-catalog-sort'),
-                  label: '排序',
+                  label: _catalogViewFiltered(widget.store.catalogView)
+                      ? '已筛选'
+                      : '排序',
                   icon: Icons.sort_rounded,
                   onPressed: _chooseCatalogView,
                 ),

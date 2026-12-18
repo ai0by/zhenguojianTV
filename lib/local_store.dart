@@ -122,26 +122,24 @@ class LocalStore extends ChangeNotifier {
   /// 只影响"展示"，不影响权限判定（[allowsSource] 保持原样）：
   /// 已经下载好的、历史记录里的黑洞剧集照常能播。
   ///
-  /// 老存档（存的是 `blackhole: true/false`）在 [_scopeId] 里兼容读取，
-  /// 首次写入新键后自然迁移。
-  SourceScope get sourceScope =>
-      locked ? SourceScope.normal : SourceScope.parse(_scopeId);
-
-  /// 当前作用域的落盘值：优先新键 `sourceScope`，回退老布尔键 `blackhole`。
-  String? get _scopeId {
-    final stored = _string(_key('sourceScope'));
-    if (stored != null) return stored;
-    final legacy = _bool(_key('blackhole'));
-    if (legacy == null) return null;
-    return legacy ? SourceScope.blackhole.id : SourceScope.normal.id;
-  }
+  /// 0.9.2：老存档里旧的 `blackhole: true` **不再**把首屏带进黑洞作用域
+  /// （用户要求首次进入新版本默认停在普通站源的红果），只认 0.9.0 起
+  /// 落盘的新键 `sourceScope`；旧布尔仅用于推断「是否已解锁过」。
+  SourceScope get sourceScope => locked
+      ? SourceScope.normal
+      : SourceScope.parse(_string(_key('sourceScope')));
 
   /// 是否已经用口令解过一次锁（0.9.0）。
   ///
   /// 用户要求「输入过口令后不再反复输入」：这里落一个独立的布尔位，
   /// 和当前作用域分开存 —— 这样切回普通站源时黑洞的解锁状态不丢，
   /// 下次再切进去就不用重新输口令了。
-  bool get scopeUnlocked => _bool(_key('scopeUnlocked')) ?? false;
+  /// 老存档里没有这个键时，旧的 `blackhole: true` 视为已解锁过。
+  bool get scopeUnlocked {
+    final stored = _bool(_key('scopeUnlocked'));
+    if (stored != null) return stored;
+    return _bool(_key('blackhole')) ?? false;
+  }
 
   /// 已废弃（0.9.0），仅为兼容旧调用方保留：等价 `sourceScope == blackhole`。
   bool get blackholeEnabled => sourceScope == SourceScope.blackhole;
@@ -382,10 +380,14 @@ class LocalStore extends ChangeNotifier {
       if (!allowsSource(source) || epoch != _epoch) {
         throw StateError('当前用户没有此站源权限');
       }
+      final view = catalogView;
+      // 值没变就不写盘、不通知（0.9.2）：切站源时会连带调到这里，
+      // 重复写整份快照只会白白拖慢界面。
+      if (this.source == source && view.allSources == allSources) return;
       await _commit({
         _key('source'): source,
         _key('catalogView'): jsonEncode(
-          catalogView.copyWith(allSources: allSources).toJson(),
+          view.copyWith(allSources: allSources).toJson(),
         ),
       });
       _notify();
@@ -411,6 +413,13 @@ class LocalStore extends ChangeNotifier {
   Future<void> setMultiSources(List<String> sources) {
     final epoch = _epoch;
     final selected = sources.where(allowsSource).toSet().toList();
+    final current = multiSources;
+    // 没变化就不写（0.9.2）：切换作用域/站源时会连续调好几次，
+    // 每次都重写整份快照是切换卡顿的主要来源之一。
+    if (selected.length == current.length &&
+        selected.toSet().containsAll(current)) {
+      return Future.value();
+    }
     return _queue(() async {
       if (epoch != _epoch) throw StateError('当前用户没有此站源权限');
       await _commit({_key('multiSources'): jsonEncode(selected)});
@@ -512,11 +521,51 @@ class LocalStore extends ChangeNotifier {
   ///
   /// 切进黑洞时把 [scopeUnlocked] 一起落盘（口令校验由调用方先做），
   /// 切回普通只改作用域、不动解锁位 —— 下次再切进来就不用重输口令。
-  Future<void> setSourceScope(SourceScope scope) async {
-    if (scope == SourceScope.blackhole) {
-      await _setting(_key('scopeUnlocked'), true);
-    }
-    await _setting(_key('sourceScope'), scope.id);
+  /// 0.9.2：作用域与解锁位合并成**一次**快照提交、一次通知，避免切换卡顿。
+  Future<void> setSourceScope(SourceScope scope) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked || epoch != _epoch) throw StateError('当前用户已变更，请重试');
+      if (scope == sourceScope &&
+          (scope != SourceScope.blackhole || scopeUnlocked)) {
+        return;
+      }
+      await _commit({
+        _key('sourceScope'): scope.id,
+        if (scope == SourceScope.blackhole) _key('scopeUnlocked'): true,
+      });
+      _notify();
+    });
+  }
+
+  /// 一次性落盘作用域 + 站源选择（0.9.2 性能修复）。
+  ///
+  /// 切换普通 / 黑洞时原来要依次写 `sourceScope`、`scopeUnlocked`、
+  /// `multiSources`、`source`、`catalogView` 五份键 —— 每次都整份快照
+  /// `jsonEncode` + 走平台通道 + `notifyListeners()`，界面跟着整页重建
+  /// 五次，低端机上肉眼可见地卡。这里合并成一次提交、一次通知。
+  Future<void> setScopeAndSources({
+    required SourceScope scope,
+    required String source,
+    List<String> multiSources = const [],
+    bool allSources = false,
+  }) {
+    final epoch = _epoch;
+    final selected = multiSources.where(allowsSource).toSet().toList();
+    return _queue(() async {
+      if (locked || epoch != _epoch) throw StateError('当前用户已变更，请重试');
+      if (!allowsSource(source)) throw StateError('当前用户没有此站源权限');
+      await _commit({
+        _key('sourceScope'): scope.id,
+        if (scope == SourceScope.blackhole) _key('scopeUnlocked'): true,
+        _key('source'): source,
+        _key('multiSources'): jsonEncode(selected),
+        _key('catalogView'): jsonEncode(
+          catalogView.copyWith(allSources: allSources).toJson(),
+        ),
+      });
+      _notify();
+    });
   }
 
   /// 用口令解锁黑洞站源并切过去（0.8.16 / 0.9.0）：口令对了才落盘。
@@ -965,12 +1014,11 @@ class LocalStore extends ChangeNotifier {
             ),
             // 0.9.0：站源作用域也要备份 —— 否则恢复备份后黑洞解锁状态
             // 和当前作用域会凭空重置，用户得重新输口令。
+            // 0.9.2：老存档里只有布尔键 `blackhole`，不再按它推断作用域
+            // （老用户升级后首屏默认普通站源），只用来推断已解锁位。
             'sourceScope':
                 _string(_key('sourceScope', profile.id)) ??
-                // 老存档里只有布尔键，按它推断一次。
-                ((_bool(_key('blackhole', profile.id)) ?? false)
-                    ? SourceScope.blackhole.id
-                    : SourceScope.normal.id),
+                SourceScope.normal.id,
             'scopeUnlocked':
                 _bool(_key('scopeUnlocked', profile.id)) ??
                 (_bool(_key('blackhole', profile.id)) ?? false),
@@ -1102,12 +1150,10 @@ class LocalStore extends ChangeNotifier {
           library['discoverSections'] ?? [],
         ),
         // 0.9.0 站源作用域：老备份里没有这两项，缺省按「普通 + 未解锁」恢复，
-        // 和 0.9.0 的默认行为一致；只有旧布尔 `blackhole: true` 时按它推断。
+        // 和 0.9.0 的默认行为一致。0.9.2 起旧布尔 `blackhole: true` 也不再
+        // 把首屏带进黑洞，只视为「以前解锁过」（下次手动切进黑洞免口令）。
         _key('sourceScope', profile.id): SourceScope.parse(
-          (library['sourceScope'] as String?) ??
-              (library['blackhole'] == true
-                  ? SourceScope.blackhole.id
-                  : null),
+          library['sourceScope'] as String?,
         ).id,
         _key('scopeUnlocked', profile.id):
             library['scopeUnlocked'] == true ||

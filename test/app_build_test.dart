@@ -94,16 +94,62 @@ void main() {
     expect(store.scopeUnlocked, isTrue);
   });
 
-  test('legacy blackhole boolean still restores the scope', () async {
-    // 老存档里存的是布尔：true 应视为已经在黑洞作用域里。
+  test('legacy blackhole boolean no longer forces blackhole scope', () async {
+    // 0.9.2：老存档里存的是布尔 `blackhole: true`。以前会按它把首屏带进
+    // 黑洞作用域；用户要求首次进入新版本默认停在普通站源的红果，所以
+    // 现在只认新键 `sourceScope`，旧布尔仅用于推断"以前解锁过"。
     // 键必须是**当前 profile** 的 `_key('blackhole')` —— 默认档是裸键。
-    SharedPreferences.setMockInitialValues({'blackhole': true});
+    SharedPreferences.setMockInitialValues({
+      'blackhole': true,
+      'source': 'huangju',
+    });
     final store = LocalStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
-    expect(store.sourceScope, SourceScope.blackhole);
+    expect(store.sourceScope, SourceScope.normal);
+    expect(store.scopeUnlocked, isTrue);
+    expect(store.source, 'hongguo');
     // 写一次新键后自然迁移过去。
+    await store.setSourceScope(SourceScope.blackhole);
+    expect(store.sourceScope, SourceScope.blackhole);
     await store.setSourceScope(SourceScope.normal);
     expect(store.sourceScope, SourceScope.normal);
+  });
+
+  test('scope and selection are saved in one commit', () async {
+    if (!allSourcesEnabled) return;
+    SharedPreferences.setMockInitialValues(const <String, Object>{});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    var notifications = 0;
+    store.addListener(() => notifications++);
+
+    await store.setScopeAndSources(
+      scope: SourceScope.blackhole,
+      source: 'huangju',
+      multiSources: const ['huangju', '51duanju'],
+    );
+    // 0.9.2：作用域 / 解锁位 / 单选源 / 多选集合 / catalogView 一次提交、
+    // 一次通知（原来要写 4~5 次整份快照、通知同样多次，切换时明显卡）。
+    expect(notifications, 1);
+    expect(store.sourceScope, SourceScope.blackhole);
+    expect(store.scopeUnlocked, isTrue);
+    expect(store.source, 'huangju');
+    expect(store.multiSources, ['huangju', '51duanju']);
+    expect(store.catalogView.allSources, isFalse);
+
+    await store.setScopeAndSources(
+      scope: SourceScope.normal,
+      source: 'hongguo',
+    );
+    expect(notifications, 2);
+    expect(store.sourceScope, SourceScope.normal);
+    expect(store.source, 'hongguo');
+    expect(store.multiSources, isEmpty);
+
+    // 值没变时不重复写盘、不重复通知。
+    await store.setCatalogSource('hongguo', allSources: false);
+    await store.setMultiSources(const []);
+    expect(notifications, 2);
   });
 
   test('backup carries the scope and the unlock flag', () async {
@@ -128,7 +174,8 @@ void main() {
     expect(store.sourceScope, SourceScope.blackhole);
     expect(store.scopeUnlocked, isTrue);
 
-    // 老备份（没有 sourceScope 字段，只有旧的 blackhole 布尔）也能推断。
+    // 老备份（没有 sourceScope 字段，只有旧的 blackhole 布尔）：0.9.2 起
+    // 默认按普通作用域恢复，旧布尔只用来记住"已解锁过"。
     final legacy = jsonDecode(backup) as Map<String, dynamic>;
     final legacyLibrary =
         (legacy['libraries'] as Map)['default'] as Map<String, dynamic>;
@@ -136,7 +183,8 @@ void main() {
     legacyLibrary['blackhole'] = true;
     await store.setSourceScope(SourceScope.normal);
     await store.importBackup(jsonEncode(legacy));
-    expect(store.sourceScope, SourceScope.blackhole);
+    expect(store.sourceScope, SourceScope.normal);
+    expect(store.scopeUnlocked, isTrue);
   });
 
   test(
@@ -197,9 +245,9 @@ void main() {
         ]),
         'activeProfile': 'viewer',
         'profile.viewer.source': 'huangdou',
-        // 0.8.15 第二批：黄豆是黑洞站源，本用例要验证"存档里的站源
-        // 能按用户权限恢复"，所以先把它打开，否则列表里根本没有这一项。
-        'profile.viewer.blackhole': true,
+        // 0.9.2：黄豆是黑洞站源，本用例要验证"存档里的站源能按用户权限
+        // 恢复"；老存档的 blackhole 布尔已不再决定作用域，这里直接给新键。
+        'profile.viewer.sourceScope': 'blackhole',
       });
       final store = LocalStore(await SharedPreferences.getInstance());
       expect(store.profile.id, 'viewer');

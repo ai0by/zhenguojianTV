@@ -5,7 +5,7 @@ import 'models.dart';
 
 /// 「排序与筛选」底部面板（0.8.20 起，0.9.0 加标签筛选）。
 ///
-/// [rows] 是**当前已加载**的剧集，用来现场统计标签 —— 只有单选红果时才传，
+/// [tagsFrom] 是**当前已加载**的剧集，用来现场统计标签 —— 只有单选红果时才传，
 /// 其它站源传空，面板就和以前完全一样（保留旧逻辑）。
 Future<CatalogView?> chooseCatalogView(
   BuildContext context,
@@ -16,13 +16,67 @@ Future<CatalogView?> chooseCatalogView(
   showDragHandle: true,
   isScrollControlled: true,
   useSafeArea: true,
-  builder: (context) {
-    var selected = current;
-    // 标签按出现次数排，只展示用得上的那一批：红果标签长尾极长，
-    // 全铺出来反而找不到想点的那个。
-    final tagCounts = catalogTagCounts(tagsFrom).take(36).toList();
-    return StatefulBuilder(
-      builder: (context, update) => SingleChildScrollView(
+  builder: (context) => _CatalogViewSheet(
+    current: current,
+    tagCounts: catalogTagCounts(tagsFrom).take(36).toList(),
+  ),
+);
+
+class _CatalogViewSheet extends StatefulWidget {
+  const _CatalogViewSheet({required this.current, required this.tagCounts});
+
+  final CatalogView current;
+  final List<({String tag, int count})> tagCounts;
+
+  @override
+  State<_CatalogViewSheet> createState() => _CatalogViewSheetState();
+}
+
+class _CatalogViewSheetState extends State<_CatalogViewSheet> {
+  late CatalogView _selected = widget.current;
+
+  /// 往下拉关闭面板的累计距离（0.9.2）。
+  double _pull = 0;
+  bool _closing = false;
+
+  /// 下拉关闭（0.9.2 修「拉起后拉不回去」）。
+  ///
+  /// 面板内容在 [SingleChildScrollView] 里，拖动会被滚动视图自己吃掉，
+  /// 外层 [BottomSheet] 的拖拽手势抢不到，表现就是往下拉毫无反应。
+  /// 这里监听滚动通知：已经到顶还继续往下拉时（Android 是负向
+  /// `overscroll`，iOS / macOS 是回弹到负偏移），累计超过阈值就关闭面板，
+  /// 手感和拖拽底部弹窗一致。
+  bool _onScroll(ScrollNotification notification) {
+    if (_closing) return false;
+    if (notification is ScrollStartNotification) {
+      _pull = 0;
+    } else if (notification is OverscrollNotification) {
+      if (notification.overscroll < 0) {
+        _pull -= notification.overscroll;
+      } else {
+        _pull = 0;
+      }
+    } else if (notification is ScrollUpdateNotification) {
+      final metrics = notification.metrics;
+      _pull = metrics.pixels < metrics.minScrollExtent
+          ? metrics.minScrollExtent - metrics.pixels
+          : 0;
+    } else if (notification is ScrollEndNotification) {
+      _pull = 0;
+    }
+    if (_pull >= 64) {
+      _closing = true;
+      Navigator.of(context).maybePop();
+    }
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tagCounts = widget.tagCounts;
+    return NotificationListener<ScrollNotification>(
+      onNotification: _onScroll,
+      child: SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
           20,
           0,
@@ -33,8 +87,24 @@ Future<CatalogView?> chooseCatalogView(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('排序与筛选', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '排序与筛选',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                IconButton(
+                  key: const ValueKey('catalog-view-close'),
+                  tooltip: '关闭',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  icon: const Icon(Icons.close_rounded, size: 20),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -42,9 +112,10 @@ Future<CatalogView?> chooseCatalogView(
                 for (final sort in CatalogSort.values)
                   ChoiceChip(
                     label: Text(sort.label),
-                    selected: selected.sort == sort,
-                    onSelected: (_) =>
-                        update(() => selected = selected.copyWith(sort: sort)),
+                    selected: _selected.sort == sort,
+                    onSelected: (_) => setState(
+                      () => _selected = _selected.copyWith(sort: sort),
+                    ),
                   ),
               ],
             ),
@@ -63,9 +134,11 @@ Future<CatalogView?> chooseCatalogView(
                 }.entries)
                   ChoiceChip(
                     label: Text(entry.value),
-                    selected: selected.release == entry.key,
-                    onSelected: (_) => update(
-                      () => selected = selected.copyWith(release: entry.key),
+                    selected: _selected.release == entry.key,
+                    onSelected: (_) => setState(
+                      () => _selected = _selected.copyWith(
+                        release: entry.key,
+                      ),
                     ),
                   ),
               ],
@@ -76,13 +149,13 @@ Future<CatalogView?> chooseCatalogView(
               Row(
                 children: [
                   const Expanded(child: Text('标签')),
-                  if (selected.tags.isNotEmpty)
+                  if (_selected.tags.isNotEmpty)
                     TextButton(
                       key: const ValueKey('catalog-tags-clear'),
-                      onPressed: () => update(
-                        () => selected = selected.copyWith(tags: const {}),
+                      onPressed: () => setState(
+                        () => _selected = _selected.copyWith(tags: const {}),
                       ),
-                      child: Text('清空 (${selected.tags.length})'),
+                      child: Text('清空 (${_selected.tags.length})'),
                     ),
                 ],
               ),
@@ -95,15 +168,15 @@ Future<CatalogView?> chooseCatalogView(
                     FilterChip(
                       key: ValueKey('catalog-tag-${entry.tag}'),
                       label: Text('${entry.tag} ${entry.count}'),
-                      selected: selected.tags.contains(entry.tag),
-                      onSelected: (on) => update(() {
-                        final next = {...selected.tags};
+                      selected: _selected.tags.contains(entry.tag),
+                      onSelected: (on) => setState(() {
+                        final next = {..._selected.tags};
                         if (on) {
                           next.add(entry.tag);
                         } else {
                           next.remove(entry.tag);
                         }
-                        selected = selected.copyWith(tags: next);
+                        _selected = _selected.copyWith(tags: next);
                       }),
                     ),
                 ],
@@ -120,7 +193,7 @@ Future<CatalogView?> chooseCatalogView(
             SizedBox(
               width: double.infinity,
               child: FilledButton(
-                onPressed: () => Navigator.pop(context, selected),
+                onPressed: () => Navigator.pop(context, _selected),
                 child: const Text('应用'),
               ),
             ),
@@ -128,5 +201,5 @@ Future<CatalogView?> chooseCatalogView(
         ),
       ),
     );
-  },
-);
+  }
+}

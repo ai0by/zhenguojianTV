@@ -1,3 +1,4 @@
+import 'package:duanju_app/catalog_sort.dart';
 import 'package:duanju_app/home_screen.dart';
 import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/main.dart';
@@ -170,6 +171,70 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('排序与筛选'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  // 0.9.2：面板内容放在 SingleChildScrollView 里时，下拉手势会被滚动视图
+  // 吃掉，表现就是「拉起后拉不回去」。这里验证往下拖能关闭面板。
+  testWidgets('排序与筛选面板可以下拉关闭', (tester) async {
+    viewport(tester, const Size(390, 844));
+    await mount(tester);
+
+    await tester.tap(find.byKey(const ValueKey('open-catalog-view')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('排序与筛选'), findsOneWidget);
+
+    await tester.drag(find.text('排序与筛选'), const Offset(0, 260));
+    await tester.pumpAndSettle();
+    expect(find.text('排序与筛选'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  // 0.9.2：只勾标签筛选时，标题行外面的胶囊之前仍显示排序名（默认顺序），
+  // 看不出列表被筛过；现在统一显示「已筛选」。
+  testWidgets('只勾标签筛选时外面胶囊显示「已筛选」', (tester) async {
+    viewport(tester, const Size(390, 844));
+    final store = await create();
+    final repository = _ManyDramasRepository();
+    // 标签筛选会把没有标签的剧全筛掉；给几条带标签的剧，列表非空时
+    // 标题行（`open-catalog-view`）才会渲染出来。
+    repository.cachedPages['hongguo'] = CatalogPage(
+      [
+        for (var index = 0; index < 30; index++)
+          Drama(
+            id: 'hongguo:$index',
+            source: 'hongguo',
+            title: '合成剧集 $index',
+            episodes: 2,
+            tags: const ['甜宠'],
+          ),
+      ],
+      page: 1,
+      hasMore: false,
+    );
+    await store.setCatalogView(const CatalogView(tags: {'甜宠'}));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          repository: repository,
+          store: store,
+          initialTab: 1,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final chip = find.byKey(const ValueKey('open-catalog-view'));
+    expect(
+      find.descendant(of: chip, matching: find.text('已筛选')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: chip, matching: find.text('默认顺序')),
+      findsNothing,
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
