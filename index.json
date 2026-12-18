@@ -1,25 +1,34 @@
 {
   "algorithm": "aes-256-gcm",
-  "digest": "d8df7c8d0ec8774f5d5929b541d26e2d89afadc91e4370690e99e255b8735704",
-  "generatedAt": "2026-12-18T05:40:21Z",
+  "digest": "40eb5eb9a7e46daca668d1872494cdd63e8fc89f49494238cfebd01457c7fa3a",
+  "generatedAt": "2026-12-18T08:16:10Z",
   "sources": {
     "2048ai": {
       "count": 357,
       "file": "sources/2048ai.json.enc",
       "sha256": "1b369e5b66e7f0df3357f0c0356130ba0ac139e3ecc6cffc52ed03404036c89c",
-      "shard": "catalog-s3"
+      "shard": "catalog-s3",
+      "truncated": false
     },
     "51duanju": {
       "count": 12510,
       "file": "sources/51duanju.json.enc",
       "sha256": "f97cded22d95992e9c2fd2ad1497265c03b14e5b8efad30da455e3c5497be37c",
+      "shard": "catalog-s3",
+      "truncated": false
+    },
+    "91dj": {
+      "count": 1120,
+      "file": "sources/91dj.json.enc",
+      "sha256": "ed857290fbc1f5e751bc215931dbab910cf1982b5c0fc28987b63c4c9efcc228",
       "shard": "catalog-s3"
     },
     "cloudfront": {
       "count": 568,
       "file": "sources/cloudfront.json.enc",
       "sha256": "a416dce03624af1dbbc6bf52d4057a779addc6a187c21549e3f1ee7de6e9b895",
-      "shard": "catalog-s3"
+      "shard": "catalog-s3",
+      "truncated": false
     },
     "ezdmw": {
       "count": 1385,
@@ -39,13 +48,15 @@
       "count": 18098,
       "file": "sources/hema.json.enc",
       "sha256": "c397c2ceec4511a69a1916d11eda07f70c34ce17f16485aa10461abfbf56120c",
-      "shard": "catalog-s1"
+      "shard": "catalog-s1",
+      "truncated": false
     },
     "hongguo": {
       "count": 23280,
       "file": "sources/hongguo.json.enc",
       "sha256": "8a07a8119fc42af381c2da26d278c16498b29c674775802f3a6798ba849b307e",
-      "shard": "catalog-s1"
+      "shard": "catalog-s1",
+      "truncated": false
     },
     "huaguo": {
       "count": 54090,
@@ -58,25 +69,29 @@
       "count": 4936,
       "file": "sources/huangdou.json.enc",
       "sha256": "a5a2547eaeb3c476abbab4c90daab3392ca6b7989b6536136d3232bcbe654ba5",
-      "shard": "catalog-s3"
+      "shard": "catalog-s3",
+      "truncated": false
     },
     "huangguo-video": {
       "count": 2736,
       "file": "sources/huangguo-video.json.enc",
       "sha256": "e989cd6877f64e40b8bcd0d109e9af82d34f272e32474f39d2b0ab4ebd7309fe",
-      "shard": "catalog-s3"
+      "shard": "catalog-s3",
+      "truncated": false
     },
     "huangguoai": {
       "count": 3367,
       "file": "sources/huangguoai.json.enc",
       "sha256": "59d8c82117f7c9264c83729c5207ea6ea1c9338bba0d5f44901b6e82b196d9d2",
-      "shard": "catalog-s3"
+      "shard": "catalog-s3",
+      "truncated": false
     },
     "huangju": {
       "count": 4822,
       "file": "sources/huangju.json.enc",
       "sha256": "3c6af39e697dd8d25c269f273a05e50cc0f9f5bda572e6d04b1299ebb09178de",
-      "shard": "catalog-s3"
+      "shard": "catalog-s3",
+      "truncated": false
     },
     "jcydm": {
       "count": 54,
@@ -89,19 +104,28 @@
       "count": 634,
       "file": "sources/jinguo.json.enc",
       "sha256": "af6ac2ccdd290791eaff85f1f4b275a1c34f33137bf9a619cca415b1d4e348be",
-      "shard": "catalog-s3"
+      "shard": "catalog-s3",
+      "truncated": false
     },
     "mxdm": {
       "count": 8941,
       "file": "sources/mxdm.json.enc",
       "sha256": "deea8dd24eeb278835d3538f64ac4dbcc3e7f2685d1ea5205f7f1b1c6110a1d7",
+      "shard": "catalog-s3",
+      "truncated": false
+    },
+    "relang": {
+      "count": 855,
+      "file": "sources/relang.json.enc",
+      "sha256": "f468a4d6087c66885b525db01fc7e61052042b27a30100570ed1ecc969aff21d",
       "shard": "catalog-s3"
     },
     "sorani": {
       "count": 4779,
       "file": "sources/sorani.json.enc",
       "sha256": "471754abb0c7c7a91c33eb73bb3531db953ec1edc8299c63a18ed6e9ca9f3b53",
-      "shard": "catalog-s3"
+      "shard": "catalog-s3",
+      "truncated": false
     },
     "wangguo": {
       "count": 50794,
@@ -121,7 +145,8 @@
       "count": 1928,
       "file": "sources/yeguo.json.enc",
       "sha256": "5dadc149bb37db2fdfc87da0724fb0fa9d444e37ee8d6c7c37f83da8e9f8b9b2",
-      "shard": "catalog-s3"
+      "shard": "catalog-s3",
+      "truncated": false
     }
   },
   "version": 1
