@@ -178,6 +178,62 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('筛选入口显示「筛选」，展开面板可上下滑动', (tester) async {
+    viewport(tester, const Size(390, 640));
+    final store = await create();
+    final repository = _ManyDramasRepository();
+    repository.cachedPages['hongguo'] = CatalogPage(
+      [
+        for (var index = 0; index < 40; index++)
+          Drama(
+            id: 'hongguo:$index',
+            source: 'hongguo',
+            title: '合成剧集 $index',
+            episodes: 2,
+            tags: ['标签$index'],
+          ),
+      ],
+      page: 1,
+      hasMore: false,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          repository: repository,
+          store: store,
+          initialTab: 1,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final entry = find.byKey(const ValueKey('open-catalog-view'));
+    expect(
+      find.descendant(of: entry, matching: find.text('筛选')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: entry, matching: find.text('默认顺序')),
+      findsNothing,
+    );
+
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    final panelScroll = find.byKey(const ValueKey('catalog-view-scroll'));
+    expect(panelScroll, findsOneWidget);
+    final position = tester
+        .state<ScrollableState>(
+          find.descendant(of: panelScroll, matching: find.byType(Scrollable)),
+        )
+        .position;
+    expect(position.maxScrollExtent, greaterThan(0));
+    await tester.drag(panelScroll, const Offset(0, -240));
+    await tester.pumpAndSettle();
+    expect(position.pixels, greaterThan(0));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   // 0.9.2：面板改成行内卡片后，收起靠标题行胶囊再点一次或面板右上角
   // 的收起按钮，不再依赖下拉手势。
   testWidgets('排序与筛选面板可以收起，再点入口重新展开', (tester) async {

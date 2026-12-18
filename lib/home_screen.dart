@@ -1817,8 +1817,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   /// 行内「排序与筛选」面板（0.9.2）：点选即生效，不再弹底部弹窗。
   ///
-  /// 手机放在筛选条下方、列表上方；电视放在海报网格上方并限高滚动。
-  Widget _catalogViewPanel({bool scrollable = false}) => CatalogViewPanel(
+  /// 手机放在筛选条下方、列表上方；各端都限高并可上下滚动。
+  Widget _catalogViewPanel({bool scrollable = true}) => CatalogViewPanel(
     view: widget.store.catalogView,
     tagCounts: _tagFilterEnabled
         ? catalogTagCounts(_tagPool).take(36).toList()
@@ -2771,7 +2771,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   /// 排序与筛选入口（0.8.41：从顶栏 / 溢出菜单搬到「全部剧集」旁边）。
   ///
-  /// 常态是淡填充胶囊，显示当前排序（默认「默认顺序」）；排序非默认或筛了
+  /// 常态是淡填充胶囊，显示「筛选」；排序非默认或筛了
   /// 剧集状态 / 标签时整颗点亮品牌色，用户一眼能看出"列表被改过"。
   /// 0.9.2：筛选生效时按钮上直接显示「已筛选」—— 之前只认剧集状态、漏了
   /// 标签筛选，只勾标签时外面还显示排序名，看不出列表被筛过。
@@ -2781,7 +2781,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final filtered = _catalogViewFiltered(view);
     final active = view.sort != CatalogSort.source || filtered;
     final dense = _denseCatalogHeader;
-    final label = filtered ? '已筛选' : view.sort.label;
+    final label = filtered ? '已筛选' : '筛选';
     final foreground = active ? scheme.primary : scheme.onSurfaceVariant;
     return Material(
       key: const ValueKey('open-catalog-view'),
@@ -3024,7 +3024,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ? '收起'
                       : _catalogViewFiltered(widget.store.catalogView)
                       ? '已筛选'
-                      : '排序',
+                      : '筛选',
                   icon: Icons.sort_rounded,
                   onPressed: () => setState(
                     () => _catalogPanelOpen = !_catalogPanelOpen,

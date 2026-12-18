@@ -15,7 +15,7 @@ class CatalogViewPanel extends StatelessWidget {
     required this.onChanged,
     required this.onClose,
     this.tagCounts = const [],
-    this.scrollable = false,
+    this.scrollable = true,
   });
 
   /// 当前生效的排序与筛选条件。
@@ -30,7 +30,7 @@ class CatalogViewPanel extends StatelessWidget {
   /// 当前剧库统计出的标签及出现次数（已截断）。
   final List<({String tag, int count})> tagCounts;
 
-  /// 电视端：面板放在网格上方，限高并可滚动，避免把海报挤出屏幕。
+  /// 面板限高并可上下滚动，避免标签多时把海报挤出屏幕或内容超屏够不着。
   final bool scrollable;
 
   bool get _filtered => view.release.isNotEmpty || view.tags.isNotEmpty;
@@ -192,9 +192,16 @@ class CatalogViewPanel extends StatelessWidget {
       child: content,
     );
     if (!scrollable) return card;
+    final maxHeight = (MediaQuery.sizeOf(context).height * .55).clamp(
+      300.0,
+      520.0,
+    );
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxHeight: 300),
-      child: SingleChildScrollView(child: card),
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: SingleChildScrollView(
+        key: const ValueKey('catalog-view-scroll'),
+        child: card,
+      ),
     );
   }
 
