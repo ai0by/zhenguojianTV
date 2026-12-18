@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // 合成 fixture：中性标题，不使用站源真实内容。
@@ -57,7 +59,7 @@ func TestPlayletDecrypt(t *testing.T) {
 }
 
 func TestPlayletCatalogDetailPlayback(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			t.Errorf("应为 POST，实际 %s", r.Method)
 		}
@@ -87,9 +89,11 @@ func TestPlayletCatalogDetailPlayback(t *testing.T) {
 	}))
 	defer server.Close()
 
-	original := playletAPIBases[source91DJ]
-	playletAPIBases[source91DJ] = server.URL + "/api.php"
-	defer func() { playletAPIBases[source91DJ] = original }()
+	original := playletCandidateBases
+	playletCandidateBases = func(d *Downloader, ctx context.Context, source string) []string {
+		return []string{server.URL + "/api.php"}
+	}
+	defer func() { playletCandidateBases = original }()
 
 	engine, err := newNativeEngine(t.TempDir())
 	if err != nil {
@@ -155,5 +159,91 @@ func TestPlayletSourceRegistration(t *testing.T) {
 	}
 	if providerSourceForURL("https://4668.bcumrxvb.cc/drama-detail/1/") != sourceRelang {
 		t.Fatal("热浪国内线路域名识别不符")
+	}
+}
+
+// 线路池切换：第一条线路失败时自动试第二条，成功线路被记住。
+func TestPlayletMirrorFailover(t *testing.T) {
+	var firstHits atomic.Int32
+	first := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		firstHits.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer first.Close()
+	second := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Origin") != secondOrigin(r) || r.Header.Get("Referer") != secondOrigin(r)+"/" {
+			t.Errorf("Origin/Referer 应随实际线路走: origin=%q referer=%q",
+				r.Header.Get("Origin"), r.Header.Get("Referer"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(playletEnvelopeForTest(t, `{"data":{"total":1,"page":1,"limit":24,"list":[{"video_id":201,"title":"示例剧丙","cover":"https://example.com/c.jpg","tags":[]}]},"status":1,"msg":""}`)))
+	}))
+	defer second.Close()
+
+	original := playletCandidateBases
+	playletCandidateBases = func(d *Downloader, ctx context.Context, source string) []string {
+		return []string{first.URL + "/api.php", second.URL + "/api.php"}
+	}
+	defer func() { playletCandidateBases = original }()
+
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatalf("初始化原生引擎失败: %v", err)
+	}
+	d := engine.downloader
+	d.proxyRouter = &proxyRouter{}
+	transport := second.Client().Transport
+	d.client = &http.Client{Transport: transport}
+
+	items, _, err := d.fetchPlayletCatalogPage(context.Background(), sourceRelang, 1, "", "")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("线路切换后目录失败: items=%d err=%v", len(items), err)
+	}
+	if firstHits.Load() != 1 {
+		t.Fatalf("第一条线路应被试一次，实际 %d 次", firstHits.Load())
+	}
+	d.providerMu.Lock()
+	remembered := d.providerHosts[sourceRelang]
+	d.providerMu.Unlock()
+	if remembered != second.URL {
+		t.Fatalf("成功线路未被记住: %q != %q", remembered, second.URL)
+	}
+}
+
+func secondOrigin(r *http.Request) string {
+	return "https://" + r.Host
+}
+
+// 候选顺序：远程镜像在前、内置线路随后、海外接口域名最后兜底。
+func TestPlayletCandidateOrder(t *testing.T) {
+	resetProviderMirrorCaches()
+	t.Cleanup(resetProviderMirrorCaches)
+	providerMirrorCache.Lock()
+	providerMirrorCache.sources = map[string][]string{
+		source91DJ: {"https://remote-line.example.com"},
+	}
+	providerMirrorCache.expires = time.Now().Add(time.Hour)
+	providerMirrorCache.Unlock()
+
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatalf("初始化原生引擎失败: %v", err)
+	}
+	bases := playletDefaultCandidateBases(engine.downloader, context.Background(), source91DJ)
+	want := []string{
+		"https://remote-line.example.com/api.php",
+		"https://7fe6cda7.cpcusxhw.cc/api.php",
+		"https://9920b1bf.qsutaxxc.cc/api.php",
+		"https://d10prclcyt9oi4.cloudfront.net/api.php",
+		"https://91dj1.com/api.php",
+		"https://www.91dj1.com/api.php",
+	}
+	if len(bases) != len(want) {
+		t.Fatalf("候选数量不符: %v", bases)
+	}
+	for i := range want {
+		if bases[i] != want[i] {
+			t.Fatalf("候选顺序不符 [%d]: %q != %q（全部 %v）", i, bases[i], want[i], bases)
+		}
 	}
 }

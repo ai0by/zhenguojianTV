@@ -35,21 +35,20 @@ import (
 // base64 串，密钥与 IV 写在前端公开 JS 里（两站相同），解密后是
 // {data,status,msg}。未登录即可目录 / 搜索 / 详情 / 全集播放。
 //
-// 域名与大陆访问（2026-12-18 核查）：
-//   - 91短剧：91dj1.com 是站方标注的「永久海外入口」，接口基址
-//     写死 www.91dj1.com；国内入口页（91dj21.com 等编号域名）
-//     公布三条线路：两条随机子域名 .cc 线路 + 一条 CloudFront
-//     线路，页面可达但接口仍回海外域名。
+// 域名与大陆访问（2026-12-18 核查、修正）：
+//   - 91短剧：91dj1.com 是站方标注的「永久海外入口」；国内
+//     入口页（91dj21.com 等编号域名）公布三条线路：两条随机
+//     子域名 .cc 线路 + 一条 CloudFront 线路。
 //   - 热浪短剧：relang66.com 是永久地址，站方 FAQ 明说大陆需
-//     代理、国内免翻入口是 relang10.com；入口页公布三条泛域名
-//     线路（*.bcumrxvb.cc 等随机子域名）+ 备用线路，接口基址
-//     写死 relang66.com。
-//
-// 所以 source_mirrors.json 里两组都把国内线路排在前面、永久
-// 海外域名兜底；但要清楚：镜像只承载页面与 Referer，接口域名
-// 仍是海外固定域名，大陆直连能否通取决于接口域名本身，镜像
-// 排序解决不了接口被墙。接口基址做成变量，站方换接口域名时
-// 改这里。
+//     代理、国内免翻入口是 relang10.com；入口页公布泛域名
+//     线路（*.bcumrxvb.cc 等随机子域名）。
+//   - 前端写死的接口域名（www.91dj1.com / relang66.com）在
+//     大陆直连 TLS 握手被 reset，但上面每条镜像线路的
+//     /api.php 接口直连可达、返回正常加密信封（用户大陆网络
+//     实测）。所以接口请求走镜像线路池：providerBaseCandidates
+//     给出远程镜像（source_mirrors.json，国内线路在前）+ 内置
+//     线路，逐个试 origin + "/api.php"，成功线路记进
+//     rememberProviderHost；写死的海外接口域名只作最后兜底。
 //
 // 播放：详情只存 playlet-play://<episode_id> 占位，播放时调
 // /api/playlet/play 换新鲜 video_url（m3u8 直链），避免缓存失效。
@@ -64,7 +63,25 @@ const (
 	playletMaxQuery   = 128
 )
 
-// playletAPIBases 是两站接口基址，单测覆盖点。
+// playletBuiltinOrigins 是内置线路池（与 source_mirrors.json
+// 两组一致，国内线路在前、永久海外域名在后），远程镜像配置
+// 拉不到时靠它保证接口仍走国内线路。
+var playletBuiltinOrigins = map[string][]string{
+	source91DJ: {
+		"https://7fe6cda7.cpcusxhw.cc",
+		"https://9920b1bf.qsutaxxc.cc",
+		"https://d10prclcyt9oi4.cloudfront.net",
+		"https://91dj1.com",
+	},
+	sourceRelang: {
+		"https://4668.bcumrxvb.cc",
+		"https://ceo.bcumrxvb.cc",
+		"https://relang66.com",
+	},
+}
+
+// playletAPIBases 是前端写死的海外接口基址，只作线路池全部
+// 失败后的最后兜底（大陆直连会被 reset，海外网络可用）。
 var playletAPIBases = map[string]string{
 	source91DJ:   "https://www.91dj1.com/api.php",
 	sourceRelang: "https://relang66.com/api.php",
@@ -150,8 +167,53 @@ func playletDecrypt(encoded string) ([]byte, error) {
 	return plain[:len(plain)-pad], nil
 }
 
+// playletDefaultCandidateBases 给出接口基址候选，顺序：
+// 本进程记住的成功线路 → 远程镜像 → 内置线路（国内在前）→
+// 写死的海外接口域名兜底。
+func playletDefaultCandidateBases(d *Downloader, ctx context.Context, source string) []string {
+	origins := d.providerBaseCandidates(ctx, source, playletBuiltinOrigins[source])
+	bases := make([]string, 0, len(origins)+1)
+	seen := map[string]bool{}
+	for _, origin := range origins {
+		base := origin + "/api.php"
+		if !seen[base] {
+			seen[base] = true
+			bases = append(bases, base)
+		}
+	}
+	if fallback := strings.TrimRight(playletAPIBases[source], "/"); fallback != "" && !seen[fallback] {
+		bases = append(bases, fallback)
+	}
+	return bases
+}
+
+// playletCandidateBases 是单测覆盖点。
+var playletCandidateBases = playletDefaultCandidateBases
+
 func (d *Downloader) playletRequest(ctx context.Context, source, route string, values url.Values) (json.RawMessage, error) {
-	base := strings.TrimRight(playletAPIBases[source], "/")
+	bases := playletCandidateBases(d, ctx, source)
+	if len(bases) == 0 {
+		return nil, errors.New("站源接口地址无效")
+	}
+	var lastErr error
+	for _, base := range bases {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		data, err := d.playletRequestOnce(ctx, base, route, values)
+		if err == nil {
+			if parsed, parseErr := url.Parse(base); parseErr == nil && parsed.Host != "" {
+				d.rememberProviderHost(source, parsed.Scheme+"://"+parsed.Host)
+			}
+			return data, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+func (d *Downloader) playletRequestOnce(ctx context.Context, base, route string, values url.Values) (json.RawMessage, error) {
+	base = strings.TrimRight(base, "/")
 	if base == "" || !isProviderHTTPMediaURL(base) {
 		return nil, errors.New("站源接口地址无效")
 	}
@@ -172,7 +234,10 @@ func (d *Downloader) playletRequest(ctx context.Context, source, route string, v
 	if err != nil {
 		return nil, errors.New("无法创建站源请求")
 	}
-	site := strings.TrimRight(d.providerBaseURL(source), "/")
+	site := base
+	if parsed, parseErr := url.Parse(base); parseErr == nil && parsed.Host != "" {
+		site = parsed.Scheme + "://" + parsed.Host
+	}
 	request.Header.Set("Accept", "application/json, text/plain, */*")
 	request.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
