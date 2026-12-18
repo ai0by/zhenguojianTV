@@ -189,6 +189,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _selectionMode = false;
   bool _showRecommendations = false;
 
+  /// 「排序与筛选」行内面板是否展开（0.9.2：不再是底部弹窗）。
+  bool _catalogPanelOpen = false;
+
   /// 双击「首页」标签时自增，通知竖滑流重新随机。
   final _feedRefresh = ValueNotifier<int>(0);
 
@@ -335,6 +338,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ..._categories.where((entry) => entry.id.isNotEmpty),
   ];
 
+  /// 是否有分类可选（0.9.2）。
+  ///
+  /// 站源只有一个分类（`_displayCategories` 里除「全部」外只有一项）时，
+  /// 分类选择条和首页的分类模块都不展示——只有一个选项的筛选条毫无意义。
+  /// 红果的「推荐」也算一项（它不是分类，但确实是筛选条上的入口）。
+  bool get _hasCategoryChoice =>
+      _displayCategories.where((entry) => entry.id.isNotEmpty).length > 1;
+
   Future<void> _loadCategories({
     bool force = false,
     bool cacheOnly = false,
@@ -363,7 +374,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
     if (!_showRecommendations &&
         _category.isNotEmpty &&
-        !_categories.any((entry) => entry.id == _category)) {
+        (!_hasCategoryChoice ||
+            !_categories.any((entry) => entry.id == _category))) {
       _changeCategory('');
     }
     // 分类菜单落地了，这时才建分栏（`category:` id 才是对的）。
@@ -391,7 +403,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _submittedQuery.isEmpty &&
       _search.text.trim().isEmpty &&
       _category.isEmpty &&
-      _categoryCards.isNotEmpty;
+      // 0.9.2：单分类站源没有分类模块，但轮播仍要展示；多分类站源沿用
+      // 旧口径（分类卡没建起来就不亮舞台，避免只有轮播的半成品）。
+      (_categoryCards.isNotEmpty ||
+          (!_hasCategoryChoice && _billboard.isNotEmpty));
 
   /// 组装发现页舞台（0.8.38）：热榜轮播 + 分类入口 + 图文混排。
   ///
@@ -447,88 +462,94 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     _stageBuilt = true;
 
-    final byName = <String, CatalogCategory>{
-      for (final entry in available) entry.name: entry,
-    };
-    // 优先沿用上次挑中的分类（VIP 开关重算时走这条路），否则用用户勾选，
-    // 再否则自动挑——本次会话内固定，别每帧都换。
-    //
-    // 0.8.39：**别在这儿按存货把分类过滤掉**。之前 `entries` 只留 counts>=4
-    // 的分类，而站源菜单里大部分分类在本地缓存里只有 1–3 部，于是用户在
-    // 「首页展示」里勾了一堆，最后永远只剩那一个存货达标的——"不管怎么
-    // 设置都只有一个分类"。现在菜单里的分类全都算候选，用户勾的照单全收。
-    var names = [
-      for (final name in _stageNames)
-        if (byName.containsKey(name)) name,
-    ];
-    if (names.isEmpty) {
-      names = [
-        for (final name in widget.store.discoverSections)
+    // 0.9.2：站源只有一个分类时不展示首页分类模块，只留轮播（+ 图文混排）。
+    final showShelf = _hasCategoryChoice;
+    final cards = <DiscoverCategory>[];
+    if (!showShelf) {
+      _stageNames = const [];
+    } else {
+      final byName = <String, CatalogCategory>{
+        for (final entry in available) entry.name: entry,
+      };
+      // 优先沿用上次挑中的分类（VIP 开关重算时走这条路），否则用用户勾选，
+      // 再否则自动挑——本次会话内固定，别每帧都换。
+      //
+      // 0.8.39：**别在这儿按存货把分类过滤掉**。之前 `entries` 只留 counts>=4
+      // 的分类，而站源菜单里大部分分类在本地缓存里只有 1–3 部，于是用户在
+      // 「首页展示」里勾了一堆，最后永远只剩那一个存货达标的——"不管怎么
+      // 设置都只有一个分类"。现在菜单里的分类全都算候选，用户勾的照单全收。
+      var names = [
+        for (final name in _stageNames)
           if (byName.containsKey(name)) name,
       ];
-    }
-    if (names.isEmpty) {
-      // 没配过才自动挑（0.9.0）：**按存货从多到少取前 N 个，不再随机**。
+      if (names.isEmpty) {
+        names = [
+          for (final name in widget.store.discoverSections)
+            if (byName.containsKey(name)) name,
+        ];
+      }
+      if (names.isEmpty) {
+        // 没配过才自动挑（0.9.0）：**按存货从多到少取前 N 个，不再随机**。
+        //
+        // 用户反馈"首页分类老是变"：原来这里是 `take(12)..shuffle(_random)`
+        // 再 `take(_maxCategoryCards)`，每次冷启动/切源重算都是另一组。
+        // 现在纯确定性挑选 —— 同一份剧库算出来永远是同一批，再配合下面的
+        // 「选中后写回 discoverSections」，第一次看到的分类就固定死了。
+        // 并列时按名称排，保证结果稳定（sort 本身不稳定）。
+        final pool =
+            available.where((entry) => (counts[entry.name] ?? 0) > 0).toList()
+              ..sort((a, b) {
+                final byCount = (counts[b.name] ?? 0).compareTo(
+                  counts[a.name] ?? 0,
+                );
+                return byCount != 0 ? byCount : a.name.compareTo(b.name);
+              });
+        names = [for (final entry in pool.take(_maxCategoryCards)) entry.name];
+      }
+      _stageNames = names.take(_maxCategoryCards).toList();
+
+      // 0.9.0：把这次算出来的分类**固化**到本地设置里。
       //
-      // 用户反馈"首页分类老是变"：原来这里是 `take(12)..shuffle(_random)`
-      // 再 `take(_maxCategoryCards)`，每次冷启动/切源重算都是另一组。
-      // 现在纯确定性挑选 —— 同一份剧库算出来永远是同一批，再配合下面的
-      // 「选中后写回 discoverSections」，第一次看到的分类就固定死了。
-      // 并列时按名称排，保证结果稳定（sort 本身不稳定）。
-      final pool =
-          available.where((entry) => (counts[entry.name] ?? 0) > 0).toList()
-            ..sort((a, b) {
-              final byCount = (counts[b.name] ?? 0).compareTo(
-                counts[a.name] ?? 0,
-              );
-              return byCount != 0 ? byCount : a.name.compareTo(b.name);
-            });
-      names = [for (final entry in pool.take(_maxCategoryCards)) entry.name];
-    }
-    _stageNames = names.take(_maxCategoryCards).toList();
+      // 用户要求"首次固定下来就固定死"。之后 `_stageNames` 的优先级最高，
+      // 就算剧库存货变了、换了作用域，也不会自己换一批分类；只有用户在
+      // 「首页展示」里改，或按「换一批」时才会变。
+      //
+      // 必须在**这一帧画完之后**再写：`setDiscoverSections` 会立刻通知
+      // `LocalStore` 的监听者，而在 `_ensureStage` 里同步 setState 会让当前
+      // 这帧多出一次重建 —— 回归用例（刷新按钮旋转）就是在第二次重建里
+      // 多渲染出一张重复卡片而挂掉的。
+      final pinned = widget.store.discoverSections;
+      if (!_stagePinnedOnce &&
+          _stageNames.isNotEmpty &&
+          (_stageNames.length != pinned.length ||
+              !_stageNames.every(pinned.contains))) {
+        _stagePinnedOnce = true;
+        final names = _stageNames;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) unawaited(widget.store.setDiscoverSections(names));
+        });
+      }
 
-    // 0.9.0：把这次算出来的分类**固化**到本地设置里。
-    //
-    // 用户要求"首次固定下来就固定死"。之后 `_stageNames` 的优先级最高，
-    // 就算剧库存货变了、换了作用域，也不会自己换一批分类；只有用户在
-    // 「首页展示」里改，或按「换一批」时才会变。
-    //
-    // 必须在**这一帧画完之后**再写：`setDiscoverSections` 会立刻通知
-    // `LocalStore` 的监听者，而在 `_ensureStage` 里同步 setState 会让当前
-    // 这帧多出一次重建 —— 回归用例（刷新按钮旋转）就是在第二次重建里
-    // 多渲染出一张重复卡片而挂掉的。
-    final pinned = widget.store.discoverSections;
-    if (!_stagePinnedOnce &&
-        _stageNames.isNotEmpty &&
-        (_stageNames.length != pinned.length ||
-            !_stageNames.every(pinned.contains))) {
-      _stagePinnedOnce = true;
-      final names = _stageNames;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) unawaited(widget.store.setDiscoverSections(names));
-      });
-    }
-
-    final cards = <DiscoverCategory>[];
-    for (final name in _stageNames) {
-      final items = _browser.sectionItems(
-        _group,
-        name,
-        limit: _minSectionItems,
-        where: _dramaVisible,
-      );
-      // 自动挑的必须够 4 部才上，避免随机挑到冷门；用户明确勾过的就算本地
-      // 一部都没有也给入口（点进去会走网络加载那一类的完整列表，不是空白页）。
-      final explicit = widget.store.discoverSections.contains(name);
-      if (!explicit && items.length < _minSectionItems) continue;
-      cards.add(
-        DiscoverCategory(
-          id: byName[name]!.id,
-          name: name,
-          count: counts[name] ?? items.length,
-          items: items,
-        ),
-      );
+      for (final name in _stageNames) {
+        final items = _browser.sectionItems(
+          _group,
+          name,
+          limit: _minSectionItems,
+          where: _dramaVisible,
+        );
+        // 自动挑的必须够 4 部才上，避免随机挑到冷门；用户明确勾过的就算本地
+        // 一部都没有也给入口（点进去会走网络加载那一类的完整列表，不是空白页）。
+        final explicit = widget.store.discoverSections.contains(name);
+        if (!explicit && items.length < _minSectionItems) continue;
+        cards.add(
+          DiscoverCategory(
+            id: byName[name]!.id,
+            name: name,
+            count: counts[name] ?? items.length,
+            items: items,
+          ),
+        );
+      }
     }
 
     final billboard = _rankedBillboard();
@@ -998,15 +1019,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               sites.firstOrNull?.id ??
               _source.id);
     final single = SourceSite.byId(singleId);
-    await saveUserChange(
-      context,
-      () => widget.store.setScopeAndSources(
+    await saveUserChange(context, () async {
+      await widget.store.setScopeAndSources(
         scope: scope,
         source: single.id,
         multiSources: multi,
         allSources: false,
-      ),
-    );
+      );
+      await _resetCatalogTags();
+    });
     if (!mounted || widget.store.sourceScope != scope) return;
     _debounce?.cancel();
     _search.clear();
@@ -1016,6 +1037,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _allSources = false;
       _showRecommendations = false;
       _selectionMode = false;
+      _catalogPanelOpen = false;
       _selectedDramas.clear();
       _feedGenre = 'all';
       _items = [];
@@ -1077,9 +1099,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // 还会让紧接着的 `_load` 在开头直接 return，页面一样不刷新。
       _showRecommendations = false;
       _selectionMode = false;
+      _catalogPanelOpen = false;
       _selectedDramas.clear();
     });
     await widget.store.setMultiSources(available);
+    await _resetCatalogTags();
     if (!mounted) return;
     if (_scroll.hasClients) _scroll.jumpTo(0);
     _load(useCache: true);
@@ -1113,6 +1137,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       setState(() {
         _showRecommendations = true;
         _selectionMode = false;
+        _catalogPanelOpen = false;
         _selectedDramas.clear();
         _search.clear();
         _searchVisible = false;
@@ -1125,6 +1150,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       _showRecommendations = false;
       _selectionMode = false;
+      _catalogPanelOpen = false;
       _selectedDramas.clear();
       _categorySelections[_group.id] = category;
       if (_onlineSearch) {
@@ -1139,6 +1165,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _swipeCategory(DragEndDetails details) {
+    // 0.9.2：没有分类可选（站源只有一个分类）时不响应左右滑切换。
+    if (!_hasCategoryChoice) return;
     final velocity = details.primaryVelocity ?? 0;
     if (velocity.abs() < 240) return;
     final categories = _displayCategories;
@@ -1425,6 +1453,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } else {
       _loading = false;
     }
+    // 0.9.2：老存档里可能留着别的站源的标签筛选（0.9.0 只在红果启用），
+    // 当前站源不支持标签时清掉，否则列表会被旧标签筛成空。
+    if (!_tagFilterEnabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _tagFilterEnabled) return;
+        final view = widget.store.catalogView;
+        if (view.tags.isEmpty) return;
+        unawaited(
+          saveUserChange(
+            context,
+            () => widget.store.setCatalogView(view.copyWith(tags: const {})),
+          ),
+        );
+      });
+    }
   }
 
   bool _tvLandingApplied = false;
@@ -1650,6 +1693,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       _showRecommendations = false;
       _selectionMode = false;
+      _catalogPanelOpen = false;
       _selectedDramas.clear();
       _source = source;
       _allSources = allSources;
@@ -1672,6 +1716,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       saveUserChange(context, () async {
         await widget.store.setMultiSources(const []);
         await widget.store.setCatalogSource(source.id, allSources: allSources);
+        await _resetCatalogTags();
       }),
     );
     if (_scroll.hasClients) {
@@ -1751,35 +1796,60 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  /// 是否给「排序与筛选」面板提供标签（0.9.0）：**只有单选红果**。
+  /// 是否给「排序与筛选」面板提供标签（0.9.0；0.9.2 扩到六个站源）。
   ///
-  /// 标签来自红果剧集详情里的 `category_list` / `category_schema`，
-  /// 其它站源压根没有这套数据，传过去只会多出一块空面板。
-  bool get _tagFilterEnabled =>
-      _group.sources.length == 1 && _group.sources.first.id == 'hongguo';
+  /// 标签来自各站源目录 / 详情里的标签字段（野果 `tags`、黄果AI `tags`、
+  /// 黄果旧版 `tagNames`、51 卡片 `.hg-tag`、黄剧分类 / 地区 / 年份、红果
+  /// 详情 `category_list`）。只在**单选**这些站源时启用；多选聚合没有统一的
+  /// 标签口径，不提供。
+  static const _tagSources = {
+    'hongguo',
+    'yeguo',
+    'huangguoai',
+    'cloudfront',
+    '51duanju',
+    'huangju',
+  };
 
-  Future<void> _chooseCatalogView() async {
-    final selected = await chooseCatalogView(
-      context,
-      widget.store.catalogView,
-      tagsFrom: _tagFilterEnabled ? _tagPool : const [],
-    );
-    if (selected != null && mounted) {
-      await saveUserChange(
-        context,
-        () => widget.store.setCatalogView(selected),
-      );
-      if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
-    }
+  bool get _tagFilterEnabled =>
+      _group.sources.length == 1 &&
+      _tagSources.contains(_group.sources.first.id);
+
+  /// 行内「排序与筛选」面板（0.9.2）：点选即生效，不再弹底部弹窗。
+  ///
+  /// 手机放在筛选条下方、列表上方；电视放在海报网格上方并限高滚动。
+  Widget _catalogViewPanel({bool scrollable = false}) => CatalogViewPanel(
+    view: widget.store.catalogView,
+    tagCounts: _tagFilterEnabled
+        ? catalogTagCounts(_tagPool).take(36).toList()
+        : const [],
+    scrollable: scrollable,
+    onChanged: (next) => unawaited(_setCatalogView(next)),
+    onClose: () => setState(() => _catalogPanelOpen = false),
+  );
+
+  Future<void> _setCatalogView(CatalogView next) async {
+    await saveUserChange(context, () => widget.store.setCatalogView(next));
+    if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
   }
 
-  /// 统计标签用的池子（0.9.0）：当前红果剧库（已加载 + 已缓存）。
+  /// 统计标签用的池子（0.9.0）：当前站源已加载的剧集。
   ///
   /// 用 `_visible` 的源数据（不是筛选后的结果），否则选中一个标签后
   /// 剩下的标签就会从面板里消失，用户没法再叠加或取消。
   List<Drama> get _tagPool {
     if (!_tagFilterEnabled) return const [];
     return _items;
+  }
+
+  /// 切站源 / 作用域 / 多选时清掉标签筛选（0.9.2）。
+  ///
+  /// 标签词表是各站源自己的，换源后旧标签可能一条都匹配不上，列表直接空。
+  /// 排序与剧集状态保留，只清标签。
+  Future<void> _resetCatalogTags() async {
+    final view = widget.store.catalogView;
+    if (view.tags.isEmpty) return;
+    await widget.store.setCatalogView(view.copyWith(tags: const <String>{}));
   }
 
   void _openDrama(Drama drama, {bool resume = false, bool download = false}) {
@@ -2719,14 +2789,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       shape: const StadiumBorder(),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: _chooseCatalogView,
+        onTap: () => setState(() => _catalogPanelOpen = !_catalogPanelOpen),
         child: Ink(
           decoration: BoxDecoration(
-            color: active
+            color: active || _catalogPanelOpen
                 ? scheme.primary.withValues(alpha: .12)
                 : scheme.onSurface.withValues(alpha: .07),
             borderRadius: BorderRadius.circular(999),
-            border: active
+            border: active || _catalogPanelOpen
                 ? Border.all(color: scheme.primary.withValues(alpha: .5))
                 : null,
           ),
@@ -2735,7 +2805,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.tune_rounded, size: 14, color: foreground),
+                Icon(
+                  _catalogPanelOpen
+                      ? Icons.expand_less_rounded
+                      : Icons.tune_rounded,
+                  size: 14,
+                  color: foreground,
+                ),
                 if (!dense) ...[
                   const SizedBox(width: 4),
                   Text(
@@ -2854,6 +2930,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget _catalog({required bool selectionInBody, required bool active}) {
     final items = _visible;
     final television = AppLayout.isTelevision(context);
+    final viewFiltered = _catalogViewFiltered(widget.store.catalogView);
     return Column(
       children: [
         // 0.8.38：桌面原来那块 Jellyfin 式单张主推横幅已经撤掉——热榜轮播
@@ -2916,6 +2993,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           key: ValueKey('filters-${_group.id}'),
           categories: _displayCategories,
           category: _displayCategory,
+          // 0.9.2：站源只有一个分类时整条分类选择隐藏。
+          showCategories: _hasCategoryChoice,
           error: _categoriesError,
           onCategory: _changeCategory,
           onRetry: () => _loadCategories(force: true),
@@ -2941,11 +3020,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 const SizedBox(width: 6),
                 RemoteButton(
                   key: const ValueKey('tv-catalog-sort'),
-                  label: _catalogViewFiltered(widget.store.catalogView)
+                  label: _catalogPanelOpen
+                      ? '收起'
+                      : _catalogViewFiltered(widget.store.catalogView)
                       ? '已筛选'
                       : '排序',
                   icon: Icons.sort_rounded,
-                  onPressed: _chooseCatalogView,
+                  onPressed: () => setState(
+                    () => _catalogPanelOpen = !_catalogPanelOpen,
+                  ),
                 ),
                 const SizedBox(width: 6),
                 RemoteButton(
@@ -2985,6 +3068,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           )
         else ...[
+          // 0.9.2：排序与筛选改成标题行下方行内展开的卡片，不再是底部弹窗。
+          if (_catalogPanelOpen) _catalogViewPanel(),
           // 0.8.38：发现页**不展示任何加载错误**。
           //
           // 用户两次明确要求："错误不要体现在发现页，可以体现在站源管理处"、
@@ -3000,35 +3085,51 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               child: _loading && _items.isEmpty
                   ? const DramaGridSkeleton()
                   : items.isEmpty
-                  ? StatusPanel(
-                      // 搜索无结果和"加载失败"共用这一个中性空态：用户看到的
-                      // 只是"没有内容"，不会看到任何站源报错。
-                      title: _submittedQuery.isNotEmpty
-                          ? '没有找到匹配的短剧'
-                          : '暂时没有内容',
-                      message: _hideVip
-                          ? '可以换个搜索词，或显示 VIP 内容。'
-                          : widget.store.sources.length > 1
-                          ? '可以换个搜索词或切换站源。'
-                          : _submittedQuery.isNotEmpty
-                          ? '可以换个搜索词，或下拉刷新。'
-                          : '下拉刷新看看，或稍后再来。',
-                      onRetry:
-                          _hasMore &&
-                              !_loadingMore &&
-                              (!_onlineSearch ||
-                                  _search.text.isEmpty ||
-                                  _group.sources.any(
-                                    (source) => source.pagedSearch,
-                                  ))
-                          ? () => _load(more: true)
-                          : null,
-                      action: '加载更多',
-                    )
+                  ? (viewFiltered && _submittedQuery.isEmpty
+                        ? StatusPanel(
+                            // 筛选后一部都不剩时给条出路：标题行不在空态里，
+                            // 没有这个按钮用户只能去别处绕回来清筛选。
+                            title: '没有符合筛选的短剧',
+                            message: '清空筛选条件，或换个排序再看看。',
+                            onRetry: () => unawaited(
+                              _setCatalogView(
+                                CatalogView(
+                                  allSources:
+                                      widget.store.catalogView.allSources,
+                                ),
+                              ),
+                            ),
+                            action: '清除筛选',
+                          )
+                        : StatusPanel(
+                            // 搜索无结果和"加载失败"共用这一个中性空态：用户看到的
+                            // 只是"没有内容"，不会看到任何站源报错。
+                            title: _submittedQuery.isNotEmpty
+                                ? '没有找到匹配的短剧'
+                                : '暂时没有内容',
+                            message: _hideVip
+                                ? '可以换个搜索词，或显示 VIP 内容。'
+                                : widget.store.sources.length > 1
+                                ? '可以换个搜索词或切换站源。'
+                                : _submittedQuery.isNotEmpty
+                                ? '可以换个搜索词，或下拉刷新。'
+                                : '下拉刷新看看，或稍后再来。',
+                            onRetry:
+                                _hasMore &&
+                                    !_loadingMore &&
+                                    (!_onlineSearch ||
+                                        _search.text.isEmpty ||
+                                        _group.sources.any(
+                                          (source) => source.pagedSearch,
+                                        ))
+                                ? () => _load(more: true)
+                                : null,
+                            action: '加载更多',
+                          ))
                   : LayoutBuilder(
                       builder: (context, constraints) {
                         if (television) {
-                          return _televisionGrid(
+                          final grid = _televisionGrid(
                             items,
                             constraints.maxWidth,
                             key:
@@ -3051,6 +3152,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                     : const Text('已经看到这里的全部剧集'),
                               ),
                             ),
+                          );
+                          if (!_catalogPanelOpen) return grid;
+                          return Column(
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: _catalogViewPanel(scrollable: true),
+                              ),
+                              Expanded(child: grid),
+                            ],
                           );
                         }
                         final padding = constraints.maxWidth < 600

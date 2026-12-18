@@ -6,9 +6,44 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+// legacyTagIDPattern 匹配旧版接口 tags 里的 MongoDB ObjectId。
+var legacyTagIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{24}$`)
+
+// legacyReadableTags 把黄果旧版的标签换成可读文本（0.9.2）。
+//
+// 旧版接口的 `tags` 是标签 ID 列表（如 `6ae8412f805e4996778ddc5f`），直接拿
+// 去展示和筛选毫无意义；同一份响应里的 `tagNames` 才是与之一一对应的中文名。
+// 没有 tagNames 时把纯 ObjectId 丢掉，只保留本来就是文本的标签。
+func legacyReadableTags(tags, names []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(text string) {
+		text = strings.TrimSpace(text)
+		if text == "" || seen[text] {
+			return
+		}
+		seen[text] = true
+		out = append(out, text)
+	}
+	for _, name := range names {
+		add(name)
+	}
+	if len(out) > 0 {
+		return out
+	}
+	for _, tag := range tags {
+		if legacyTagIDPattern.MatchString(strings.TrimSpace(tag)) {
+			continue
+		}
+		add(tag)
+	}
+	return out
+}
 
 func (d *Downloader) fetchLegacyCatalogPage(ctx context.Context, page int) ([]Drama, bool, error) {
 	return d.fetchLegacyCatalogCategoryPage(ctx, page, "")
@@ -53,6 +88,7 @@ func (d *Downloader) fetchLegacyCatalogCategoryPage(ctx context.Context, page in
 			drama.ID = providerDramaID(sourceCloudFront, drama.SourceID)
 			drama.ChannelName = tab.Name
 			drama.CategoryName = firstNonEmpty(drama.CategoryName, drama.CategoryNameSnake, drama.Category, tab.Name)
+			drama.Tags = legacyReadableTags(drama.Tags, drama.TagNames)
 			for _, cover := range []any{drama.CoverURL, drama.CoverURLSnake, drama.Cover, drama.ImageURL, drama.ImageURLSnake, drama.Image, drama.Img, drama.Pic, drama.Picture, drama.Poster, drama.Thumb, drama.Thumbnail} {
 				if address := legacyCoverURL(cover); address != "" {
 					drama.Cover, drama.CoverURL = address, address
@@ -108,6 +144,7 @@ func (d *Downloader) fetchLegacyDetail(ctx context.Context, sourceID string) (Dr
 		return Drama{}, nil, errors.New("黄果旧版详情与请求剧集不符")
 	}
 	drama.ID, drama.Source, drama.SourceID = providerDramaID(sourceCloudFront, sourceID), sourceCloudFront, sourceID
+	drama.Tags = legacyReadableTags(drama.Tags, drama.TagNames)
 	for _, cover := range []any{drama.CoverURL, drama.CoverURLSnake, drama.Cover, drama.ImageURL, drama.ImageURLSnake, drama.Image, drama.Img, drama.Pic, drama.Poster} {
 		if address := legacyCoverURL(cover); address != "" {
 			drama.Cover, drama.CoverURL = address, address

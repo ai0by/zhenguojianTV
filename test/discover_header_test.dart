@@ -1,3 +1,4 @@
+import 'package:duanju_app/app_build.dart';
 import 'package:duanju_app/catalog_sort.dart';
 import 'package:duanju_app/home_screen.dart';
 import 'package:duanju_app/local_store.dart';
@@ -161,7 +162,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('排序与筛选入口在标题行，点击打开面板', (tester) async {
+  testWidgets('排序与筛选入口在标题行，点击在下方行内展开', (tester) async {
     viewport(tester, const Size(390, 844));
     await mount(tester);
 
@@ -171,25 +172,182 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('排序与筛选'), findsOneWidget);
+    // 0.9.2：行内卡片，不是底部弹窗 —— 没有遮罩，标题行入口还在原位。
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(entry, findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  // 0.9.2：面板内容放在 SingleChildScrollView 里时，下拉手势会被滚动视图
-  // 吃掉，表现就是「拉起后拉不回去」。这里验证往下拖能关闭面板。
-  testWidgets('排序与筛选面板可以下拉关闭', (tester) async {
+  // 0.9.2：面板改成行内卡片后，收起靠标题行胶囊再点一次或面板右上角
+  // 的收起按钮，不再依赖下拉手势。
+  testWidgets('排序与筛选面板可以收起，再点入口重新展开', (tester) async {
     viewport(tester, const Size(390, 844));
     await mount(tester);
 
-    await tester.tap(find.byKey(const ValueKey('open-catalog-view')));
+    final entry = find.byKey(const ValueKey('open-catalog-view'));
+    await tester.tap(entry);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('排序与筛选'), findsOneWidget);
 
-    await tester.drag(find.text('排序与筛选'), const Offset(0, 260));
+    await tester.tap(find.byKey(const ValueKey('catalog-view-close')));
+    await tester.pumpAndSettle();
+    expect(find.text('排序与筛选'), findsNothing);
+
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(find.text('排序与筛选'), findsOneWidget);
+
+    // 再点一次标题行胶囊也能收起。
+    await tester.tap(entry);
     await tester.pumpAndSettle();
     expect(find.text('排序与筛选'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('点选排序 / 状态即生效，不用再按应用', (tester) async {
+    viewport(tester, const Size(390, 844));
+    final store = await create();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          repository: _ManyDramasRepository(),
+          store: store,
+          initialTab: 1,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    await tester.tap(find.byKey(const ValueKey('open-catalog-view')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('catalog-sort-heat')));
+    await tester.pumpAndSettle();
+    expect(store.catalogView.sort, CatalogSort.heat);
+    expect(find.text('排序与筛选'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('catalog-release-ongoing')));
+    await tester.pumpAndSettle();
+    expect(store.catalogView.release, 'ongoing');
+
+    // 重置把排序与筛选恢复默认（列表为空时不会出现空态，这里只查存储）。
+    await tester.tap(find.byKey(const ValueKey('catalog-view-reset')));
+    await tester.pumpAndSettle();
+    expect(store.catalogView.sort, CatalogSort.source);
+    expect(store.catalogView.release, '');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  // 0.9.2：标签筛选可多选（与语义），全部筛掉时给出「清除筛选」的出路。
+  testWidgets('标签筛选可多选，筛空后可以一键清除', (tester) async {
+    viewport(tester, const Size(390, 844));
+    final store = await create();
+    final repository = _ManyDramasRepository();
+    repository.cachedPages['hongguo'] = CatalogPage(
+      [
+        for (var index = 0; index < 30; index++)
+          Drama(
+            id: 'hongguo:$index',
+            source: 'hongguo',
+            title: '合成剧集 $index',
+            episodes: 2,
+            tags: [index < 15 ? '甜宠' : '逆袭'],
+          ),
+      ],
+      page: 1,
+      hasMore: false,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          repository: repository,
+          store: store,
+          initialTab: 1,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    await tester.tap(find.byKey(const ValueKey('open-catalog-view')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('catalog-tag-甜宠')), findsOneWidget);
+    expect(find.byKey(const ValueKey('catalog-tag-逆袭')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('catalog-tag-甜宠')));
+    await tester.pumpAndSettle();
+    expect(store.catalogView.tags, {'甜宠'});
+    final chip = find.byKey(const ValueKey('open-catalog-view'));
+    expect(
+      find.descendant(of: chip, matching: find.text('已筛选')),
+      findsOneWidget,
+    );
+
+    // 再选一个「逆袭」：与语义 → 一部都不剩 → 空态给出「清除筛选」。
+    await tester.tap(find.byKey(const ValueKey('catalog-tag-逆袭')));
+    await tester.pumpAndSettle();
+    expect(store.catalogView.tags, {'甜宠', '逆袭'});
+    expect(find.text('没有符合筛选的短剧'), findsOneWidget);
+
+    await tester.tap(find.text('清除筛选'));
+    await tester.pumpAndSettle();
+    expect(store.catalogView.tags, isEmpty);
+    expect(find.text('没有符合筛选的短剧'), findsNothing);
+    expect(find.byKey(const ValueKey('open-catalog-view')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  // 0.9.2：标签筛选扩到野果 / 黄果AI / 黄果旧版 / 51 / 黄剧。
+  testWidgets(
+    '野果的标签筛选也走行内面板',
+    (tester) async {
+      viewport(tester, const Size(390, 844));
+      SharedPreferences.setMockInitialValues({
+        'sourceScope': SourceScope.blackhole.id,
+        'scopeUnlocked': true,
+      });
+      final store = LocalStore(await SharedPreferences.getInstance());
+      addTearDown(store.dispose);
+      await store.setSource('yeguo');
+      final repository = _ManyDramasRepository();
+      repository.cachedPages['yeguo'] = CatalogPage(
+        [
+          for (var index = 0; index < 12; index++)
+            Drama(
+              id: 'yeguo:$index',
+              source: 'yeguo',
+              title: '野果剧集 $index',
+              episodes: 2,
+              tags: [index < 6 ? '都市' : '悬疑'],
+            ),
+        ],
+        page: 1,
+        hasMore: false,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomeScreen(
+            repository: repository,
+            store: store,
+            initialTab: 1,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      await tester.tap(find.byKey(const ValueKey('open-catalog-view')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('catalog-tag-都市')), findsOneWidget);
+      expect(find.byKey(const ValueKey('catalog-tag-悬疑')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('catalog-tag-都市')));
+      await tester.pumpAndSettle();
+      expect(store.catalogView.tags, {'都市'});
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    skip: !allSourcesEnabled,
+  );
 
   // 0.9.2：只勾标签筛选时，标题行外面的胶囊之前仍显示排序名（默认顺序），
   // 看不出列表被筛过；现在统一显示「已筛选」。

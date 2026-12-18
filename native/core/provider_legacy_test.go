@@ -220,3 +220,26 @@ func TestLegacyPublicProtocolValidation(t *testing.T) {
 		}
 	}
 }
+
+// 0.9.2：黄果旧版的 tags 是 ObjectId，必须用同一响应里的 tagNames 换成可读标签；
+// 没有 tagNames 时丢掉纯 ObjectId，别把十六进制串当标签塞进筛选面板。
+func TestLegacyReadableTagsPrefersNames(t *testing.T) {
+	got := legacyReadableTags(
+		[]string{"6ae8412f805e4996778ddc5f", "6a8ebf64c8f58c0d7d5410d4"},
+		[]string{"师徒", "仙侠"},
+	)
+	if strings.Join(got, ",") != "师徒,仙侠" {
+		t.Fatalf("tags = %v, want 师徒,仙侠", got)
+	}
+	if got := legacyReadableTags([]string{"6ae8412f805e4996778ddc5f", "都市"}, nil); strings.Join(got, ",") != "都市" {
+		t.Fatalf("object id was not filtered: %v", got)
+	}
+	var detail detailResponse
+	raw := `{"title":"剧","tags":["6ae8412f805e4996778ddc5f","6a8ebf64c8f58c0d7d5410d4"],"tagNames":["师徒","仙侠"]}`
+	if err := json.Unmarshal([]byte(raw), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(legacyReadableTags(detail.Tags, detail.TagNames), ",") != "师徒,仙侠" {
+		t.Fatalf("detail tagNames not parsed: %#v %#v", detail.Tags, detail.TagNames)
+	}
+}

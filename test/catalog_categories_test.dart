@@ -111,6 +111,34 @@ class CategoryRepository extends FixtureRepository {
   }
 }
 
+class _SingleCategoryRepository extends CategoryRepository {
+  @override
+  Future<CatalogPage> catalog(
+    String source, {
+    int page = 1,
+    String query = '',
+    String category = '',
+    bool force = false,
+  }) async {
+    categoryRequests.add('$source|$category|$page');
+    return CatalogPage(
+      [
+        Drama(
+          id: '$source:one:$page',
+          source: source,
+          title: '单分类短剧 $page',
+          category: '短片',
+          description: '单分类站源的剧集简介，用来撑起轮播。',
+          cover: 'https://example.test/one.jpg',
+          heat: '10万',
+        ),
+      ],
+      page: page,
+      hasMore: false,
+    );
+  }
+}
+
 void main() {
   Future<LocalStore> mount(
     WidgetTester tester,
@@ -402,6 +430,47 @@ void main() {
     expect(repository.categoryRequests.last, 'hongguo|short_play|1');
     expect(tester.takeException(), isNull);
   });
+
+  // 0.9.2：站源只有一个分类时，分类选择条和首页分类模块都不展示。
+  testWidgets(
+    'single-category source hides the category strip and home shelf',
+    (tester) async {
+      final repository = _SingleCategoryRepository();
+      repository.cachedPages['huangguo-video'] = CatalogPage(
+        [
+          for (var index = 0; index < 6; index++)
+            Drama(
+              id: 'huangguo-video:$index',
+              source: 'huangguo-video',
+              title: '单分类剧集 $index',
+              category: '短片',
+              description: '单分类站源的剧集简介，用来撑起轮播。',
+              cover: 'https://example.test/$index.jpg',
+              heat: '${(6 - index) * 10}万',
+            ),
+        ],
+        page: 1,
+        hasMore: false,
+      );
+      await mount(tester, repository, source: 'huangguo-video');
+
+      // 分类选择整条隐藏：没有「分类」入口、没有横滑 chips。
+      expect(find.byKey(const ValueKey('catalog-categories-all')), findsNothing);
+      expect(find.byKey(const ValueKey('catalog-categories')), findsNothing);
+      // 首页分类模块（宫格 / 编辑入口 / N 个入口）也不展示。
+      expect(find.byKey(const ValueKey('discover-category-短片')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('discover-edit-categories')),
+        findsNothing,
+      );
+      expect(find.textContaining('个入口'), findsNothing);
+      // 轮播和列表仍然在。
+      expect(find.byKey(const ValueKey('discover-billboard')), findsOneWidget);
+      expect(find.text('全部剧集'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+    skip: !allSourcesEnabled,
+  );
 
   testWidgets('catalog update progress never shows a banner on discover', (
     tester,

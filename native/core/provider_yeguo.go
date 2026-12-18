@@ -205,6 +205,21 @@ func yeguoText(row map[string]any, keys ...string) string {
 	return ""
 }
 
+// yeguoTags 取野果剧集标签（0.9.2）。
+//
+// 上游列表与详情里的 `tags` 是字符串数组（如 ["都市","家庭","悬疑"]），
+// 之前只把它当分类名取第一条，排序与筛选面板拿不到标签数据。
+func yeguoTags(row map[string]any) []string {
+	return mapStringSlice(row, "tags", "tag_list", "tagList")
+}
+
+func firstTag(tags []string) string {
+	if len(tags) == 0 {
+		return ""
+	}
+	return tags[0]
+}
+
 func yeguoBool(row map[string]any, keys ...string) (bool, bool) {
 	for _, key := range keys {
 		value, ok := row[key]
@@ -279,6 +294,7 @@ func yeguoDramas(root any) []Drama {
 		// /api/playlet/play 拿到 m3u8，播放接口并不拦付费。标成 VIP 只会让
 		// 详情页弹"这是一集 VIP 内容"的确认框，所以列表一律按可播处理。
 		vip := false
+		tags := yeguoTags(row)
 		dramas = append(dramas, Drama{
 			VIP:          &vip,
 			ID:           providerDramaID(sourceYeguo, id),
@@ -292,8 +308,9 @@ func yeguoDramas(root any) []Drama {
 			CoverURL:     cover,
 			EpisodeCount: yeguoText(row, "episode_count", "episodeCount", "latest_episode", "latestEpisode"),
 			ChannelName:  "野果",
-			CategoryName: yeguoText(row, "category_name", "categoryName", "tags"),
+			CategoryName: firstNonEmpty(yeguoText(row, "category_name", "categoryName"), firstTag(tags)),
 			OnlineDate:   onlineDate,
+			Tags:         tags,
 		})
 	})
 	return dramas
@@ -516,6 +533,7 @@ func (d *Downloader) fetchYeguoDetail(ctx context.Context, sourceID string) (Dra
 	}
 	description := yeguoText(meta, "intro", "description", "desc")
 	vip := false
+	tags := yeguoTags(meta)
 	drama := Drama{
 		VIP:          &vip,
 		ID:           providerDramaID(sourceYeguo, sourceID),
@@ -530,6 +548,8 @@ func (d *Downloader) fetchYeguoDetail(ctx context.Context, sourceID string) (Dra
 		EpisodeCount: strconv.Itoa(len(chapters)),
 		TotalEpisode: strconv.Itoa(len(chapters)),
 		ChannelName:  "野果",
+		CategoryName: firstNonEmpty(yeguoText(meta, "category_name", "categoryName"), firstTag(tags)),
+		Tags:         tags,
 	}
 	return drama, chapters, nil
 }

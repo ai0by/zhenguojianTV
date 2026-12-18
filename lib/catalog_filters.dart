@@ -4,17 +4,15 @@ import 'app_layout.dart';
 import 'models.dart';
 import 'remote_widgets.dart';
 
-/// 发现页的剧类导航条（0.8.38 重做）。
-///
-/// 之前两版的通病是「把一堆控件平铺在顶部」：先是一整条只能左滑的 chips，
-/// 后来又在同一行塞了「刷剧」红胶囊 +「分类 · 54 个」灰字 +「全部 54」按钮，
-/// 三样东西互不相干、层级混乱，用户评价是"像一坨"。
+/// 发现页的剧类导航条（0.8.38 重做，0.9.2 去掉弹出面板）。
 ///
 /// 这一版按正常 App 的做法收成**一条**导航条：
 /// - 左边是分类 chips，单行横滑，右端渐隐提示"还能滑"；
-/// - 右边固定一个「分类」按钮，点开**底部面板**把全部分类网格铺开，
-///   不用再靠长距离横滑找分类；
-/// - 不再出现「分类 · N 个」这类说明性文字，也不再有多余的「全部 N」chip。
+/// - 右边固定一个「分类」按钮，点一下在**下方行内展开**全部分类宫格，
+///   再点一下或点某个分类即收起 —— 不再用底部弹窗（用户反馈弹出的样式
+///   不好看，而且拉下去还关不掉）；
+/// - 站源只有一个分类时（`showCategories == false`）整条分类选择隐藏，
+///   只保留榜单等附加入口。
 ///
 /// 电视仍是 `RemoteButton` 横排：遥控器靠左右焦点导航，横排才符合操作习惯。
 class CatalogFilters extends StatefulWidget {
@@ -29,6 +27,7 @@ class CatalogFilters extends StatefulWidget {
     this.onEditSections,
     this.onRankings,
     this.rankingsEnabled = true,
+    this.showCategories = true,
   });
 
   final List<CatalogCategory> categories;
@@ -44,52 +43,62 @@ class CatalogFilters extends StatefulWidget {
   final VoidCallback? onEditSections;
 
   /// 榜单入口（0.8.41）：做成筛选条的**第一个 chip**。
-  ///
-  /// 0.8.40 它是个描边胶囊挂在筛选条最右端，和分类 chip 不同款，像硬贴
-  /// 上去的异物（用户原话"放在那太难看"）。改成同款 chip 后视觉统一，
-  /// 又比塞进「分类」面板里少一层点击。为空则不显示。
   final VoidCallback? onRankings;
 
   /// 榜单入口是否可点（没有站源时置灰）。
   final bool rankingsEnabled;
+
+  /// 是否展示分类选择（0.9.2）：站源只有一个分类时不展示。
+  final bool showCategories;
 
   @override
   State<CatalogFilters> createState() => _CatalogFiltersState();
 }
 
 class _CatalogFiltersState extends State<CatalogFilters> {
-  /// 分类面板回传的特殊值：不是选分类，而是要去配「首页展示分类」。
-  static const _editSectionsSentinel = '\u0000edit-sections';
+  /// 全部分类面板是否展开（行内展开，不是弹窗）。
+  bool _panelOpen = false;
+
+  @override
+  void didUpdateWidget(covariant CatalogFilters oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 换站源 / 只剩一个分类时自动收起，避免留着一块旧面板。
+    if (!widget.showCategories ||
+        oldWidget.categories.length != widget.categories.length) {
+      _panelOpen = false;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final television = AppLayout.isTelevision(context);
-    if (television) return _televisionFilters(context);
-    return _flowFilters(context);
+    final bar = television ? _televisionFilters(context) : _flowFilters(context);
+    final panel = widget.showCategories && _panelOpen && widget.categories.isNotEmpty
+        ? _categoryPanel(context)
+        : null;
+    if (panel == null && !(widget.showCategories && widget.categories.isNotEmpty)) {
+      // 面板关闭（或没有分类）时保持单行，不引入额外高度变化。
+      return bar;
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        bar,
+        ClipRect(
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: panel ?? const SizedBox(width: double.infinity),
+          ),
+        ),
+      ],
+    );
   }
 
-  /// 底部「全部分类」面板：网格铺开，点一下即生效并关闭。
-  Future<void> _openCategoryPanel() async {
+  void _togglePanel() {
     if (widget.categories.isEmpty) return;
-    final picked = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (sheetContext) => _CategoryPanel(
-        categories: widget.categories,
-        category: widget.category,
-        onEditSections: widget.onEditSections == null
-            ? null
-            : () => Navigator.of(sheetContext).pop(_editSectionsSentinel),
-      ),
-    );
-    if (picked == null) return;
-    if (picked == _editSectionsSentinel) {
-      widget.onEditSections?.call();
-      return;
-    }
-    if (picked != widget.category) widget.onCategory(picked);
+    setState(() => _panelOpen = !_panelOpen);
   }
 
   Widget _flowFilters(BuildContext context) {
@@ -109,10 +118,12 @@ class _CatalogFiltersState extends State<CatalogFilters> {
           materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
           shape: const StadiumBorder(),
           side: BorderSide(
-            color: selected ? Colors.transparent : scheme.outlineVariant,
+            color: selected
+                ? scheme.primary.withValues(alpha: .5)
+                : scheme.outlineVariant.withValues(alpha: .8),
           ),
-          backgroundColor: Colors.transparent,
-          selectedColor: scheme.primary.withValues(alpha: .16),
+          backgroundColor: scheme.surface,
+          selectedColor: scheme.primary.withValues(alpha: .14),
           labelStyle: TextStyle(
             fontSize: 13,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
@@ -123,36 +134,44 @@ class _CatalogFiltersState extends State<CatalogFilters> {
       );
     }
 
+    final hasBar =
+        widget.onRankings != null ||
+        widget.showCategories ||
+        widget.error != null ||
+        widget.trailing != null;
+    if (!hasBar) return const SizedBox.shrink();
+
     return SizedBox(
       height: 46,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
         child: Row(
           children: [
-            // 0.8.41：榜单和分类并排钉在左边（用户要的版式），分类 chips
-            // 在右边单独横滑 —— 两个入口永远可见，不会被滑走。
             if (widget.onRankings != null) _rankingsChip(context),
-            _allCategoriesButton(context),
-            const SizedBox(width: 8),
-            Expanded(
-              // 右端渐隐：暗示"右边还有分类可以滑"，比硬切一刀干净。
-              child: ShaderMask(
-                shaderCallback: (rect) => const LinearGradient(
-                  begin: Alignment.centerLeft,
-                  end: Alignment.centerRight,
-                  colors: [Colors.black, Colors.black, Colors.transparent],
-                  stops: [0, .9, 1],
-                ).createShader(rect),
-                blendMode: BlendMode.dstIn,
-                child: SingleChildScrollView(
-                  key: const ValueKey('catalog-categories'),
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [for (final entry in categories) chip(entry)],
+            if (widget.showCategories) ...[
+              _allCategoriesButton(context),
+              const SizedBox(width: 8),
+              Expanded(
+                // 右端渐隐：暗示"右边还有分类可以滑"，比硬切一刀干净。
+                child: ShaderMask(
+                  shaderCallback: (rect) => const LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    colors: [Colors.black, Colors.black, Colors.transparent],
+                    stops: [0, .9, 1],
+                  ).createShader(rect),
+                  blendMode: BlendMode.dstIn,
+                  child: SingleChildScrollView(
+                    key: const ValueKey('catalog-categories'),
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [for (final entry in categories) chip(entry)],
+                    ),
                   ),
                 ),
               ),
-            ),
+            ] else
+              const Spacer(),
             if (widget.error != null)
               IconButton(
                 tooltip: widget.error,
@@ -177,10 +196,6 @@ class _CatalogFiltersState extends State<CatalogFilters> {
   }
 
   /// 榜单入口 chip（0.8.41）。
-  ///
-  /// 用户选定的版式：**强调色描边 + 淡强调色底 + 强调色图标文字**，和右边
-  /// 的「分类」并排。所以它不能和分类 chips 一样是灰描边——那样只是个多了
-  /// 图标的普通 chip，认不出是"另一个维度的入口"。
   Widget _rankingsChip(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final enabled = widget.rankingsEnabled;
@@ -216,22 +231,19 @@ class _CatalogFiltersState extends State<CatalogFilters> {
     );
   }
 
-  /// 左侧固定的「分类」入口：打开底部面板看全部分类。
-  ///
-  /// 0.8.41 起改成**淡填充胶囊**（原来是描边）：它现在和强调色的「榜单」
-  /// 并排成一组，两个都该读作"按钮"而不是"筛选 chip"；描边会让它混进
-  /// 右边的分类 chip 里。当前选中了具体分类时再点亮成品牌色。
+  /// 左侧固定的「分类」入口：在下方行内展开 / 收起全部分类。
   Widget _allCategoriesButton(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final hasFilter = widget.category.isNotEmpty && widget.category != 'all';
     final foreground = hasFilter ? scheme.primary : scheme.onSurface;
+    final active = _panelOpen || hasFilter;
     return Material(
-      color: hasFilter
+      color: active
           ? scheme.primary.withValues(alpha: .14)
           : scheme.onSurface.withValues(alpha: .07),
       shape: StadiumBorder(
         side: BorderSide(
-          color: hasFilter
+          color: active
               ? scheme.primary.withValues(alpha: .55)
               : Colors.transparent,
         ),
@@ -239,14 +251,16 @@ class _CatalogFiltersState extends State<CatalogFilters> {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         key: const ValueKey('catalog-categories-all'),
-        onTap: widget.categories.isEmpty ? null : _openCategoryPanel,
+        onTap: widget.categories.isEmpty ? null : _togglePanel,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
-                Icons.grid_view_rounded,
+                _panelOpen
+                    ? Icons.expand_less_rounded
+                    : Icons.grid_view_rounded,
                 size: 15,
                 color: foreground,
               ),
@@ -266,32 +280,187 @@ class _CatalogFiltersState extends State<CatalogFilters> {
     );
   }
 
+  /// 行内「全部分类」面板（0.9.2）：圆角卡片 + 网格铺开，点一个即生效并收起。
+  Widget _categoryPanel(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: Container(
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: scheme.outlineVariant.withValues(alpha: .6)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 6, 4),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.category_rounded,
+                    size: 16,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '全部分类',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: scheme.onSurface,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '${widget.categories.length}',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onSurfaceVariant.withValues(alpha: .7),
+                    ),
+                  ),
+                  const Spacer(),
+                  if (widget.onEditSections != null)
+                    Material(
+                      color: Colors.transparent,
+                      shape: const StadiumBorder(),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        key: const ValueKey('category-panel-edit-sections'),
+                        onTap: () {
+                          setState(() => _panelOpen = false);
+                          widget.onEditSections?.call();
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 5, 10, 5),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.tune_rounded,
+                                size: 14,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                '首页展示',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  IconButton(
+                    key: const ValueKey('category-panel-close'),
+                    tooltip: '收起',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 32,
+                      height: 32,
+                    ),
+                    onPressed: () => setState(() => _panelOpen = false),
+                    icon: const Icon(Icons.expand_less_rounded, size: 20),
+                  ),
+                ],
+              ),
+            ),
+            Divider(
+              height: 1,
+              color: scheme.outlineVariant.withValues(alpha: .6),
+            ),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 236),
+              child: SingleChildScrollView(
+                key: const ValueKey('catalog-category-panel'),
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final entry in widget.categories)
+                      _panelChip(context, entry),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _panelChip(BuildContext context, CatalogCategory entry) {
+    final scheme = Theme.of(context).colorScheme;
+    final selected = entry.id == widget.category;
+    return Material(
+      key: ValueKey('panel-category-${entry.id}'),
+      color: selected ? scheme.primary.withValues(alpha: .14) : scheme.surface,
+      shape: StadiumBorder(
+        side: BorderSide(
+          color: selected
+              ? scheme.primary.withValues(alpha: .5)
+              : scheme.outlineVariant.withValues(alpha: .75),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          setState(() => _panelOpen = false);
+          if (entry.id != widget.category) widget.onCategory(entry.id);
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Text(
+            entry.name,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   /// 电视：保持横排 RemoteButton，遥控器左右焦点可依次到达。
   Widget _televisionFilters(BuildContext context) => SizedBox(
     height: 52,
     child: Row(
       children: [
-        Expanded(
-          child: SingleChildScrollView(
-            key: const ValueKey('catalog-categories'),
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Row(
-              children: [
-                for (final entry in widget.categories)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: RemoteButton(
-                      key: ValueKey('category-${entry.id}'),
-                      label: entry.name,
-                      selected: entry.id == widget.category,
-                      onPressed: () => widget.onCategory(entry.id),
+        if (widget.showCategories)
+          Expanded(
+            child: SingleChildScrollView(
+              key: const ValueKey('catalog-categories'),
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                children: [
+                  for (final entry in widget.categories)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: RemoteButton(
+                        key: ValueKey('category-${entry.id}'),
+                        label: entry.name,
+                        selected: entry.id == widget.category,
+                        onPressed: () => widget.onCategory(entry.id),
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ),
+          )
+        else
+          const Spacer(),
         if (widget.error != null)
           IconButton(
             tooltip: widget.error,
@@ -305,142 +474,4 @@ class _CatalogFiltersState extends State<CatalogFilters> {
       ],
     ),
   );
-}
-
-/// 「全部分类」底部面板（0.8.38）。
-///
-/// 54 个分类靠一条横滑条是找不全的，这里一次性网格铺开、可滚动，
-/// 点一个就回传并关闭，比"展开/收起"两态少一次交互。
-class _CategoryPanel extends StatelessWidget {
-  const _CategoryPanel({
-    required this.categories,
-    required this.category,
-    this.onEditSections,
-  });
-
-  final List<CatalogCategory> categories;
-  final String category;
-
-  /// 切到「首页展示分类」多选面板（0.8.38）。
-  final VoidCallback? onEditSections;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final maxHeight = MediaQuery.sizeOf(context).height * .62;
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: maxHeight),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 12, 4),
-            child: Row(
-              children: [
-                Text(
-                  '全部分类',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: scheme.onSurface,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  '${categories.length}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-                const Spacer(),
-                if (onEditSections != null)
-                  // 用 InkWell 而不是 TextButton.icon：TextButton 的 label 走
-                  // Material 的 labelLarge，中文在这个样式下会丢字形（截图里
-                  // 是四个空心方框）。和筛选条的「分类」按钮保持同一套写法。
-                  Material(
-                    color: Colors.transparent,
-                    shape: const StadiumBorder(),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      key: const ValueKey('category-panel-edit-sections'),
-                      onTap: onEditSections,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(8, 5, 10, 5),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.tune_rounded,
-                              size: 15,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              '首页展示',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                IconButton(
-                  key: const ValueKey('category-panel-close'),
-                  tooltip: '关闭',
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: const Icon(Icons.close_rounded, size: 20),
-                ),
-              ],
-            ),
-          ),
-          const Divider(height: 1),
-          Flexible(
-            child: SingleChildScrollView(
-              key: const ValueKey('catalog-category-panel'),
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final entry in categories)
-                    ChoiceChip(
-                      key: ValueKey('panel-category-${entry.id}'),
-                      label: Text(entry.name),
-                      selected: entry.id == category,
-                      showCheckmark: false,
-                      visualDensity: VisualDensity.compact,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      shape: const StadiumBorder(),
-                      side: BorderSide(
-                        color: entry.id == category
-                            ? Colors.transparent
-                            : scheme.outlineVariant,
-                      ),
-                      backgroundColor: Colors.transparent,
-                      selectedColor: scheme.primary.withValues(alpha: .16),
-                      labelStyle: TextStyle(
-                        fontSize: 13,
-                        fontWeight: entry.id == category
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                        color: entry.id == category
-                            ? scheme.primary
-                            : scheme.onSurfaceVariant,
-                      ),
-                      onSelected: (_) =>
-                          Navigator.of(context).pop(entry.id),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }

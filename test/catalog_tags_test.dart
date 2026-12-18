@@ -83,6 +83,18 @@ void main() {
       expect(counts.length, 1);
       expect(counts.single.count, 3);
     });
+
+    test('年份与评分这类伪标签不进筛选面板（0.9.2）', () {
+      final rows = [
+        _drama('a', tags: const ['都市', '2024年', '评分 8.5', '中国大陆']),
+        _drama('b', tags: const ['都市', '2025年', '评分 9.1']),
+      ];
+      final counts = catalogTagCounts(rows);
+      expect(
+        counts.map((entry) => entry.tag).toSet(),
+        {'都市', '中国大陆'},
+      );
+    });
   });
 
   group('sortCatalog 应用标签筛选', () {

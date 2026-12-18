@@ -1,203 +1,303 @@
 import 'package:flutter/material.dart';
 
 import 'catalog_sort.dart';
-import 'models.dart';
 
-/// 「排序与筛选」底部面板（0.8.20 起，0.9.0 加标签筛选）。
+/// 「排序与筛选」行内面板（0.9.2）。
 ///
-/// [tagsFrom] 是**当前已加载**的剧集，用来现场统计标签 —— 只有单选红果时才传，
-/// 其它站源传空，面板就和以前完全一样（保留旧逻辑）。
-Future<CatalogView?> chooseCatalogView(
-  BuildContext context,
-  CatalogView current, {
-  List<Drama> tagsFrom = const [],
-}) => showModalBottomSheet<CatalogView>(
-  context: context,
-  showDragHandle: true,
-  isScrollControlled: true,
-  useSafeArea: true,
-  builder: (context) => _CatalogViewSheet(
-    current: current,
-    tagCounts: catalogTagCounts(tagsFrom).take(36).toList(),
-  ),
-);
+/// 以前是 `showModalBottomSheet` 弹出来的底部面板，拉起后还因为内容在滚动
+/// 视图里、下拉手势被吃掉而拉不回去（用户反馈）。现在改成直接嵌在页面里
+/// 的可折叠卡片：点标题行的「排序 / 已筛选」胶囊展开 / 收起，点选即生效，
+/// 不再有遮罩和「应用」按钮，视觉上和「全部剧集」标题行连成一块。
+class CatalogViewPanel extends StatelessWidget {
+  const CatalogViewPanel({
+    super.key,
+    required this.view,
+    required this.onChanged,
+    required this.onClose,
+    this.tagCounts = const [],
+    this.scrollable = false,
+  });
 
-class _CatalogViewSheet extends StatefulWidget {
-  const _CatalogViewSheet({required this.current, required this.tagCounts});
+  /// 当前生效的排序与筛选条件。
+  final CatalogView view;
 
-  final CatalogView current;
+  /// 条件变化时回调（点选即生效）。
+  final ValueChanged<CatalogView> onChanged;
+
+  /// 收起面板。
+  final VoidCallback onClose;
+
+  /// 当前剧库统计出的标签及出现次数（已截断）。
   final List<({String tag, int count})> tagCounts;
 
-  @override
-  State<_CatalogViewSheet> createState() => _CatalogViewSheetState();
-}
+  /// 电视端：面板放在网格上方，限高并可滚动，避免把海报挤出屏幕。
+  final bool scrollable;
 
-class _CatalogViewSheetState extends State<_CatalogViewSheet> {
-  late CatalogView _selected = widget.current;
-
-  /// 往下拉关闭面板的累计距离（0.9.2）。
-  double _pull = 0;
-  bool _closing = false;
-
-  /// 下拉关闭（0.9.2 修「拉起后拉不回去」）。
-  ///
-  /// 面板内容在 [SingleChildScrollView] 里，拖动会被滚动视图自己吃掉，
-  /// 外层 [BottomSheet] 的拖拽手势抢不到，表现就是往下拉毫无反应。
-  /// 这里监听滚动通知：已经到顶还继续往下拉时（Android 是负向
-  /// `overscroll`，iOS / macOS 是回弹到负偏移），累计超过阈值就关闭面板，
-  /// 手感和拖拽底部弹窗一致。
-  bool _onScroll(ScrollNotification notification) {
-    if (_closing) return false;
-    if (notification is ScrollStartNotification) {
-      _pull = 0;
-    } else if (notification is OverscrollNotification) {
-      if (notification.overscroll < 0) {
-        _pull -= notification.overscroll;
-      } else {
-        _pull = 0;
-      }
-    } else if (notification is ScrollUpdateNotification) {
-      final metrics = notification.metrics;
-      _pull = metrics.pixels < metrics.minScrollExtent
-          ? metrics.minScrollExtent - metrics.pixels
-          : 0;
-    } else if (notification is ScrollEndNotification) {
-      _pull = 0;
-    }
-    if (_pull >= 64) {
-      _closing = true;
-      Navigator.of(context).maybePop();
-    }
-    return false;
-  }
+  bool get _filtered => view.release.isNotEmpty || view.tags.isNotEmpty;
 
   @override
   Widget build(BuildContext context) {
-    final tagCounts = widget.tagCounts;
-    return NotificationListener<ScrollNotification>(
-      onNotification: _onScroll,
-      child: SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          0,
-          20,
-          20 + MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '排序与筛选',
-                    style: Theme.of(context).textTheme.titleLarge,
+    final scheme = Theme.of(context).colorScheme;
+    final content = Padding(
+      padding: const EdgeInsets.fromLTRB(14, 10, 10, 14),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.tune_rounded, size: 18, color: scheme.primary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '排序与筛选',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -.2,
+                    color: scheme.onSurface,
                   ),
                 ),
-                IconButton(
-                  key: const ValueKey('catalog-view-close'),
-                  tooltip: '关闭',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => Navigator.of(context).maybePop(),
-                  icon: const Icon(Icons.close_rounded, size: 20),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final sort in CatalogSort.values)
-                  ChoiceChip(
-                    label: Text(sort.label),
-                    selected: _selected.sort == sort,
-                    onSelected: (_) => setState(
-                      () => _selected = _selected.copyWith(sort: sort),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 24),
-            const Text('剧集状态'),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final entry in const {
-                  '': '全部',
-                  'ongoing': '连载中',
-                  'finished': '已完结',
-                  'unknown': '状态未知',
-                }.entries)
-                  ChoiceChip(
-                    label: Text(entry.value),
-                    selected: _selected.release == entry.key,
-                    onSelected: (_) => setState(
-                      () => _selected = _selected.copyWith(
-                        release: entry.key,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            // 标签筛选：只在有标签数据时出现（目前只有红果）。
-            if (tagCounts.isNotEmpty) ...[
-              const SizedBox(height: 24),
-              Row(
-                children: [
-                  const Expanded(child: Text('标签')),
-                  if (_selected.tags.isNotEmpty)
-                    TextButton(
-                      key: const ValueKey('catalog-tags-clear'),
-                      onPressed: () => setState(
-                        () => _selected = _selected.copyWith(tags: const {}),
-                      ),
-                      child: Text('清空 (${_selected.tags.length})'),
-                    ),
-                ],
               ),
-              const SizedBox(height: 4),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final entry in tagCounts)
-                    FilterChip(
-                      key: ValueKey('catalog-tag-${entry.tag}'),
-                      label: Text('${entry.tag} ${entry.count}'),
-                      selected: _selected.tags.contains(entry.tag),
-                      onSelected: (on) => setState(() {
-                        final next = {..._selected.tags};
-                        if (on) {
-                          next.add(entry.tag);
-                        } else {
-                          next.remove(entry.tag);
-                        }
-                        _selected = _selected.copyWith(tags: next);
-                      }),
-                    ),
-                ],
+              if (_filtered || view.sort != CatalogSort.source)
+                TextButton(
+                  key: const ValueKey('catalog-view-reset'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () => onChanged(
+                    CatalogView(allSources: view.allSources),
+                  ),
+                  child: const Text('重置', style: TextStyle(fontSize: 12.5)),
+                ),
+              IconButton(
+                key: const ValueKey('catalog-view-close'),
+                tooltip: '收起',
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+                onPressed: onClose,
+                icon: const Icon(Icons.expand_less_rounded, size: 20),
               ),
             ],
+          ),
+          const SizedBox(height: 4),
+          _sectionTitle(context, '排序'),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final sort in CatalogSort.values)
+                _choice(
+                  context,
+                  key: ValueKey('catalog-sort-${sort.name}'),
+                  label: sort.label,
+                  selected: view.sort == sort,
+                  onTap: () => onChanged(view.copyWith(sort: sort)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          _sectionTitle(context, '剧集状态'),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final entry in const {
+                '': '全部',
+                'ongoing': '连载中',
+                'finished': '已完结',
+                'unknown': '状态未知',
+              }.entries)
+                _choice(
+                  context,
+                  key: ValueKey('catalog-release-${entry.key.isEmpty ? 'all' : entry.key}'),
+                  label: entry.value,
+                  selected: view.release == entry.key,
+                  onTap: () => onChanged(view.copyWith(release: entry.key)),
+                ),
+            ],
+          ),
+          if (tagCounts.isNotEmpty) ...[
             const SizedBox(height: 16),
-            Text(
-              tagCounts.isEmpty
-                  ? '排序和筛选作用于已加载的剧集；缺少排序资料的条目排在最后。'
-                  : '标签筛选作用于已缓存的剧集，可多选；缺少排序资料的条目排在最后。',
-              style: Theme.of(context).textTheme.bodySmall,
+            Row(
+              children: [
+                _sectionTitle(context, '标签'),
+                const SizedBox(width: 6),
+                Text(
+                  '${tagCounts.length}',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurfaceVariant.withValues(alpha: .7),
+                  ),
+                ),
+                const Spacer(),
+                if (view.tags.isNotEmpty)
+                  TextButton(
+                    key: const ValueKey('catalog-tags-clear'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 30),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () =>
+                        onChanged(view.copyWith(tags: const <String>{})),
+                    child: Text(
+                      '清空 (${view.tags.length})',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+              ],
             ),
-            const SizedBox(height: 20),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                onPressed: () => Navigator.pop(context, _selected),
-                child: const Text('应用'),
-              ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final entry in tagCounts)
+                  _tagChip(context, entry),
+              ],
             ),
           ],
+          const SizedBox(height: 12),
+          Text(
+            tagCounts.isEmpty
+                ? '排序和筛选作用于已加载的剧集；缺少排序资料的条目排在最后。'
+                : '标签筛选作用于已缓存的剧集，可多选（同时满足）；点选即生效。',
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.4,
+              color: scheme.onSurfaceVariant.withValues(alpha: .8),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final card = Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: .6)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: content,
+    );
+    if (!scrollable) return card;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 300),
+      child: SingleChildScrollView(child: card),
+    );
+  }
+
+  Widget _sectionTitle(BuildContext context, String text) => Text(
+    text,
+    style: TextStyle(
+      fontSize: 12,
+      fontWeight: FontWeight.w700,
+      letterSpacing: .3,
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    ),
+  );
+
+  Widget _choice(
+    BuildContext context, {
+    required Key key,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      key: key,
+      color: selected
+          ? scheme.primary.withValues(alpha: .14)
+          : scheme.surface,
+      shape: StadiumBorder(
+        side: BorderSide(
+          color: selected
+              ? scheme.primary.withValues(alpha: .5)
+              : scheme.outlineVariant.withValues(alpha: .75),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _tagChip(BuildContext context, ({String tag, int count}) entry) {
+    final scheme = Theme.of(context).colorScheme;
+    final selected = view.tags.contains(entry.tag);
+    return Material(
+      key: ValueKey('catalog-tag-${entry.tag}'),
+      color: selected
+          ? scheme.primary.withValues(alpha: .14)
+          : scheme.surface,
+      shape: StadiumBorder(
+        side: BorderSide(
+          color: selected
+              ? scheme.primary.withValues(alpha: .5)
+              : scheme.outlineVariant.withValues(alpha: .75),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          final next = {...view.tags};
+          if (selected) {
+            next.remove(entry.tag);
+          } else {
+            next.add(entry.tag);
+          }
+          onChanged(view.copyWith(tags: next));
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                entry.tag,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                '${entry.count}',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: selected
+                      ? scheme.primary.withValues(alpha: .8)
+                      : scheme.onSurfaceVariant.withValues(alpha: .6),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

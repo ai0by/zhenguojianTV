@@ -200,6 +200,14 @@ bool matchesTags(Drama drama, Set<String> tags) {
   return true;
 }
 
+/// 标签筛选面板里不该出现的「伪标签」（0.9.2）。
+///
+/// 黄剧等站源会把地区 / 年份 / 评分也塞进 `Drama.tags`（详情页展示用），
+/// 但把「2024年」「评分 8.5」做成筛选标签毫无意义，还会把真正的题材标签
+/// 挤出前 36 个。统计标签时跳过它们。
+bool _tagNoise(String tag) =>
+    tag.startsWith('评分') || RegExp(r'^\d{4}年$').hasMatch(tag);
+
 /// 从一批剧集里统计标签，按出现次数从多到少排（0.9.0）。
 ///
 /// 只留出现过的标签：红果的标签是运营随手加的，长尾里有大量只挂一部剧的
@@ -210,7 +218,7 @@ List<({String tag, int count})> catalogTagCounts(Iterable<Drama> rows) {
   for (final drama in rows) {
     for (final tag in drama.tags) {
       final trimmed = tag.trim();
-      if (trimmed.isEmpty) continue;
+      if (trimmed.isEmpty || _tagNoise(trimmed)) continue;
       final key = normalizedSearchText(trimmed);
       if (key.isEmpty) continue;
       display.putIfAbsent(key, () => trimmed);

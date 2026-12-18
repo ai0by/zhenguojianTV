@@ -103,7 +103,7 @@ func (detail *detailResponse) UnmarshalJSON(body []byte) error {
 		CategoryName: mapString(fields, "categoryName", "category_name", "typeName", "type_name", "sortName", "sort_name", "category"),
 		Heat:         mapString(fields, "heat"), Views: mapString(fields, "views", "play_count"),
 		OnlineDate: mapString(fields, "onlineDate", "online_date", "issue_date"),
-		Tags:       mapStringSlice(fields, "tags"), ReleaseStatus: mapString(fields, "releaseStatus", "release_status"),
+		Tags:       mapStringSlice(fields, "tags"), TagNames: mapStringSlice(fields, "tagNames", "tag_names"), ReleaseStatus: mapString(fields, "releaseStatus", "release_status"),
 	}
 	if value, known := fields["vip"].(bool); known {
 		detail.Drama.VIP = &value

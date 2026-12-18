@@ -283,3 +283,29 @@ func TestYeguoAPICallFallsBackToNextBase(t *testing.T) {
 		t.Fatalf("兜底响应解析异常: %#v", items)
 	}
 }
+
+// 0.9.2：野果列表里的 tags 是字符串数组，要原样带进 Drama.Tags 供标签筛选使用，
+// 同时第一枚标签仍可作为分类名兜底。
+func TestYeguoDramasKeepTags(t *testing.T) {
+	root := map[string]any{
+		"data": map[string]any{
+			"list": []any{
+				map[string]any{
+					"video_id": "4875",
+					"title":    "妈，束手就擒吧",
+					"tags":     []any{"都市", "家庭", "悬疑"},
+				},
+			},
+		},
+	}
+	items := yeguoDramas(root)
+	if len(items) != 1 {
+		t.Fatalf("items = %#v, want 1", items)
+	}
+	if got := strings.Join(items[0].Tags, ","); got != "都市,家庭,悬疑" {
+		t.Fatalf("tags = %q, want 都市,家庭,悬疑", got)
+	}
+	if items[0].CategoryName != "都市" {
+		t.Fatalf("category = %q, want 都市 (first tag fallback)", items[0].CategoryName)
+	}
+}
