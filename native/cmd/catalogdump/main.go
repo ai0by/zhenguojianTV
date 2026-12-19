@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -237,15 +239,19 @@ func dumpSource(source string, pages int, enumerateCategories bool) ([]json.RawM
 		collected, more, err := dumpCatalogPages(source, category, pages, seen, items)
 		if err != nil {
 			// 单个分类失败不该毁掉整站：主排序的结果已经拿到，分类只是补充。
-			// 但要记下来，否则"分类没抓全"又变成静默截断。
+			// 但必须置 truncated —— 只打日志不写产物，下游会把残缺 dump
+			// 当完整快照（2048AI 全分类首采就是这么静默少了五千条）。
 			fmt.Fprintf(os.Stderr, "[warn] %s: 分类 %q 抓取失败（已抓到 %d 条）：%v\n",
 				source, category, len(items), err)
+			truncated = true
 			continue
 		}
 		items = collected
 		if more {
-			// 分类内也撞上限 —— 只影响这一维，但确实表示还有没抓到的。
+			// 分类内也撞上限 —— 只影响这一维，但确实表示还有没抓到的，
+			// 同样要置 truncated，不能只打日志。
 			fmt.Fprintf(os.Stderr, "[warn] %s: 分类 %q 撞到第 %d 页上限\n", source, category, pages)
+			truncated = true
 		}
 	}
 	if added := len(items) - before; added > 0 {
@@ -255,24 +261,89 @@ func dumpSource(source string, pages int, enumerateCategories bool) ([]json.RawM
 	return items, truncated, nil
 }
 
+// catalogFetcher 取一页目录。抽成函数类型是为了单测能注入假分页，
+// 不必真连站源验证翻页收尾与 429 重试逻辑。
+type catalogFetcher func(source, category string, page int) (catalogPage, error)
+
+func fetchCatalogPage(source, category string, page int) (catalogPage, error) {
+	payload := map[string]any{
+		"action": "catalog",
+		"source": source,
+		"page":   page,
+		// 第一页强制刷新，后面按原生侧的分页状态走。
+		"force": page == 1,
+	}
+	if category != "" {
+		payload["category"] = category
+	}
+	raw, err := call(payload)
+	if err != nil {
+		return catalogPage{}, err
+	}
+	var result catalogPage
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return catalogPage{}, fmt.Errorf("返回无法解析：%w", err)
+	}
+	return result, nil
+}
+
+// rateLimitWait 解析 429 错误里站方给的等待提示（如「请在 60 秒后重试」）。
+// 解析不到就按尝试次数退避。等待封顶 90 秒，避免单页把 job 拖死。
+var rateLimitHint = regexp.MustCompile(`(\d+)\s*秒`)
+
+func rateLimitWait(err error, attempt int) time.Duration {
+	if match := rateLimitHint.FindStringSubmatch(err.Error()); match != nil {
+		if seconds, convErr := strconv.Atoi(match[1]); convErr == nil && seconds > 0 {
+			if seconds > 90 {
+				seconds = 90
+			}
+			return time.Duration(seconds) * time.Second
+		}
+	}
+	wait := 30 * time.Second << attempt
+	if wait > 90*time.Second {
+		wait = 90 * time.Second
+	}
+	return wait
+}
+
+// sleepBeforeRetry 单测里替换掉，避免真等 60 秒。
+var sleepBeforeRetry = time.Sleep
+
+const maxRateLimitRetries = 3
+
+// fetchCatalogPageWithRetry 对 429 等待重试同一页（51 全量翻页中途撞 429，
+// 整源被判不完整、旧快照沿用，清残留无从生效 —— 等一分钟重试就能过）。
+// 非 429 错误直接返回，交给调用方按失败处理。
+func fetchCatalogPageWithRetry(fetch catalogFetcher, source, category string, page int) (catalogPage, error) {
+	for attempt := 0; ; attempt++ {
+		result, err := fetch(source, category, page)
+		if err == nil {
+			return result, nil
+		}
+		if !strings.Contains(err.Error(), "429") || attempt >= maxRateLimitRetries {
+			return catalogPage{}, err
+		}
+		wait := rateLimitWait(err, attempt)
+		fmt.Fprintf(os.Stderr, "[warn] %s%s第 %d 页撞 429，%s 后重试（第 %d/%d 次）：%v\n",
+			source, catalogScope(category), page, wait, attempt+1, maxRateLimitRetries, err)
+		sleepBeforeRetry(wait)
+	}
+}
+
 // dumpCatalogPages 翻完一个 source（可带 category）的分页，把新条目追加进 items。
 //
 // seen / items 由调用方持有并在多次调用间复用，这样"主排序 + 多个分类"天然
 // 按 id 去重。返回的 more 表示"撞到 pages 上限还没到底"。
 func dumpCatalogPages(source, category string, pages int, seen map[string]bool, items []json.RawMessage) ([]json.RawMessage, bool, error) {
+	return dumpCatalogPagesWith(fetchCatalogPage, source, category, pages, seen, items)
+}
+
+func dumpCatalogPagesWith(fetch catalogFetcher, source, category string, pages int, seen map[string]bool, items []json.RawMessage) ([]json.RawMessage, bool, error) {
 	exhausted := false
+	var previousPageIDs map[string]bool
 	for page := 1; page <= pages; page++ {
-		payload := map[string]any{
-			"action": "catalog",
-			"source": source,
-			"page":   page,
-			// 第一页强制刷新，后面按原生侧的分页状态走。
-			"force": page == 1,
-		}
-		if category != "" {
-			payload["category"] = category
-		}
-		raw, err := call(payload)
+		result, err := fetchCatalogPageWithRetry(fetch, source, category, page)
 		if err != nil {
 			// **翻到一半失败必须当成失败**（0.8.20）。
 			//
@@ -286,28 +357,50 @@ func dumpCatalogPages(source, category string, pages int, seen map[string]bool, 
 			}
 			return items, true, err
 		}
-		var result catalogPage
-		if err := json.Unmarshal(raw, &result); err != nil {
-			return items, true, fmt.Errorf("%s第 %d 页返回无法解析：%w", catalogScope(category), page, err)
-		}
-		added := 0
+		pageIDs := map[string]bool{}
 		for _, item := range result.Items {
 			key := dramaID(item)
-			if key == "" || seen[key] {
+			if key == "" {
+				continue
+			}
+			pageIDs[key] = true
+			if seen[key] {
 				continue
 			}
 			seen[key] = true
 			items = append(items, item)
-			added++
 		}
-		// 没有新增或没有下一页就收工，避免在只返回同一批数据的站源上空转。
-		// 这是**正常收尾**，不是失败。
-		if !result.HasMore || added == 0 {
+		// 收尾只认「没有下一页」或「空页」。
+		//
+		// **零新增不等于到底**（2026-12-19 实测）：2048AI 主排序每页混排
+		// 视频+短剧，被排除分类占满一页时整页零新增；逐分类枚举时某分类
+		// 第一页又可能全是主排序已抓到的最新条目。旧逻辑一页零新增就收工，
+		// 「每日更新 / 国产自拍」两分类各少抓两千多条且不标 truncated。
+		if !result.HasMore || len(result.Items) == 0 {
 			exhausted = true
 			break
 		}
+		// 防服务端忽略 page 参数、每页回同一批数据时空转到上限：
+		// 连续两页 id 集合完全相同才判定到底。零新增但 id 不同说明还在往后翻。
+		if len(pageIDs) > 0 && sameIDSet(pageIDs, previousPageIDs) {
+			exhausted = true
+			break
+		}
+		previousPageIDs = pageIDs
 	}
 	return items, !exhausted, nil
+}
+
+func sameIDSet(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key := range a {
+		if !b[key] {
+			return false
+		}
+	}
+	return true
 }
 
 // catalogScope 用于错误信息，区分"主排序"与"某个分类"。

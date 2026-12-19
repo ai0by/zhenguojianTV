@@ -67,6 +67,28 @@ def union_passes(dirs: list[Path]) -> dict[str, list]:
     return merged
 
 
+def truncated_sources(dirs: list[Path]) -> set[str]:
+    """任一轮 dump 标了 truncated 的站源集合。
+
+    并集不能把截断洗成完整（2026-12-19 实测）：catalogdump 在产物里写了
+    truncated，旧版合并时只取 items、把标记丢掉，下游
+    build_catalog_snapshot 于是把残缺并集当完整快照发布。
+    """
+    truncated: set[str] = set()
+    for directory in dirs:
+        for path in sorted(directory.glob("*.json")):
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not payload.get("truncated"):
+                continue
+            source = str(payload.get("source") or path.stem).strip()
+            if source:
+                truncated.add(source)
+    return truncated
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="合并多轮剧集目录导出")
     parser.add_argument("--input", required=True, help="父目录，每个子目录是一轮")
@@ -88,9 +110,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     merged = union_passes(passes)
+    truncated = truncated_sources(passes)
     if args.baseline:
         base = Path(args.baseline)
         if base.is_dir():
+            truncated |= truncated_sources([base])
             for source, items in union_passes([base]).items():
                 bucket = merged.setdefault(source, [])
                 ids = {str(item.get("id") or "") for item in bucket}
@@ -109,11 +133,10 @@ def main(argv: list[str] | None = None) -> int:
         if not items:
             continue
         total += len(items)
-        body = json.dumps(
-            {"source": source, "generatedAt": stamp, "items": items},
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
+        payload = {"source": source, "generatedAt": stamp, "items": items}
+        if source in truncated:
+            payload["truncated"] = True
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         (output / f"{source}.json").write_text(body, encoding="utf-8")
         print(f"[ok] {source}: {len(items)} 条（{len(passes)} 轮并集）")
     print(f"合计 {len(merged)} 个站源 / {total} 条 -> {output}")

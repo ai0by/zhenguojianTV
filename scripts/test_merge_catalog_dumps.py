@@ -3,16 +3,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from merge_catalog_dumps import _pass_order, main, union_passes
+from merge_catalog_dumps import _pass_order, main, truncated_sources, union_passes
 
 
-def _dump(directory: Path, source: str, items: list[dict]) -> None:
+def _dump(directory: Path, source: str, items: list[dict], truncated: bool = False) -> None:
     directory.mkdir(parents=True, exist_ok=True)
+    payload = {'source': source, 'generatedAt': '2026-11-02T02:00:00Z', 'items': items}
+    if truncated:
+        payload['truncated'] = True
     (directory / f'{source}.json').write_text(
-        json.dumps(
-            {'source': source, 'generatedAt': '2026-11-02T02:00:00Z', 'items': items},
-            ensure_ascii=False,
-        ),
+        json.dumps(payload, ensure_ascii=False),
         encoding='utf-8',
     )
 
@@ -77,6 +77,26 @@ class MergeCatalogDumpsTests(unittest.TestCase):
             # 明文里不能带时间戳式的字段给下游比较（generatedAt 只给人工看，
             # build_catalog_snapshot 会忽略它）。
             self.assertIn('generatedAt', payload)
+
+    def test_truncated_flag_survives_union(self):
+        """任一轮截断，并集产物必须带 truncated，不能洗成完整快照。"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _dump(root / 'passes' / 'pass-1', 'ai2048', [{'id': 'a'}], truncated=True)
+            _dump(root / 'passes' / 'pass-2', 'ai2048', [{'id': 'b'}])
+            _dump(root / 'passes' / 'pass-1', 'hongguo', [{'id': 'h'}])
+            self.assertEqual(
+                truncated_sources([root / 'passes' / 'pass-1', root / 'passes' / 'pass-2']),
+                {'ai2048'},
+            )
+            out = root / 'out'
+            code = main(['--input', str(root / 'passes'), '--output', str(out)])
+            self.assertEqual(code, 0)
+            payload = json.loads((out / 'ai2048.json').read_text(encoding='utf-8'))
+            self.assertTrue(payload.get('truncated'))
+            self.assertEqual([item['id'] for item in payload['items']], ['a', 'b'])
+            clean = json.loads((out / 'hongguo.json').read_text(encoding='utf-8'))
+            self.assertNotIn('truncated', clean)
 
     def test_main_rejects_missing_input(self):
         with tempfile.TemporaryDirectory() as temporary:

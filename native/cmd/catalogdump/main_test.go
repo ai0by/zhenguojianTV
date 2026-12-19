@@ -1,0 +1,150 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+)
+
+func pageOf(hasMore bool, ids ...string) catalogPage {
+	items := make([]json.RawMessage, 0, len(ids))
+	for _, id := range ids {
+		items = append(items, json.RawMessage(fmt.Sprintf(`{"id":%q}`, id)))
+	}
+	return catalogPage{Items: items, HasMore: hasMore}
+}
+
+func scriptedFetcher(pages map[int]catalogPage, calls *[]int) catalogFetcher {
+	return func(source, category string, page int) (catalogPage, error) {
+		*calls = append(*calls, page)
+		result, ok := pages[page]
+		if !ok {
+			return catalogPage{}, fmt.Errorf("unexpected page %d", page)
+		}
+		return result, nil
+	}
+}
+
+func TestDumpContinuesPastZeroAddedPage(t *testing.T) {
+	// 2048AI 回归：中间一页全是已见条目（零新增）不等于到底，
+	// 后面的页还有新条目，必须继续翻。
+	// 零新增但 id 不同的页（主排序已抓过、分类枚举再遇到）不能收尾。
+	var calls []int
+	fetch := scriptedFetcher(map[int]catalogPage{
+		1: pageOf(true, "a", "b"),
+		2: pageOf(true, "x", "y"), // x/y 已在 seen 里，零新增但不是重复页
+		3: pageOf(false, "c"),
+	}, &calls)
+	seen := map[string]bool{"x": true, "y": true}
+	items, more, err := dumpCatalogPagesWith(fetch, "s", "cat", 10, seen, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if more {
+		t.Fatal("翻到 hasMore=false 应判定到底")
+	}
+	if len(items) != 3 {
+		t.Fatalf("应抓到 a/b/c 共 3 条，实际 %d 条", len(items))
+	}
+	if len(calls) != 3 {
+		t.Fatalf("应翻 3 页，实际调用 %v", calls)
+	}
+}
+
+func TestDumpStopsOnRepeatedPage(t *testing.T) {
+	var calls []int
+	fetch := scriptedFetcher(map[int]catalogPage{
+		1: pageOf(true, "a", "b"),
+		2: pageOf(true, "b", "a"), // 与上一页 id 集合完全相同
+		3: pageOf(true, "c"),
+	}, &calls)
+	items, more, err := dumpCatalogPagesWith(fetch, "s", "", 10, map[string]bool{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if more {
+		t.Fatal("重复页收尾应判定到底")
+	}
+	if len(items) != 2 || len(calls) != 2 {
+		t.Fatalf("应在第 2 页收尾，items=%d calls=%v", len(items), calls)
+	}
+}
+
+func TestDumpStopsOnEmptyPageAndNoMore(t *testing.T) {
+	var calls []int
+	fetch := scriptedFetcher(map[int]catalogPage{
+		1: pageOf(true, "a"),
+		2: pageOf(true),
+	}, &calls)
+	_, more, err := dumpCatalogPagesWith(fetch, "s", "", 10, map[string]bool{}, nil)
+	if err != nil || more {
+		t.Fatalf("空页应到底，more=%v err=%v", more, err)
+	}
+}
+
+func TestDumpReportsMoreAtPageLimit(t *testing.T) {
+	var calls []int
+	fetch := scriptedFetcher(map[int]catalogPage{
+		1: pageOf(true, "a"),
+		2: pageOf(true, "b"),
+	}, &calls)
+	_, more, err := dumpCatalogPagesWith(fetch, "s", "", 2, map[string]bool{}, nil)
+	if err != nil || !more {
+		t.Fatalf("撞上限应 more=true，more=%v err=%v", more, err)
+	}
+}
+
+func TestRateLimitRetryWaitsAndRecovers(t *testing.T) {
+	var waits []time.Duration
+	original := sleepBeforeRetry
+	sleepBeforeRetry = func(d time.Duration) { waits = append(waits, d) }
+	defer func() { sleepBeforeRetry = original }()
+
+	attempts := 0
+	fetch := func(source, category string, page int) (catalogPage, error) {
+		attempts++
+		if attempts < 3 {
+			return catalogPage{}, fmt.Errorf("HTTP 429，请在 60 秒后重试")
+		}
+		return pageOf(false, "a"), nil
+	}
+	items, more, err := dumpCatalogPagesWith(fetch, "51duanju", "", 10, map[string]bool{}, nil)
+	if err != nil || more || len(items) != 1 {
+		t.Fatalf("429 重试后应成功，items=%d more=%v err=%v", len(items), more, err)
+	}
+	if len(waits) != 2 || waits[0] != 60*time.Second {
+		t.Fatalf("应按站方提示等 60 秒重试两次，实际 %v", waits)
+	}
+}
+
+func TestRateLimitRetryExhausts(t *testing.T) {
+	original := sleepBeforeRetry
+	sleepBeforeRetry = func(time.Duration) {}
+	defer func() { sleepBeforeRetry = original }()
+
+	attempts := 0
+	fetch := func(source, category string, page int) (catalogPage, error) {
+		attempts++
+		return catalogPage{}, fmt.Errorf("HTTP 429")
+	}
+	_, _, err := dumpCatalogPagesWith(fetch, "51duanju", "", 10, map[string]bool{}, nil)
+	if err == nil {
+		t.Fatal("429 重试耗尽应报错")
+	}
+	if attempts != maxRateLimitRetries+1 {
+		t.Fatalf("应尝试 %d 次，实际 %d 次", maxRateLimitRetries+1, attempts)
+	}
+}
+
+func TestNonRateLimitErrorDoesNotRetry(t *testing.T) {
+	attempts := 0
+	fetch := func(source, category string, page int) (catalogPage, error) {
+		attempts++
+		return catalogPage{}, fmt.Errorf("HTTP 403")
+	}
+	_, _, err := dumpCatalogPagesWith(fetch, "s", "", 10, map[string]bool{}, nil)
+	if err == nil || attempts != 1 {
+		t.Fatalf("非 429 不应重试，attempts=%d err=%v", attempts, err)
+	}
+}
