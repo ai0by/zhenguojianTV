@@ -47,6 +47,15 @@ type nativeStreamSession struct {
 	// `now`，光看它没法判断一个刚建的会话是不是马上要播；
 	// 而 `serves == 0` 说明播放器一次都没来取过，可以放心回收。
 	serves int64
+	// source 是站源 id；森林（senlin）走长视频策略，见 app_senlin_playback.go。
+	source string
+	// segments 是媒体播放列表的分片上游地址顺序表（仅 senlin 记录），
+	// segmentIndex 反查当前请求的是第几片，windowEnd 是已预取窗口的尾，
+	// prefetching 记录在途预取分片去重。
+	segments     []string
+	segmentIndex map[string]int
+	windowEnd    int
+	prefetching  map[string]bool
 }
 
 // nativeHot 判断某个 stream 会话是不是"正在被播放器使用"。
@@ -114,7 +123,11 @@ func (stream *nativeStreamServer) nativeOpen(media providerMedia) (string, strin
 	}
 	token := hex.EncodeToString(tokenBytes)
 	ctx, cancel := context.WithCancel(providerMediaContext(context.Background(), media.credentials))
-	session := &nativeStreamSession{assets: map[string]nativeStreamAsset{}, referer: media.Referer, key: media.HLSKey, ctx: ctx, cancel: cancel, lastUsed: time.Now(), credentials: media.credentials}
+	source := canonicalProviderSource(media.Source)
+	if source == "" {
+		source = providerSourceForURL(media.Referer)
+	}
+	session := &nativeStreamSession{assets: map[string]nativeStreamAsset{}, referer: media.Referer, key: media.HLSKey, ctx: ctx, cancel: cancel, lastUsed: time.Now(), credentials: media.credentials, source: source, segmentIndex: map[string]int{}, prefetching: map[string]bool{}}
 	stream.mu.Lock()
 	for id, old := range stream.sessions {
 		if time.Since(old.lastUsed) > 10*time.Minute {
@@ -195,6 +208,11 @@ func (stream *nativeStreamServer) nativeAsset(token string, session *nativeStrea
 }
 
 func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStreamSession, body, base string) (string, error) {
+	if session.source == sourceSenlin {
+		body = stripSenlinSpliceSegments(body)
+	}
+	isMediaPlaylist := strings.Contains(body, "#EXTINF:")
+	var segments []string
 	var output []string
 	nextPlaylist := false
 	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
@@ -226,6 +244,13 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 			contentType := ""
 			if nextPlaylist {
 				contentType = "application/vnd.apple.mpegurl"
+			}
+			if session.source == sourceSenlin && isMediaPlaylist && !nextPlaylist {
+				if parsedBase, err := url.Parse(base); err == nil {
+					if relative, err := url.Parse(text); err == nil {
+						segments = append(segments, parsedBase.ResolveReference(relative).String())
+					}
+				}
 			}
 			line = rewrite(text, false, contentType)
 			nextPlaylist = false
@@ -260,6 +285,22 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 			nextPlaylist = true
 		}
 		output = append(output, line)
+	}
+	if len(segments) > 0 {
+		session.mu.Lock()
+		if len(session.segments) != len(segments) ||
+			session.segments[0] != segments[0] ||
+			session.segments[len(session.segments)-1] != segments[len(segments)-1] {
+			session.segments = segments
+			session.segmentIndex = make(map[string]int, len(segments))
+			for index, address := range segments {
+				if _, exists := session.segmentIndex[address]; !exists {
+					session.segmentIndex[address] = index
+				}
+			}
+			session.windowEnd = 0
+		}
+		session.mu.Unlock()
 	}
 	return strings.Join(output, "\n"), nil
 }
@@ -313,6 +354,14 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 	if !found {
 		http.NotFound(writer, request)
 		return
+	}
+	if session.source == sourceSenlin && request.Method == http.MethodGet {
+		session.mu.Lock()
+		index, isSegment := session.segmentIndex[asset.address]
+		session.mu.Unlock()
+		if isSegment {
+			stream.senlinPrefetchWindow(session, index)
+		}
 	}
 	ctx, cancel := context.WithCancel(providerMediaContext(request.Context(), session.credentials))
 	defer cancel()
@@ -442,6 +491,47 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		if buffered != nil {
 			body = buffered
 		}
+		// 森林长视频：播放时下载的完整分片顺手落盘，拖回去命中缓存。
+		// 只收 200 全量响应（Range 片段不存），超上限放弃捕获不影响播放。
+		if session.source == sourceSenlin &&
+			response.StatusCode == http.StatusOK &&
+			request.Header.Get("Range") == "" {
+			capture := &senlinCaptureWriter{limit: nativeMediaAssetMaxBytes}
+			_, copyErr := io.Copy(io.MultiWriter(writer, capture), body)
+			if copyErr == nil && !capture.overflow && len(capture.data) > 0 {
+				stored := asset
+				stored.data = capture.data
+				stored.total = int64(len(capture.data))
+				stored.source = sourceSenlin
+				if stored.contentType == "" {
+					stored.contentType = contentType
+				}
+				if stored.contentType == "" {
+					stored.contentType = "video/mp2t"
+				}
+				go stream.media.store(stored)
+			}
+			return
+		}
 		_, _ = io.Copy(writer, body)
 	}
+}
+
+// senlinCaptureWriter 在流式回传的同时留一份分片副本用于落盘，超限即放弃。
+type senlinCaptureWriter struct {
+	data     []byte
+	limit    int
+	overflow bool
+}
+
+func (capture *senlinCaptureWriter) Write(chunk []byte) (int, error) {
+	if !capture.overflow {
+		if len(capture.data)+len(chunk) > capture.limit {
+			capture.overflow = true
+			capture.data = nil
+		} else {
+			capture.data = append(capture.data, chunk...)
+		}
+	}
+	return len(chunk), nil
 }

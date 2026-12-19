@@ -290,6 +290,17 @@ func (cache *nativeMediaCache) load(address string) (nativeStreamAsset, bool) {
 	}, true
 }
 
+// has 只查索引里有没有未过期条目，不读正文，供预取跳过已落盘分片。
+func (cache *nativeMediaCache) has(address string) bool {
+	if !cache.enabled() {
+		return false
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	entry, found := cache.entries[nativeMediaKey(address)]
+	return found && time.Since(entry.usedAt) <= nativeMediaCacheTTL
+}
+
 // store 写一条缓存。正文过大、为空、或只是**前缀**时直接放弃（不算错误）。
 func (cache *nativeMediaCache) store(asset nativeStreamAsset) bool {
 	if !cache.enabled() || len(asset.data) == 0 || len(asset.data) > nativeMediaAssetMaxBytes {

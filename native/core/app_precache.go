@@ -256,6 +256,7 @@ func (stream *nativeStreamServer) nativeFetchFull(ctx context.Context, session *
 	if err != nil {
 		return asset, asset.address, false
 	}
+	request.Header.Set("User-Agent", userAgent)
 	if session.referer != "" {
 		request.Header.Set("Referer", session.referer)
 	}

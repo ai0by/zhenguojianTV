@@ -1795,6 +1795,9 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
   bool _playerConfigured = false;
   bool _configuredSoftwareDecode = false;
 
+  /// 静态属性是否按长视频（森林资源）深缓冲下发的。
+  bool _configuredLongVideo = false;
+
   /// 上一次下发的逐集属性签名（`local|decryptionKey`，0.8.19）。
   String _configuredPlanSignature = '';
 
@@ -3222,6 +3225,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     _playerReleased = true;
     // 0.8.19：播放器实例没了，静态属性要重新下发。
     _playerConfigured = false;
+    _configuredLongVideo = false;
     _configuredPlanSignature = '';
     // 丢弃旧队列：仍排队的操作会因 [_playerReleased] 已变而跳过。
     _operations = Future<void>.value();
@@ -4441,7 +4445,13 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       );
       _configuredPlanSignature = signature;
     }
-    if (_playerConfigured && _configuredSoftwareDecode == _softwareDecode) {
+    // 森林资源是单集长视频（可达 3 小时）：深缓冲对齐网页 hls.js 的
+    // 约 30 秒向前缓冲，抗其 CDN 每片的高 TTFB 抖动；其余站源保持
+    // 短剧的浅缓冲。站源切换时静态组要按新策略重下发。
+    final longVideo = widget.drama.source == 'senlin';
+    if (_playerConfigured &&
+        _configuredSoftwareDecode == _softwareDecode &&
+        _configuredLongVideo == longVideo) {
       return;
     }
     await platform.setProperty('network-timeout', '20');
@@ -4476,10 +4486,22 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     // 缓冲太浅**：512 KB 对 1080p（2~4 Mbps）只有 1 秒左右的余量，首屏那几发
     // 分片请求一旦被本地代理/站源抖动拖慢，缓冲立刻见底，表现就是连续抽帧；
     // 等后台把后面几段拉齐就恢复顺滑。2 MB 能撑住 4~8 秒，正好盖过起播抖动。
-    for (final entry in const {
-      'cache-on-disk': 'no',
-      'stream-buffer-size': '2097152',
-    }.entries) {
+    for (final entry in (longVideo
+            ? {
+                'cache-on-disk': 'no',
+                'stream-buffer-size': _television ? '4194304' : '8388608',
+                'cache-secs': _television ? '30' : '60',
+                'demuxer-readahead-secs': _television ? '30' : '60',
+                'demuxer-max-bytes': _television ? '33554432' : '67108864',
+              }
+            : const {
+                'cache-on-disk': 'no',
+                'stream-buffer-size': '2097152',
+                'cache-secs': '10',
+                'demuxer-readahead-secs': '10',
+                'demuxer-max-bytes': '33554432',
+              })
+        .entries) {
       try {
         await platform.setProperty(entry.key, entry.value);
       } catch (_) {
@@ -4488,6 +4510,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     }
     _playerConfigured = true;
     _configuredSoftwareDecode = _softwareDecode;
+    _configuredLongVideo = longVideo;
   }
 
   Future<void> _openMedia(

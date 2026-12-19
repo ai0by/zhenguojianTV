@@ -19,6 +19,8 @@ type providerMedia struct {
 	CENCKey     []byte
 	Quality     int
 	Variants    []providerMedia
+	// Source 是站源 id，供流代理按站源选播放策略（森林长视频）。
+	Source string
 	// SourceKind 标记取流通道（仅红果使用）："app" = App 接口（可能 CENC 加密），
 	// "web" = 官网网页播放器公开片源（明文 H.264 360P）。空值表示非红果或旧路径。
 	// 前端据此区分来源，与画质无关（同一集可以同时有 app 与 web 两条线路）。
@@ -413,6 +415,7 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 			media.Referer = pageURL
 		}
 	}
+	media.Source = chapter.Source
 	if !isProviderHTTPMediaURL(media.URL) {
 		return providerMedia{}, fmt.Errorf("%s 未返回有效播放地址，请刷新章节或确认站点访问权限", chapter.Source)
 	}
