@@ -19,9 +19,16 @@ import (
 //
 // 上游接口（站点 https://2048ai.vip/media/ 的 SPA 前端实测）：
 //
-//	GET /short-dramas?productId=1&sortBy=heat&page=&size=   目录（热度序）
-//	GET /search?productId=1&q=&page=&size=&contentType=drama&sortBy=relevance  搜索
-//	GET /short-dramas/<id>?productId=1                      详情（剧集信息 + episodes[]）
+//	GET /short-dramas?productId=1&sortBy=heat&page=&size=   短剧目录（热度序）
+//	GET /videos?productId=1&categoryId=&page=&size=         视频目录（新到旧）
+//	GET /search?productId=1&q=&page=&size=&contentType=all&sortBy=relevance  搜索
+//	GET /short-dramas/<id>?productId=1                      短剧详情（+ episodes[]）
+//	GET /videos/<id>?productId=1                            视频详情（单集）
+//
+// 目录两路并集：短剧约 359 部、视频约 2.2 万条（2026-12 实测），帖子
+// 不纳入。视频里 categoryId=29 是成人短剧的分集单视频，与短剧重复，
+// 排除。短剧与视频是两套独立编号，ID 加 d/v 前缀区分（2048ai:d123 /
+// 2048ai:v456），存量裸 id 2048ai:123 回落为短剧。
 //
 // API 在独立域名上，与站点域名分开轮换，所以基址单独维护，不走
 // config/source_mirrors.json 的站点镜像。响应统一是
@@ -71,6 +78,60 @@ type ai2048Drama struct {
 	ViewCount    int64    `json:"viewCount"`
 	ContentType  string   `json:"contentType"`
 	Description  string   `json:"description"`
+	CategoryID   int      `json:"categoryId"`
+	CategoryName string   `json:"categoryName"`
+	PublishedAt  string   `json:"publishedAt"`
+	DurationSec  int      `json:"durationSec"`
+	VideoURL     string   `json:"videoUrl"`
+	BackupURLs   []string `json:"backupVideoUrls"`
+}
+
+const ai2048ExcludedVideoCategory = 29
+
+var ai2048Categories = []nativeCategory{
+	{ID: "drama", Name: "短剧"},
+	{ID: "v:27", Name: "原创精选·每日更新"},
+	{ID: "v:13", Name: "原创精选·清纯少女"},
+	{ID: "v:10", Name: "原创精选·联合原创"},
+	{ID: "v:6", Name: "原创精选·麻豆原创AI"},
+	{ID: "v:14", Name: "原创精选·重口调教"},
+	{ID: "v:19", Name: "原创精选·黑料吃瓜"},
+	{ID: "v:15", Name: "原创精选·直播大秀"},
+	{ID: "v:9", Name: "原创精选·麻豆传媒"},
+	{ID: "v:16", Name: "原创精选·网红主播"},
+	{ID: "v:17", Name: "原创精选·媚黑母狗"},
+	{ID: "v:18", Name: "原创精选·白虎少女"},
+	{ID: "v:1", Name: "国产视频·国产自拍"},
+	{ID: "v:21", Name: "国产视频·反差母狗"},
+	{ID: "v:4", Name: "国产视频·探花大神"},
+	{ID: "v:7", Name: "国产视频·91大神"},
+	{ID: "v:20", Name: "国产视频·破解偷拍"},
+	{ID: "v:28", Name: "国产视频·世界杯专栏"},
+	{ID: "v:22", Name: "国产视频·白虎嫩妹"},
+	{ID: "v:23", Name: "国产视频·家庭乱伦"},
+	{ID: "v:24", Name: "国产视频·熟女偷情"},
+	{ID: "v:25", Name: "国产视频·网黄原创"},
+	{ID: "v:2", Name: "中文AV·中文字幕"},
+	{ID: "v:8", Name: "中文AV·无码流出"},
+}
+
+func validAI2048Category(category string) bool {
+	for _, entry := range ai2048Categories {
+		if category == entry.ID {
+			return true
+		}
+	}
+	return false
+}
+
+func ai2048ParseSourceID(value string) (kind, numeric string, ok bool) {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "d") || strings.HasPrefix(value, "v") {
+		kind, numeric = value[:1], value[1:]
+	} else {
+		kind, numeric = "d", value
+	}
+	return kind, numeric, ai2048NumericID(numeric)
 }
 
 type ai2048Episode struct {
@@ -156,8 +217,8 @@ func ai2048NumericID(value string) bool {
 	return err == nil && number > 0
 }
 
-func ai2048DramaFromRow(row ai2048Drama) Drama {
-	id := strconv.FormatInt(row.ID, 10)
+func ai2048DramaFromRow(row ai2048Drama, kind string) Drama {
+	id := kind + strconv.FormatInt(row.ID, 10)
 	tags := make([]string, 0, len(row.Tags))
 	seen := map[string]bool{}
 	for _, tag := range row.Tags {
@@ -168,13 +229,24 @@ func ai2048DramaFromRow(row ai2048Drama) Drama {
 		seen[tag] = true
 		tags = append(tags, tag)
 	}
-	category := ""
-	if len(tags) > 0 {
+	category := strings.TrimSpace(row.CategoryName)
+	if category == "" && len(tags) > 0 {
 		category = tags[0]
+	}
+	if category == "" && kind == "d" {
+		category = "短剧"
 	}
 	heat := row.HeatCount
 	if heat == 0 {
 		heat = row.ViewCount
+	}
+	episodes := row.EpisodeCount
+	if kind == "v" {
+		episodes = 1
+	}
+	online := strings.TrimSpace(row.PublishedAt)
+	if len(online) > 10 {
+		online = online[:10]
 	}
 	return Drama{
 		ID:           sourceAI2048 + ":" + id,
@@ -183,12 +255,59 @@ func ai2048DramaFromRow(row ai2048Drama) Drama {
 		Title:        strings.TrimSpace(row.Title),
 		Desc:         strings.TrimSpace(row.Description),
 		Cover:        providerCoverAddress(row.CoverURL, ai2048SiteBaseURL+"/"),
-		EpisodeCount: row.EpisodeCount,
+		EpisodeCount: episodes,
 		Category:     category,
 		Tags:         tags,
 		Heat:         strconv.FormatInt(heat, 10),
+		OnlineDate:   online,
 		ChannelName:  "2048AI",
 	}
+}
+
+func (d *Downloader) ai2048FetchPage(ctx context.Context, route string, values url.Values) (ai2048Page, error) {
+	data, err := d.ai2048Request(ctx, route, values)
+	if err != nil {
+		return ai2048Page{}, err
+	}
+	var payload ai2048Page
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return ai2048Page{}, errors.New("2048AI 目录数据格式无效")
+	}
+	if len(payload.Items) > ai2048MaxRows {
+		return ai2048Page{}, errors.New("2048AI 目录结果过大")
+	}
+	return payload, nil
+}
+
+func ai2048PageValues(page int) url.Values {
+	return url.Values{
+		"productId": {"1"},
+		"page":      {strconv.Itoa(page)},
+		"size":      {strconv.Itoa(ai2048PageSize)},
+	}
+}
+
+func ai2048RowsToDramas(rows []ai2048Drama, kind string) []Drama {
+	items := make([]Drama, 0, len(rows))
+	seen := map[int64]bool{}
+	for _, row := range rows {
+		if row.ID <= 0 || seen[row.ID] || strings.TrimSpace(row.Title) == "" {
+			continue
+		}
+		if kind == "v" && row.CategoryID == ai2048ExcludedVideoCategory {
+			continue
+		}
+		seen[row.ID] = true
+		items = append(items, ai2048DramaFromRow(row, kind))
+	}
+	return items
+}
+
+func ai2048HasMore(payload ai2048Page, page int) bool {
+	if payload.TotalPages > 0 {
+		return payload.TotalPages > page
+	}
+	return len(payload.Items) >= ai2048PageSize
 }
 
 func (d *Downloader) fetchAI2048CatalogPage(ctx context.Context, page int, category, query string) ([]Drama, bool, error) {
@@ -199,57 +318,118 @@ func (d *Downloader) fetchAI2048CatalogPage(ctx context.Context, page int, categ
 	if len([]rune(query)) > ai2048MaxQuery {
 		return nil, false, errors.New("2048AI 搜索关键词过长")
 	}
-	values := url.Values{
-		"productId": {"1"},
-		"page":      {strconv.Itoa(page)},
-		"size":      {strconv.Itoa(ai2048PageSize)},
-	}
-	route := "/short-dramas"
 	if query != "" {
-		route = "/search"
+		values := ai2048PageValues(page)
 		values.Set("q", query)
-		values.Set("contentType", "drama")
+		values.Set("contentType", "all")
 		values.Set("sortBy", "relevance")
-	} else {
+		payload, err := d.ai2048FetchPage(ctx, "/search", values)
+		if err != nil {
+			return nil, false, err
+		}
+		items := make([]Drama, 0, len(payload.Items))
+		seen := map[string]bool{}
+		for _, row := range payload.Items {
+			kind := ""
+			switch row.ContentType {
+			case "drama":
+				kind = "d"
+			case "video":
+				kind = "v"
+			default:
+				continue
+			}
+			if row.ID <= 0 || strings.TrimSpace(row.Title) == "" {
+				continue
+			}
+			if kind == "v" && row.CategoryID == ai2048ExcludedVideoCategory {
+				continue
+			}
+			key := kind + strconv.FormatInt(row.ID, 10)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			items = append(items, ai2048DramaFromRow(row, kind))
+		}
+		return items, ai2048HasMore(payload, page), nil
+	}
+	if category == "drama" {
+		values := ai2048PageValues(page)
 		values.Set("sortBy", "heat")
+		payload, err := d.ai2048FetchPage(ctx, "/short-dramas", values)
+		if err != nil {
+			return nil, false, err
+		}
+		return ai2048RowsToDramas(payload.Items, "d"), ai2048HasMore(payload, page), nil
 	}
-	data, err := d.ai2048Request(ctx, route, values)
-	if err != nil {
-		return nil, false, err
+	if strings.HasPrefix(category, "v:") {
+		categoryID := strings.TrimPrefix(category, "v:")
+		if !ai2048NumericID(categoryID) {
+			return nil, false, errors.New("2048AI 分类无效")
+		}
+		values := ai2048PageValues(page)
+		values.Set("categoryId", categoryID)
+		payload, err := d.ai2048FetchPage(ctx, "/videos", values)
+		if err != nil {
+			return nil, false, err
+		}
+		return ai2048RowsToDramas(payload.Items, "v"), ai2048HasMore(payload, page), nil
 	}
-	var payload ai2048Page
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return nil, false, errors.New("2048AI 目录数据格式无效")
+	if category != "" {
+		return nil, false, errors.New("2048AI 分类无效")
 	}
-	if len(payload.Items) > ai2048MaxRows {
-		return nil, false, errors.New("2048AI 目录结果过大")
+	videoPayload, videoErr := d.ai2048FetchPage(ctx, "/videos", ai2048PageValues(page))
+	dramaValues := ai2048PageValues(page)
+	dramaValues.Set("sortBy", "latest")
+	dramaPayload, dramaErr := d.ai2048FetchPage(ctx, "/short-dramas", dramaValues)
+	if videoErr != nil && dramaErr != nil {
+		return nil, false, videoErr
 	}
-	items := make([]Drama, 0, len(payload.Items))
-	seen := map[int64]bool{}
-	for _, row := range payload.Items {
-		if row.ID <= 0 || seen[row.ID] || strings.TrimSpace(row.Title) == "" {
+	type datedDrama struct {
+		drama       Drama
+		publishedAt string
+	}
+	merged := make([]datedDrama, 0, len(videoPayload.Items)+len(dramaPayload.Items))
+	for _, row := range videoPayload.Items {
+		if row.ID <= 0 || strings.TrimSpace(row.Title) == "" || row.CategoryID == ai2048ExcludedVideoCategory {
 			continue
 		}
-		// 搜索 contentType=drama 时只应回短剧；混进来的单视频没有
-		// 选集结构，跳过以免详情链路对不上。
-		if row.ContentType != "" && row.ContentType != "drama" {
+		merged = append(merged, datedDrama{ai2048DramaFromRow(row, "v"), row.PublishedAt})
+	}
+	for _, row := range dramaPayload.Items {
+		if row.ID <= 0 || strings.TrimSpace(row.Title) == "" {
 			continue
 		}
-		seen[row.ID] = true
-		items = append(items, ai2048DramaFromRow(row))
+		merged = append(merged, datedDrama{ai2048DramaFromRow(row, "d"), row.PublishedAt})
 	}
-	hasMore := payload.TotalPages > page
-	if payload.TotalPages == 0 {
-		hasMore = len(payload.Items) >= ai2048PageSize
+	for i := 1; i < len(merged); i++ {
+		for j := i; j > 0 && merged[j].publishedAt > merged[j-1].publishedAt; j-- {
+			merged[j], merged[j-1] = merged[j-1], merged[j]
+		}
 	}
-	return items, hasMore, nil
+	items := make([]Drama, 0, len(merged))
+	seen := map[string]bool{}
+	for _, entry := range merged {
+		if seen[entry.drama.ID] {
+			continue
+		}
+		seen[entry.drama.ID] = true
+		items = append(items, entry.drama)
+	}
+	hasMore := ai2048HasMore(videoPayload, page) || ai2048HasMore(dramaPayload, page)
+	return items, hasMore, errors.Join(videoErr, dramaErr)
 }
 
 func (d *Downloader) fetchAI2048Detail(ctx context.Context, sourceID string) (Drama, []Chapter, error) {
-	if !ai2048NumericID(sourceID) {
+	kind, numericID, valid := ai2048ParseSourceID(sourceID)
+	if !valid {
 		return Drama{}, nil, errors.New("2048AI 剧集 ID 无效")
 	}
-	data, err := d.ai2048Request(ctx, "/short-dramas/"+url.PathEscape(sourceID), url.Values{"productId": {"1"}})
+	if kind == "v" {
+		return d.fetchAI2048VideoDetail(ctx, numericID)
+	}
+	data, err := d.ai2048Request(ctx, "/short-dramas/"+url.PathEscape(numericID), url.Values{"productId": {"1"}})
 	if err != nil {
 		return Drama{}, nil, err
 	}
@@ -257,13 +437,17 @@ func (d *Downloader) fetchAI2048Detail(ctx context.Context, sourceID string) (Dr
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return Drama{}, nil, errors.New("2048AI 详情数据格式无效")
 	}
-	if payload.ID <= 0 || strconv.FormatInt(payload.ID, 10) != sourceID {
+	if payload.ID <= 0 || strconv.FormatInt(payload.ID, 10) != numericID {
 		return Drama{}, nil, errors.New("2048AI 详情与请求剧集不符")
 	}
 	if len(payload.Episodes) == 0 || len(payload.Episodes) > 10000 {
 		return Drama{}, nil, errors.New("2048AI 分集目录格式无效")
 	}
-	drama := ai2048DramaFromRow(payload.ai2048Drama)
+	drama := ai2048DramaFromRow(payload.ai2048Drama, "d")
+	if sourceID == numericID {
+		drama.ID = sourceAI2048 + ":" + numericID
+		drama.SourceID = numericID
+	}
 	if payload.EpisodeCount <= 0 {
 		drama.EpisodeCount = len(payload.Episodes)
 	}
@@ -309,6 +493,34 @@ func (d *Downloader) fetchAI2048Detail(ctx context.Context, sourceID string) (Dr
 	return drama, chapters, nil
 }
 
+func (d *Downloader) fetchAI2048VideoDetail(ctx context.Context, numericID string) (Drama, []Chapter, error) {
+	data, err := d.ai2048Request(ctx, "/videos/"+url.PathEscape(numericID), url.Values{"productId": {"1"}})
+	if err != nil {
+		return Drama{}, nil, err
+	}
+	var payload ai2048Drama
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return Drama{}, nil, errors.New("2048AI 详情数据格式无效")
+	}
+	if payload.ID <= 0 || strconv.FormatInt(payload.ID, 10) != numericID {
+		return Drama{}, nil, errors.New("2048AI 详情与请求视频不符")
+	}
+	if strings.TrimSpace(payload.VideoURL) == "" && len(payload.BackupURLs) == 0 {
+		return Drama{}, nil, errors.New("该视频暂无可用播放地址")
+	}
+	drama := ai2048DramaFromRow(payload, "v")
+	site := strings.TrimRight(d.providerBaseURL(sourceAI2048), "/")
+	chapters := []Chapter{{
+		ID:             "1",
+		Source:         sourceAI2048,
+		Title:          "正片",
+		VideoURL:       "2048ai-vplay://" + numericID,
+		CurrentEpisode: json.RawMessage("1"),
+		Referer:        site + "/media/",
+	}}
+	return drama, chapters, nil
+}
+
 // ai2048PlaybackURL 照抄前端 videoPlayback 模块的改写规则：
 // /jpg/、/jpd/ 开头且无查询串的 m3u8 路径必须经解码代理；
 // short-drama-preview/ 走接口域名的代理；其余绝对地址直连。
@@ -346,16 +558,45 @@ func ai2048PlaybackURL(raw string) string {
 }
 
 func (d *Downloader) resolveAI2048Playback(ctx context.Context, task Task) (providerMedia, error) {
-	episodeText := strings.TrimPrefix(strings.TrimSpace(task.Chapter.VideoURL), "2048ai-play://")
+	site := strings.TrimRight(d.providerBaseURL(sourceAI2048), "/")
+	videoURL := strings.TrimSpace(task.Chapter.VideoURL)
+	if strings.HasPrefix(videoURL, "2048ai-vplay://") {
+		numericID := strings.TrimPrefix(videoURL, "2048ai-vplay://")
+		if !ai2048NumericID(numericID) {
+			_, sourceID, valid := splitProviderDramaID(task.DramaID)
+			kind, parsed, ok := ai2048ParseSourceID(sourceID)
+			if !valid || !ok || kind != "v" {
+				return providerMedia{}, errors.New("2048AI 视频信息无效，请刷新剧库")
+			}
+			numericID = parsed
+		}
+		data, err := d.ai2048Request(ctx, "/videos/"+url.PathEscape(numericID), url.Values{"productId": {"1"}})
+		if err != nil {
+			return providerMedia{}, err
+		}
+		var payload ai2048Drama
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return providerMedia{}, errors.New("2048AI 详情数据格式无效")
+		}
+		for _, candidate := range append([]string{payload.VideoURL}, payload.BackupURLs...) {
+			address := ai2048PlaybackURL(candidate)
+			if address != "" && isProviderHTTPMediaURL(address) {
+				return providerMedia{URL: address, Referer: site + "/media/"}, nil
+			}
+		}
+		return providerMedia{}, errors.New("该视频暂无可用播放地址")
+	}
+	episodeText := strings.TrimPrefix(videoURL, "2048ai-play://")
 	episodeNo, err := strconv.Atoi(episodeText)
 	if err != nil || episodeNo <= 0 {
 		return providerMedia{}, errors.New("2048AI 分集无效")
 	}
 	_, sourceID, valid := splitProviderDramaID(task.DramaID)
-	if !valid || !ai2048NumericID(sourceID) {
+	kind, numericID, ok := ai2048ParseSourceID(sourceID)
+	if !valid || !ok || kind != "d" {
 		return providerMedia{}, errors.New("2048AI 剧集信息无效，请刷新剧库")
 	}
-	data, err := d.ai2048Request(ctx, "/short-dramas/"+url.PathEscape(sourceID), url.Values{"productId": {"1"}})
+	data, err := d.ai2048Request(ctx, "/short-dramas/"+url.PathEscape(numericID), url.Values{"productId": {"1"}})
 	if err != nil {
 		return providerMedia{}, err
 	}
@@ -371,7 +612,6 @@ func (d *Downloader) resolveAI2048Playback(ctx context.Context, task Task) (prov
 		for _, candidate := range candidates {
 			address := ai2048PlaybackURL(candidate)
 			if address != "" && isProviderHTTPMediaURL(address) {
-				site := strings.TrimRight(d.providerBaseURL(sourceAI2048), "/")
 				return providerMedia{URL: address, Referer: site + "/media/"}, nil
 			}
 		}

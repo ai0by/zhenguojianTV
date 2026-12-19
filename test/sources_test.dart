@@ -217,6 +217,18 @@ void main() {
     expect(SourceSite.byId('relang').name, '热浪');
   });
 
+  // 2026-12：森林资源成人向采集站，只做在线目录不进快照。
+  // 归黑洞源（默认不展示），可搜索、可分页。
+  test('senlin source is registered as a blackhole source', () {
+    expect(SourceSite.isAvailable('senlin'), isTrue);
+    expect(SourceSite.isBlackhole('senlin'), isTrue);
+    expect(SourceSite.isHidden('senlin'), isFalse);
+    final senlin = SourceSite.byId('senlin');
+    expect(senlin.name, '森林资源');
+    expect(senlin.onlineSearch, isTrue);
+    expect(senlin.pagedSearch, isTrue);
+  });
+
   // 0.8.25：接入两个番剧站（MX动漫 / 囧次元），并把青空隐藏。
   //
   // 青空的隐藏走 [SourceSite.hiddenIds]（与黑洞同一处过滤），**不能**塞进

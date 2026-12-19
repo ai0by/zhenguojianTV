@@ -1,0 +1,139 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func senlinFixture(t *testing.T, bases []string, transport sourceFixtureTransport) *Downloader {
+	t.Helper()
+	previous := maccmsAPICandidateBases
+	maccmsAPICandidateBases = func(d *Downloader, ctx context.Context, profile maccmsAPIProfile) []string {
+		return bases
+	}
+	t.Cleanup(func() { maccmsAPICandidateBases = previous })
+	return sourceFixtureDownloader(t, transport)
+}
+
+const senlinPageFixture = `{"code":1,"msg":"ok","page":1,"pagecount":3,"limit":20,"total":50,"list":[
+ {"vod_id":101,"vod_name":"示例视频甲","type_id":22,"type_name":"国产色情","vod_pic":"https://img.test/a.jpg","vod_play_from":"slm3u8"},
+ {"vod_id":102,"vod_name":"示例视频乙","type_id":29,"type_name":"强奸乱伦","vod_pic":"https://img.test/b.jpg","vod_play_from":"slm3u8"},
+ {"vod_id":103,"vod_name":"示例视频丙","type_id":31,"type_name":"萝莉少女","vod_pic":"https://img.test/c.jpg","vod_play_from":"slm3u8"}
+]}`
+
+func TestSenlinCatalogFiltersExcludedCategories(t *testing.T) {
+	downloader := senlinFixture(t, []string{"https://api.senlin.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		if request.URL.Path != "/api.php/provide/vod/" {
+			t.Fatalf("意外请求 %s", request.URL.Path)
+		}
+		if request.URL.Query().Get("ac") != "detail" {
+			t.Errorf("目录参数错误: %s", request.URL.RawQuery)
+		}
+		return sourceFixtureResponse(request, http.StatusOK, senlinPageFixture), nil
+	})
+	items, more, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceSenlin, 1, "", "")
+	if err != nil {
+		t.Fatalf("目录失败: %v", err)
+	}
+	if len(items) != 1 || !more {
+		t.Fatalf("排除分类未过滤: %d more=%v", len(items), more)
+	}
+	if items[0].ID != "senlin:101" || items[0].Category != "国产色情" {
+		t.Errorf("映射错误: %+v", items[0])
+	}
+	if _, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceSenlin, 1, "29", ""); err == nil {
+		t.Fatal("排除分类不应可筛选")
+	}
+}
+
+func TestSenlinSearchAndDetail(t *testing.T) {
+	downloader := senlinFixture(t, []string{"https://api.senlin.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		query := request.URL.Query()
+		switch {
+		case query.Get("wd") != "":
+			if query.Get("wd") != "示例" {
+				t.Errorf("搜索词未透传: %s", request.URL.RawQuery)
+			}
+			return sourceFixtureResponse(request, http.StatusOK, senlinPageFixture), nil
+		case query.Get("ids") == "101":
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":1,"list":[{"vod_id":101,"vod_name":"示例视频甲","type_id":22,"type_name":"国产色情","vod_pic":"https://img.test/a.jpg","vod_play_from":"slm3u8","vod_play_url":"在线播放$https://cdn.test/a/index.m3u8"}]}`), nil
+		case query.Get("ids") == "102":
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":1,"list":[{"vod_id":102,"vod_name":"示例视频乙","type_id":29,"type_name":"强奸乱伦","vod_play_url":"在线播放$https://cdn.test/b/index.m3u8"}]}`), nil
+		}
+		t.Fatalf("意外请求 %s", request.URL.RawQuery)
+		return nil, errors.New("unexpected")
+	})
+	items, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceSenlin, 1, "", "示例")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("搜索过滤失败: %d %v", len(items), err)
+	}
+	drama, chapters, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceSenlin, "101")
+	if err != nil || len(chapters) != 1 {
+		t.Fatalf("详情失败: %v", err)
+	}
+	if drama.ID != "senlin:101" || chapters[0].VideoURL != "https://cdn.test/a/index.m3u8" || chapters[0].Source != sourceSenlin {
+		t.Errorf("详情映射错误: %+v %+v", drama, chapters[0])
+	}
+	if _, _, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceSenlin, "102"); err == nil {
+		t.Fatal("排除分类详情应拒绝")
+	}
+}
+
+func TestSenlinLineSwitch(t *testing.T) {
+	var hosts []string
+	downloader := senlinFixture(t, []string{
+		"https://bad.senlin.test/api.php/provide/vod/",
+		"https://good.senlin.test/api.php/provide/vod/",
+	}, func(request *http.Request) (*http.Response, error) {
+		hosts = append(hosts, request.URL.Host)
+		if strings.HasPrefix(request.URL.Host, "bad.") {
+			return sourceFixtureResponse(request, http.StatusBadGateway, "bad"), nil
+		}
+		if request.Header.Get("Origin") != "https://good.senlin.test" {
+			t.Errorf("Origin 未随线路: %q", request.Header.Get("Origin"))
+		}
+		return sourceFixtureResponse(request, http.StatusOK, senlinPageFixture), nil
+	})
+	items, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceSenlin, 1, "22", "")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("线路切换失败: %d %v", len(items), err)
+	}
+	if len(hosts) != 2 {
+		t.Fatalf("应试两条线路: %v", hosts)
+	}
+	downloader.providerMu.Lock()
+	remembered := downloader.providerHosts[sourceSenlin]
+	downloader.providerMu.Unlock()
+	if remembered != "https://good.senlin.test" {
+		t.Errorf("成功线路未记住: %q", remembered)
+	}
+}
+
+func TestSenlinRegistration(t *testing.T) {
+	if canonicalProviderSource("senlinzy.com") != sourceSenlin {
+		t.Fatal("域名别名未注册")
+	}
+	if providerSourceForURL("https://slapibf.com/api.php/provide/vod/") != sourceSenlin {
+		t.Fatal("接口域名识别未注册")
+	}
+	for _, source := range CatalogSnapshotSources() {
+		if source == sourceSenlin {
+			t.Fatal("森林资源不应进目录快照")
+		}
+	}
+	profile, found := maccmsAPIProfileFor(sourceSenlin)
+	if !found || len(profile.categories) != 35 {
+		t.Fatalf("分类注册错误: %d", len(profile.categories))
+	}
+	for _, excluded := range []int{29, 31, 34, 44, 48, 52, 58} {
+		if profile.allowedCategory(excluded) {
+			t.Fatalf("分类 %d 应排除", excluded)
+		}
+	}
+	if !validNativeCategory(sourceSenlin, "22") || validNativeCategory(sourceSenlin, "29") {
+		t.Fatal("分类校验错误")
+	}
+}

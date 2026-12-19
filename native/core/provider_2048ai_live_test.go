@@ -64,4 +64,56 @@ func TestAI2048LiveCatalogDetailPlayback(t *testing.T) {
 		t.Fatal("m3u8 缺少 key 行")
 	}
 	t.Logf("第一集 m3u8 %dB，可用", len(body))
+
+	videoCount := 0
+	for _, item := range items {
+		if strings.HasPrefix(item.SourceID, "v") {
+			videoCount++
+		}
+	}
+	if videoCount == 0 {
+		t.Fatal("全部目录第一页没有视频条目")
+	}
+	for _, category := range []string{"drama", "v:27", "v:1", "v:2"} {
+		categoryItems, _, err := d.fetchAI2048CatalogPage(ctx, 1, category, "")
+		if err != nil || len(categoryItems) == 0 {
+			t.Fatalf("分类 %s 目录失败: items=%d err=%v", category, len(categoryItems), err)
+		}
+		_, categoryChapters, err := d.fetchAI2048Detail(ctx, categoryItems[0].SourceID)
+		if err != nil || len(categoryChapters) == 0 {
+			t.Fatalf("分类 %s 详情失败: err=%v", category, err)
+		}
+		categoryMedia, err := d.resolveAI2048Playback(ctx, Task{
+			DramaID: categoryItems[0].ID, Chapter: categoryChapters[0], Index: 0, Total: len(categoryChapters),
+		})
+		if err != nil {
+			t.Fatalf("分类 %s 取流失败: %v", category, err)
+		}
+		manifestRequest, _ := http.NewRequestWithContext(ctx, http.MethodGet, categoryMedia.URL, nil)
+		manifestRequest.Header.Set("Referer", categoryMedia.Referer)
+		manifestResponse, err := d.client.Do(manifestRequest)
+		if err != nil {
+			t.Fatalf("分类 %s m3u8 请求失败: %v", category, err)
+		}
+		manifestBody, _ := io.ReadAll(io.LimitReader(manifestResponse.Body, 1<<20))
+		manifestResponse.Body.Close()
+		if manifestResponse.StatusCode != http.StatusOK || !strings.Contains(string(manifestBody), "#EXTM3U") {
+			t.Fatalf("分类 %s m3u8 不可用: HTTP=%d", category, manifestResponse.StatusCode)
+		}
+		t.Logf("分类 %s 目录 %d 条，样本播放列表 %dB", category, len(categoryItems), len(manifestBody))
+	}
+	searchItems, _, err := d.fetchAI2048CatalogPage(ctx, 1, "", "夏")
+	if err != nil || len(searchItems) == 0 {
+		t.Fatalf("搜索失败: items=%d err=%v", len(searchItems), err)
+	}
+	searchVideo := false
+	for _, item := range searchItems {
+		if strings.HasPrefix(item.SourceID, "v") {
+			searchVideo = true
+		}
+	}
+	if !searchVideo {
+		t.Fatal("搜索结果没有视频条目")
+	}
+	t.Logf("搜索命中 %d 条（含视频）", len(searchItems))
 }

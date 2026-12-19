@@ -854,6 +854,21 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		result.HasMore = more
 		return result, nil
 	}
+	// 森林资源（2026-12）：MacCMS JSON 采集接口，搜索走 wd 参数，
+	// 结果按允许分类后过滤（排除分类不出现）。
+	if query != "" {
+		if _, found := maccmsAPIProfileFor(source); found {
+			items, more, err := d.fetchMaccmsAPICatalogPage(ctx, source, page, "", query)
+			if err != nil {
+				return result, err
+			}
+			for _, drama := range items {
+				result.Items = append(result.Items, nativeNormalize(drama))
+			}
+			result.HasMore = more
+			return result, nil
+		}
+	}
 	if query != "" {
 		if profile, found := maccmsProfileFor(source); found && profile.SearchURL != nil {
 			items, more, err := d.fetchMaccmsCatalogPage(ctx, source, page, query)
@@ -969,6 +984,8 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		items, result.HasMore, err = d.fetchAI2048CatalogPage(ctx, page, category, "")
 	case source91DJ, sourceRelang:
 		items, result.HasMore, err = d.fetchPlayletCatalogPage(ctx, source, page, category, "")
+	case sourceSenlin:
+		items, result.HasMore, err = d.fetchMaccmsAPICatalogPage(ctx, source, page, category, "")
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
 		items, result.HasMore, err = d.fetchMaccmsCatalogPage(ctx, source, page, "")
@@ -1043,6 +1060,8 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchAI2048Detail(ctx, sourceID)
 	case source91DJ, sourceRelang:
 		raw, chapters, err = engine.downloader.fetchPlayletDetail(ctx, source, sourceID)
+	case sourceSenlin:
+		raw, chapters, err = engine.downloader.fetchMaccmsAPIDetail(ctx, source, sourceID)
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
 		raw, chapters, err = engine.downloader.fetchMaccmsDetail(ctx, source, sourceID)

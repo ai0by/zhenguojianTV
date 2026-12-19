@@ -711,4 +711,24 @@ func TestDuanju51LiveCatalogAndDetail(t *testing.T) {
 		t.Fatalf("播放列表无效: %q", media.Playlist[:min(40, len(media.Playlist))])
 	}
 	t.Logf("播放列表 %d 字节", len(media.Playlist))
+
+	deadStart := time.Now()
+	if _, _, err := d.fetchDuanju51Detail(ctx, "2000"); err == nil || !strings.Contains(err.Error(), "已下架") {
+		t.Fatalf("死 ID 详情应提示已下架，实际 %v", err)
+	}
+	t.Logf("死 ID 下架快速失败耗时 %v", time.Since(deadStart))
+}
+
+func TestDuanju51DetailNotFoundReportsDelisted(t *testing.T) {
+	d := duanju51FixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		return sourceFixtureResponse(request, http.StatusNotFound, ""), nil
+	})
+	start := time.Now()
+	_, _, err := d.fetchDuanju51Detail(context.Background(), "2000")
+	if err == nil || !strings.Contains(err.Error(), "已下架") {
+		t.Fatalf("全线路 404 详情应提示已下架，实际 %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("下架详情应快速失败，实际耗时 %v", elapsed)
+	}
 }

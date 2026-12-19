@@ -42,7 +42,7 @@ func TestAI2048Catalog(t *testing.T) {
 		}
 		return sourceFixtureResponse(request, http.StatusOK, ai2048CatalogFixture), nil
 	})
-	items, more, err := downloader.fetchAI2048CatalogPage(context.Background(), 1, "", "")
+	items, more, err := downloader.fetchAI2048CatalogPage(context.Background(), 1, "drama", "")
 	if err != nil {
 		t.Fatalf("目录失败: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestAI2048Catalog(t *testing.T) {
 		t.Fatalf("目录结果错误: %d more=%v", len(items), more)
 	}
 	item := items[0]
-	if item.ID != "2048ai:101" || item.Source != sourceAI2048 || item.SourceID != "101" {
+	if item.ID != "2048ai:d101" || item.Source != sourceAI2048 || item.SourceID != "d101" {
 		t.Errorf("ID 映射错误: %+v", item)
 	}
 	if item.Title != "示例剧一" || item.Category != "AI短剧" || item.ChannelName != "2048AI" {
@@ -61,26 +61,28 @@ func TestAI2048Catalog(t *testing.T) {
 	}
 }
 
-func TestAI2048SearchFiltersNonDrama(t *testing.T) {
+func TestAI2048SearchKeepsDramaAndVideo(t *testing.T) {
 	downloader := ai2048Fixture(t, func(request *http.Request) (*http.Response, error) {
 		if request.URL.Path != "/api/v1/search" {
 			t.Fatalf("意外请求 %s", request.URL.Path)
 		}
 		query := request.URL.Query()
-		if query.Get("q") != "示例" || query.Get("contentType") != "drama" {
+		if query.Get("q") != "示例" || query.Get("contentType") != "all" {
 			t.Errorf("搜索参数错误: %s", request.URL.RawQuery)
 		}
 		body := `{"code":200,"message":"ok","data":{"items":[
 		 {"id":201,"contentType":"drama","title":"示例短剧","coverUrl":"https://img.test/c.jpg","episodeCount":5,"viewCount":777},
-		 {"id":202,"contentType":"video","title":"示例单视频","coverUrl":"https://img.test/d.jpg","episodeCount":0,"viewCount":1}
-		],"total":2,"page":1,"size":24,"totalPages":1}}`
+		 {"id":202,"contentType":"video","title":"示例单视频","coverUrl":"https://img.test/d.jpg","episodeCount":0,"viewCount":1,"categoryId":1,"categoryName":"示例分类"},
+		 {"id":203,"contentType":"video","title":"示例分集视频","coverUrl":"https://img.test/e.jpg","categoryId":29},
+		 {"id":204,"contentType":"post","title":"示例帖子","coverUrl":"https://img.test/f.jpg"}
+		],"total":4,"page":1,"size":24,"totalPages":1}}`
 		return sourceFixtureResponse(request, http.StatusOK, body), nil
 	})
 	items, more, err := downloader.fetchAI2048CatalogPage(context.Background(), 1, "", "示例")
 	if err != nil {
 		t.Fatalf("搜索失败: %v", err)
 	}
-	if len(items) != 1 || more || items[0].ID != "2048ai:201" || items[0].Heat != "777" {
+	if len(items) != 2 || more || items[0].ID != "2048ai:d201" || items[0].Heat != "777" || items[1].ID != "2048ai:v202" {
 		t.Errorf("搜索结果错误: %+v more=%v", items, more)
 	}
 }
@@ -165,5 +167,97 @@ func TestAI2048CoverXORDecode(t *testing.T) {
 	}
 	if !strings.HasPrefix(sourceAI2048, "2048") {
 		t.Error("站源 id 应为 2048ai")
+	}
+}
+
+func TestAI2048CatalogMergeAndCategories(t *testing.T) {
+	downloader := ai2048Fixture(t, func(request *http.Request) (*http.Response, error) {
+		switch request.URL.Path {
+		case "/api/v1/videos":
+			if categoryID := request.URL.Query().Get("categoryId"); categoryID != "" && categoryID != "1" {
+				t.Errorf("视频分类参数错误: %s", request.URL.RawQuery)
+			}
+			body := `{"code":200,"message":"ok","data":{"items":[
+			 {"id":501,"title":"示例视频一","coverUrl":"https://img.test/v1.jpg","categoryId":1,"categoryName":"示例分类","publishedAt":"2026-12-19T10:00:00","viewCount":10},
+			 {"id":502,"title":"示例分集视频","coverUrl":"https://img.test/v2.jpg","categoryId":29,"publishedAt":"2026-12-19T11:00:00"}
+			],"total":100,"page":1,"size":24,"totalPages":5}}`
+			return sourceFixtureResponse(request, http.StatusOK, body), nil
+		case "/api/v1/short-dramas":
+			if request.URL.Query().Get("sortBy") != "latest" {
+				t.Errorf("全部视图短剧应按最新排序: %s", request.URL.RawQuery)
+			}
+			body := `{"code":200,"message":"ok","data":{"items":[
+			 {"id":101,"title":"示例剧一","coverUrl":"https://img.test/a.jpg","episodeCount":3,"publishedAt":"2026-12-19T12:00:00","heatCount":5}
+			],"total":50,"page":1,"size":24,"totalPages":3}}`
+			return sourceFixtureResponse(request, http.StatusOK, body), nil
+		}
+		t.Fatalf("意外请求 %s", request.URL.Path)
+		return nil, nil
+	})
+	items, more, err := downloader.fetchAI2048CatalogPage(context.Background(), 1, "", "")
+	if err != nil || !more {
+		t.Fatalf("全部目录失败: more=%v err=%v", more, err)
+	}
+	if len(items) != 2 || items[0].ID != "2048ai:d101" || items[1].ID != "2048ai:v501" {
+		t.Errorf("两路合并或发布时间混排错误: %+v", items)
+	}
+	videoItems, _, err := downloader.fetchAI2048CatalogPage(context.Background(), 1, "v:1", "")
+	if err != nil || len(videoItems) != 1 || videoItems[0].ID != "2048ai:v501" {
+		t.Errorf("视频分类目录错误: %+v err=%v", videoItems, err)
+	}
+	if !validNativeCategory(sourceAI2048, "drama") || !validNativeCategory(sourceAI2048, "v:1") ||
+		validNativeCategory(sourceAI2048, "v:29") || validNativeCategory(sourceAI2048, "v:999") {
+		t.Error("2048AI 分类校验错误")
+	}
+}
+
+func TestAI2048VideoDetailAndPlayback(t *testing.T) {
+	downloader := ai2048Fixture(t, func(request *http.Request) (*http.Response, error) {
+		if request.URL.Path != "/api/v1/videos/501" {
+			t.Fatalf("意外请求 %s", request.URL.Path)
+		}
+		body := `{"code":200,"message":"ok","data":{"id":501,"title":"示例视频一","description":"示例简介","coverUrl":"https://img.test/v1.jpg","categoryId":1,"categoryName":"示例分类","durationSec":600,"viewCount":10,"videoUrl":"jpg/20260101/aa/bb/index.m3u8"}}`
+		return sourceFixtureResponse(request, http.StatusOK, body), nil
+	})
+	drama, chapters, err := downloader.fetchAI2048Detail(context.Background(), "v501")
+	if err != nil {
+		t.Fatalf("视频详情失败: %v", err)
+	}
+	if drama.ID != "2048ai:v501" || drama.Category != "示例分类" || len(chapters) != 1 ||
+		chapters[0].VideoURL != "2048ai-vplay://501" {
+		t.Errorf("视频详情映射错误: %+v %+v", drama, chapters)
+	}
+	media, err := downloader.resolveAI2048Playback(context.Background(), Task{
+		DramaID: drama.ID, Chapter: chapters[0], Index: 0, Total: 1,
+	})
+	if err != nil {
+		t.Fatalf("视频取流失败: %v", err)
+	}
+	want := ai2048M3U8DecodeBase + "?path=" + "jpg%2F20260101%2Faa%2Fbb%2Findex.m3u8"
+	if media.URL != want {
+		t.Errorf("视频播放地址错误: %q 期望 %q", media.URL, want)
+	}
+}
+
+func TestAI2048LegacyAndPrefixedDramaID(t *testing.T) {
+	downloader := ai2048Fixture(t, func(request *http.Request) (*http.Response, error) {
+		if request.URL.Path != "/api/v1/short-dramas/101" {
+			t.Fatalf("意外请求 %s", request.URL.Path)
+		}
+		return sourceFixtureResponse(request, http.StatusOK, ai2048DetailFixture), nil
+	})
+	legacy, _, err := downloader.fetchAI2048Detail(context.Background(), "101")
+	if err != nil || legacy.ID != "2048ai:101" || legacy.SourceID != "101" {
+		t.Errorf("存量裸 id 应回落短剧并保持原样: %+v err=%v", legacy, err)
+	}
+	prefixed, chapters, err := downloader.fetchAI2048Detail(context.Background(), "d101")
+	if err != nil || prefixed.ID != "2048ai:d101" {
+		t.Errorf("前缀 id 详情错误: %+v err=%v", prefixed, err)
+	}
+	media, err := downloader.resolveAI2048Playback(context.Background(), Task{
+		DramaID: prefixed.ID, Chapter: chapters[0], Index: 0, Total: len(chapters),
+	})
+	if err != nil || media.URL == "" {
+		t.Errorf("前缀 id 取流失败: %+v err=%v", media, err)
 	}
 }

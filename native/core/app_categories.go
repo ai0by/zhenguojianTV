@@ -61,10 +61,15 @@ func validNativeCategory(source, category string) bool {
 		return category == huangjuNewestCategory || validHuangjuID(category) && !strings.HasPrefix(category, "@")
 	case sourceDuanju51:
 		return validDuanju51Category(category)
+	case sourceAI2048:
+		return validAI2048Category(category)
 	case sourceSorani:
 		return validSoraniCategory(category)
 	case sourceHema:
 		return validHemaCategory(category)
+	case sourceSenlin:
+		profile, found := maccmsAPIProfileFor(source)
+		return found && profile.allowedCategory(mustAtoi(category))
 	case sourceHuangdou:
 		// 黄豆 UI 没有分类，但目录抓取用 `order:<v>` 切换排序维度
 		// （单排序被站点卡在 3000 部，三种排序并集才是 5000）。
@@ -120,12 +125,17 @@ func (engine *nativeEngine) nativeCategoriesFull(ctx context.Context, source str
 		return all, nil
 	case sourceDuanju51:
 		return append(all, duanju51Categories...), nil
+	case sourceAI2048:
+		return append(all, ai2048Categories...), nil
 	// 青空次元（0.8.15）：上游只有三个固定一级分类，不需要远端探测。
 	case sourceSorani:
 		return append(all, soraniCategories...), nil
 	case sourceYeguo, sourceXiangjiao, sourceEZDMW, sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
 		return all, nil
+	case sourceSenlin:
+		profile, _ := maccmsAPIProfileFor(source)
+		return append(all, profile.categories...), nil
 	}
 	engine.mu.Lock()
 	cached := append([]nativeCategory{}, engine.categoryOptions[source]...)

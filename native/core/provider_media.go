@@ -65,6 +65,8 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = ai2048SiteBaseURL
 	case source91DJ, sourceRelang:
 		fallback = playletSiteBases[source]
+	case sourceSenlin:
+		fallback = maccmsAPIProfiles[source].siteBase
 	case sourceHuaguo:
 		fallback = huaguoBaseURL
 	case sourceWangguo:
@@ -145,6 +147,9 @@ func providerSourceForURL(raw string) string {
 	case host == "91dj1.com" || host == "www.91dj1.com" ||
 		strings.HasSuffix(host, ".cpcusxhw.cc") || strings.HasSuffix(host, ".qsutaxxc.cc"):
 		return source91DJ
+	case host == "senlinzy.com" || host == "www.senlinzy.com" ||
+		host == "slapibf.com" || host == "beiyong.slapibf.com":
+		return sourceSenlin
 	case host == "relang66.com" || host == "www.relang66.com" ||
 		strings.HasSuffix(host, ".bcumrxvb.cc") || strings.HasSuffix(host, ".hukznunz.cc") ||
 		strings.HasSuffix(host, ".scxsezhs.cc") || strings.HasSuffix(host, ".lseijffl.cc"):
@@ -316,7 +321,7 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	}
 	// 2048AI（2026-12）：详情里存 2048ai-play://<集号> 占位，播放时
 	// 重新拉详情换新鲜的 m3u8 路径再经解码代理改写。
-	if chapter.Source == sourceAI2048 && strings.HasPrefix(chapter.VideoURL, "2048ai-play://") {
+	if chapter.Source == sourceAI2048 && (strings.HasPrefix(chapter.VideoURL, "2048ai-play://") || strings.HasPrefix(chapter.VideoURL, "2048ai-vplay://")) {
 		var err error
 		media, err = d.resolveAI2048Playback(ctx, task)
 		if err != nil {

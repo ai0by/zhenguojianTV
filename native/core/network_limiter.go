@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -62,6 +63,24 @@ func catalogResponseBlockReason(response *http.Response, body []byte) string {
 // 挂上 60 秒退避，密钥发现会连续失败，整个站源直接不可用。
 const catalogBlockReasonInterstitial = "站点返回了入口导航页，当前请求被拦截"
 
+type providerHTTPError struct {
+	host   string
+	status int
+	reason string
+}
+
+func (e *providerHTTPError) Error() string {
+	if e.reason != "" {
+		return fmt.Sprintf("%s HTTP %d：%s", e.host, e.status, e.reason)
+	}
+	return fmt.Sprintf("%s HTTP %d", e.host, e.status)
+}
+
+func isProviderHTTPStatus(err error, status int) bool {
+	var httpErr *providerHTTPError
+	return errors.As(err, &httpErr) && httpErr.status == status
+}
+
 func (d *Downloader) catalogResponseError(request *http.Request, response *http.Response, body []byte) error {
 	reason := catalogResponseBlockReason(response, body)
 	if d.limiter != nil && reason != "" && reason != catalogBlockReasonInterstitial && response.StatusCode >= 200 && response.StatusCode < 300 {
@@ -86,10 +105,7 @@ func (d *Downloader) catalogResponseError(request *http.Request, response *http.
 		}
 		d.limiter.mu.Unlock()
 	}
-	if reason != "" {
-		return fmt.Errorf("%s HTTP %d：%s", host, response.StatusCode, reason)
-	}
-	return fmt.Errorf("%s HTTP %d", host, response.StatusCode)
+	return &providerHTTPError{host: host, status: response.StatusCode, reason: reason}
 }
 
 type requestLimiter struct {

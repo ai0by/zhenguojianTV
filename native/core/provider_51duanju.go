@@ -519,6 +519,9 @@ func (d *Downloader) fetchDuanju51Detail(ctx context.Context, sourceID string) (
 	base := strings.TrimRight(d.providerBaseURL(sourceDuanju51), "/")
 	body, err := d.fetchDuanju51Page(ctx, duanju51DetailPath(sourceID, 1))
 	if err != nil {
+		if errors.Is(err, errProviderAllNotFound) || isProviderHTTPStatus(err, http.StatusNotFound) {
+			return Drama{}, nil, fmt.Errorf("51短剧该剧已下架")
+		}
 		return Drama{}, nil, err
 	}
 	doc := maccmsDocument(body)

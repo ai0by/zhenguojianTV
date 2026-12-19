@@ -206,7 +206,7 @@ func isHuangguoProviderSource(source string) bool {
 	switch canonicalProviderSource(source) {
 	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceDuanju51, sourceYeguo, sourceXiangjiao, sourceCloudFront, sourceEZDMW,
 		sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo, sourceSorani, sourceHema,
-		sourceJinguo, sourceMxdm, sourceJcydm, sourceAI2048, source91DJ, sourceRelang:
+		sourceJinguo, sourceMxdm, sourceJcydm, sourceAI2048, source91DJ, sourceRelang, sourceSenlin:
 		return true
 	default:
 		return false
@@ -259,6 +259,8 @@ func canonicalProviderSource(source string) string {
 		return source91DJ
 	case "relang", "热浪", "热浪短剧", "relang66.com", "www.relang66.com":
 		return sourceRelang
+	case "senlin", "森林", "森林资源", "senlinzy.com", "www.senlinzy.com", "slapibf.com", "beiyong.slapibf.com":
+		return sourceSenlin
 	// 0.8.11：苹果CMS 采集站。名字 / 域名都收进来，局域网同步与旧存档里的
 	// `huaguo:123` 才能正确回落到对应站源。
 	case "huaguo", "花果", "花生", "www.zywest263.com", "zywest263.com":
@@ -690,15 +692,26 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 // 总耗时就是「候选数 × 5 秒」，这正表现为用户说的
 // “点进去一直转圈要转很久”。这里改成并行竞速：
 // 所有候选同时发起，谁先返回有效内容就用谁，最坏耗时约等于单次超时。
+var errProviderAllNotFound = errors.New("全部线路均返回 HTTP 404")
+
+func providerRacePolicy(source string) (timeout time.Duration, waves int) {
+	if canonicalProviderSource(source) == sourceDuanju51 {
+		return 15 * time.Second, 2
+	}
+	return 5 * time.Second, 3
+}
+
 func (d *Downloader) fetchProviderTextRacing(ctx context.Context, rawURL, referer string) (string, error) {
 	candidates := d.providerURLCandidatesDynamic(ctx, rawURL)
 	if len(candidates) <= 1 {
 		return d.fetchProviderText(ctx, rawURL, referer)
 	}
-	// 镜像站本身时通时不通（实测同一秒并发 8 个请求只成功 3 个）。
-	// 单波竞速仍可能恰好全失败，因此失败后并行重试，多波叠加显著提高命中率。
+	// 镜像站本身时通时不通，单波竞速仍可能恰好全失败，因此失败后并行重试。
+	// 51 的 SSR 页面偶发 12~20 秒才回包，单波超时给 15 秒、跑 2 波；
+	// 其余站源保持 5 秒 3 波。全线路一致 404 是内容已下架，不再重试。
+	_, waves := providerRacePolicy(providerSourceForURL(rawURL))
 	var lastErr error
-	for wave := 0; wave < 3; wave++ {
+	for wave := 0; wave < waves; wave++ {
 		if wave > 0 {
 			select {
 			case <-time.After(300 * time.Millisecond):
@@ -709,6 +722,9 @@ func (d *Downloader) fetchProviderTextRacing(ctx context.Context, rawURL, refere
 		body, err := d.raceProviderCandidates(ctx, rawURL, referer, candidates)
 		if err == nil {
 			return body, nil
+		}
+		if errors.Is(err, errProviderAllNotFound) {
+			return "", err
 		}
 		lastErr = err
 	}
@@ -752,7 +768,8 @@ func (d *Downloader) raceProviderCandidates(ctx context.Context, rawURL, referer
 			if direct {
 				targetCtx = context.WithValue(targetCtx, forceDirectKey{}, true)
 			}
-			body, err := d.fetchProviderTextTimeout(targetCtx, rawURL, target, referer, 5*time.Second)
+			timeout, _ := providerRacePolicy(providerSourceForURL(rawURL))
+			body, err := d.fetchProviderTextTimeout(targetCtx, rawURL, target, referer, timeout)
 			results <- raceResult{body: body, err: err}
 		}()
 	}
@@ -781,6 +798,7 @@ func (d *Downloader) raceProviderCandidates(ctx context.Context, rawURL, referer
 		}
 	}
 	var lastErr error
+	notFound := 0
 	for index := 0; index < total; index++ {
 		select {
 		case <-ctx.Done():
@@ -791,10 +809,16 @@ func (d *Downloader) raceProviderCandidates(ctx context.Context, rawURL, referer
 				cancel()
 				return result.body, nil
 			}
+			if isProviderHTTPStatus(result.err, http.StatusNotFound) {
+				notFound++
+			}
 			if result.err != nil && !errors.Is(result.err, context.Canceled) {
 				lastErr = result.err
 			}
 		}
+	}
+	if notFound == total {
+		return "", errProviderAllNotFound
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("黄果来源请求失败：%d 个候选域名均未返回内容", len(candidates))

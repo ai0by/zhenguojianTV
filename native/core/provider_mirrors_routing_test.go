@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -175,5 +176,52 @@ func TestRaceProviderCandidatesStaysDirectWithoutProxy(t *testing.T) {
 	}
 	if proxyHits.Load() != 0 {
 		t.Fatalf("直连模式下代理收到了 %d 次请求", proxyHits.Load())
+	}
+}
+
+func TestProviderRacePolicyDuanju51LongerTimeout(t *testing.T) {
+	timeout, waves := providerRacePolicy(sourceDuanju51)
+	if timeout != 15*time.Second || waves != 2 {
+		t.Fatalf("51 竞速策略 = %v/%d 波，want 15s/2", timeout, waves)
+	}
+	timeout, waves = providerRacePolicy(sourceHuangguoAI)
+	if timeout != 5*time.Second || waves != 3 {
+		t.Fatalf("其他站源竞速策略被改动: %v/%d 波，want 5s/3", timeout, waves)
+	}
+}
+
+func TestRaceProviderCandidatesAllNotFoundFastFail(t *testing.T) {
+	d := newProxyRaceTestDownloader(t, &proxyRouter{mode: "direct"})
+	var hits atomic.Int32
+	// 用 fixture transport 模拟两条线路一致 404。
+	d.client = &http.Client{Transport: sourceFixtureTransport(func(request *http.Request) (*http.Response, error) {
+		hits.Add(1)
+		return sourceFixtureResponse(request, http.StatusNotFound, ""), nil
+	})}
+	start := time.Now()
+	_, err := d.raceProviderCandidates(context.Background(),
+		"https://dq8n1stgzdrm7.cloudfront.net/video/2000/", "",
+		[]string{"https://a.example/video/2000/", "https://b.example/video/2000/"})
+	if !errors.Is(err, errProviderAllNotFound) {
+		t.Fatalf("全线路 404 应返回 errProviderAllNotFound，实际 %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("全线路 404 应快速失败，实际耗时 %v", elapsed)
+	}
+}
+
+func TestRaceProviderCandidatesSingleNotFoundFallsThrough(t *testing.T) {
+	d := newProxyRaceTestDownloader(t, &proxyRouter{mode: "direct"})
+	d.client = &http.Client{Transport: sourceFixtureTransport(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Host == "a.example" {
+			return sourceFixtureResponse(request, http.StatusNotFound, ""), nil
+		}
+		return sourceFixtureResponse(request, http.StatusOK, "<html>ok</html>"), nil
+	})}
+	body, err := d.raceProviderCandidates(context.Background(),
+		"https://dq8n1stgzdrm7.cloudfront.net/video/14194/", "",
+		[]string{"https://a.example/video/14194/", "https://b.example/video/14194/"})
+	if err != nil || !strings.Contains(body, "ok") {
+		t.Fatalf("单线路 404 应换线路成功，body=%q err=%v", body, err)
 	}
 }
