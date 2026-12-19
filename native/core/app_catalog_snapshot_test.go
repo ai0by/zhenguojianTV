@@ -122,10 +122,12 @@ func TestCatalogSnapshotURLUsesShard(t *testing.T) {
 		"https://fastly.jsdelivr.net/gh/ai0by/zhenguojianTV@catalog-s2/sources/x.json.enc"; got != want {
 		t.Fatalf("jsDelivr 分片地址不对：%q", got)
 	}
-	if urls := catalogSnapshotURLs("catalog-s2", "sources/x.json.enc"); len(urls) != 3 ||
+	if urls := catalogSnapshotURLs("catalog-s2", "sources/x.json.enc"); len(urls) != 7 ||
 		!strings.Contains(urls[0], "fastly.jsdelivr.net") ||
 		!strings.Contains(urls[1], "cdn.jsdelivr.net") ||
-		!strings.Contains(urls[2], "gh-proxy.org") {
+		!strings.Contains(urls[2], "gcore.jsdelivr.net") ||
+		!strings.Contains(urls[3], "gh-proxy.org") ||
+		!strings.Contains(urls[6], "gh-proxy.com") {
 		t.Fatalf("下载地址优先级不对：%v", urls)
 	}
 	if got, want := catalogSnapshotURL("catalog-s2", "/sources/x.json.enc", true),
@@ -238,8 +240,8 @@ func TestNativeSyncCatalogSnapshotSeedsCatalog(t *testing.T) {
 	if changed {
 		t.Fatal("同一版快照不该重复灌库")
 	}
-	if delta := atomic.LoadInt32(&hits) - before; delta < 1 || delta > 3 {
-		t.Fatalf("同一版快照只该发 1~3 次索引请求，实际发了 %d 次", delta)
+	if delta := atomic.LoadInt32(&hits) - before; delta < 1 || delta > 7 {
+		t.Fatalf("同一版快照只该发索引请求（每线路一次），实际发了 %d 次", delta)
 	}
 }
 
@@ -324,9 +326,14 @@ func TestNativeSyncCatalogSnapshotRejectsBadChecksum(t *testing.T) {
 	}
 	engine := reopenCatalogEngine(t, t.TempDir(), catalogSnapshotTransport(files, nil))
 
-	changed, err := engine.nativeSyncCatalogSnapshot(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("校验失败不该冒泡成错误：%v", err)
+	// 全部线路校验失败：失败显形，首因必须报上去（不再假装没有新版本）。
+	result, err := engine.syncCatalogSnapshot(context.Background(), nil, false)
+	changed := result.Changed
+	if err == nil || !strings.Contains(err.Error(), "校验失败") {
+		t.Fatalf("全线路校验失败应显形报错，实际 err=%v result=%+v", err, result)
+	}
+	if len(result.Failed) != 1 || result.Failure == "" {
+		t.Fatalf("结果应带失败站源与首因：%+v", result)
 	}
 	if changed {
 		t.Fatal("sha256 不符时不该灌库")
@@ -367,8 +374,8 @@ func TestNativeSyncCatalogSnapshotHonorsAllowedSources(t *testing.T) {
 	if changed {
 		t.Fatal("启用的站源与快照没有交集时不该灌库")
 	}
-	if n := atomic.LoadInt32(&hits); n < 1 || n > 3 {
-		t.Fatalf("只该拉索引（1~3 条线路），实际发了 %d 次请求", n)
+	if n := atomic.LoadInt32(&hits); n < 1 || n > 7 {
+		t.Fatalf("只该拉索引（每线路一次），实际发了 %d 次请求", n)
 	}
 	if len(engine.catalogs[sourceHongguo]) != 0 {
 		t.Fatal("没被启用的站源不该进剧库")
@@ -602,8 +609,11 @@ func TestNativeCatalogSnapshotInfoReadsIndexOnly(t *testing.T) {
 	if info.Counts[sourceHongguo] != 2 || len(info.Sources) != 1 {
 		t.Fatalf("站源条数不对：%+v", info)
 	}
-	if atomic.LoadInt32(&hits) != 1 {
-		t.Fatalf("只该发一次索引请求，实际 %d 次", atomic.LoadInt32(&hits))
+	if n := atomic.LoadInt32(&hits); n < 1 || n > 7 {
+		t.Fatalf("只该发索引请求（每线路一次），实际 %d 次", n)
+	}
+	if info.Route == "" {
+		t.Fatal("信息行应记录 index 来源线路")
 	}
 	// 还没灌过任何快照：页面据此显示"本机有新版本可同步"。
 	if info.AppliedGeneratedAt != "" {
@@ -681,5 +691,112 @@ func TestNativeSyncCatalogSnapshotIgnoresOlderIndex(t *testing.T) {
 	}
 	if len(engine.catalogs[sourceHongguo]) != 0 {
 		t.Fatal("更旧的快照不该写进剧库")
+	}
+}
+
+// 2026-12-19 实测链：index 取最新版（gh-proxy），分片先走 fastly 拿到
+// 上一版文件 sha 对不上。校验必须在 fetch 循环内逐线路重试，换到与
+// index 同版的线路后灌库成功，而不是整轮吞成「没有新版本」。
+func TestNativeSyncCatalogSnapshotRetriesShardAcrossRoutesOnChecksum(t *testing.T) {
+	payload := catalogSnapshotPayloadForTest(t, []nativeDrama{
+		{ID: sourceHongguo + ":a", Source: sourceHongguo, Title: "新版剧"},
+	})
+	stale := catalogSnapshotPayloadForTest(t, []nativeDrama{
+		{ID: sourceHongguo + ":old", Source: sourceHongguo, Title: "旧版剧"},
+	})
+	index := catalogSnapshotIndexForTest(t, payload)
+	transport := sourceFixtureTransport(func(request *http.Request) (*http.Response, error) {
+		if path.Base(request.URL.Path) == "index.json" {
+			return sourceFixtureResponse(request, http.StatusOK, string(index)), nil
+		}
+		// jsDelivr 三线分片缓存还是旧版，gh-proxy 类线路才是新版。
+		if strings.Contains(request.URL.Host, "jsdelivr") {
+			return sourceFixtureResponse(request, http.StatusOK, string(stale)), nil
+		}
+		return sourceFixtureResponse(request, http.StatusOK, string(payload)), nil
+	})
+	engine := reopenCatalogEngine(t, t.TempDir(), transport)
+	result, err := engine.syncCatalogSnapshot(context.Background(), nil, false)
+	if err != nil {
+		t.Fatalf("换线路后应同步成功：%v (%+v)", err, result)
+	}
+	if !result.Changed || len(engine.catalogs[sourceHongguo]) != 1 ||
+		engine.catalogs[sourceHongguo][0].Title != "新版剧" {
+		t.Fatalf("应灌入新版分片：result=%+v items=%+v", result, engine.catalogs[sourceHongguo])
+	}
+}
+
+// 自愈：状态记了已灌、桶却只有零头（2048 停在 357 条那种），同版同步
+// 也必须重灌；桶健康时同版跳过；force 无条件重灌。
+func TestNativeSyncCatalogSnapshotSelfHealsBucketMismatch(t *testing.T) {
+	items := make([]nativeDrama, 0, 20)
+	for i := 0; i < 20; i++ {
+		items = append(items, nativeDrama{
+			ID: sourceHongguo + ":" + strings.Repeat("x", i+1), Source: sourceHongguo, Title: "剧",
+		})
+	}
+	payload := catalogSnapshotPayloadForTest(t, items)
+	sum := sha256.Sum256(payload)
+	index, err := json.Marshal(map[string]any{
+		"version": 1, "generatedAt": "2026-11-02T10:00:00Z", "algorithm": "aes-256-gcm",
+		"sources": map[string]any{sourceHongguo: map[string]any{
+			"file": "sources/" + sourceHongguo + ".json.enc", "shard": "catalog-s1",
+			"sha256": hex.EncodeToString(sum[:]), "count": 20,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shardHits int32
+	transport := sourceFixtureTransport(func(request *http.Request) (*http.Response, error) {
+		if path.Base(request.URL.Path) == "index.json" {
+			return sourceFixtureResponse(request, http.StatusOK, string(index)), nil
+		}
+		atomic.AddInt32(&shardHits, 1)
+		return sourceFixtureResponse(request, http.StatusOK, string(payload)), nil
+	})
+	engine := reopenCatalogEngine(t, t.TempDir(), transport)
+	engine.saveCatalogSnapshotState(catalogSnapshotState{
+		GeneratedAt: "2026-11-02T10:00:00Z",
+		Sources:     []string{sourceHongguo},
+		Assets:      map[string]string{sourceHongguo: hex.EncodeToString(sum[:])},
+	})
+	engine.catalogs[sourceHongguo] = items[:2] // 桶没灌满
+	result, err := engine.syncCatalogSnapshot(context.Background(), nil, false)
+	if err != nil || !result.Changed || len(engine.catalogs[sourceHongguo]) != 20 {
+		t.Fatalf("桶条数对不上应自愈重灌：err=%v result=%+v count=%d", err, result, len(engine.catalogs[sourceHongguo]))
+	}
+	// 桶健康 + sha 一致：跳过，不再下分片。
+	before := atomic.LoadInt32(&shardHits)
+	result, err = engine.syncCatalogSnapshot(context.Background(), nil, false)
+	if err != nil || result.Changed || !result.UpToDate || atomic.LoadInt32(&shardHits) != before {
+		t.Fatalf("已是最新应跳过分片：err=%v result=%+v", err, result)
+	}
+	// force：绕过判定重灌。
+	result, err = engine.syncCatalogSnapshot(context.Background(), nil, true)
+	if err != nil || !result.Changed || atomic.LoadInt32(&shardHits) == before {
+		t.Fatalf("强制同步应重灌：err=%v result=%+v", err, result)
+	}
+}
+
+// 客户端 replace：快照没有的本地残留清掉，仍在的条目保留本地补齐字段。
+func TestNativeSyncCatalogSnapshotReplacesResidue(t *testing.T) {
+	payload := catalogSnapshotPayloadForTest(t, []nativeDrama{
+		{ID: sourceHongguo + ":a", Source: sourceHongguo, Title: "存活剧"},
+	})
+	engine := reopenCatalogEngine(t, t.TempDir(), catalogSnapshotTransport(map[string][]byte{
+		"index.json":                catalogSnapshotIndexForTest(t, payload),
+		sourceHongguo + ".json.enc": payload,
+	}, nil))
+	engine.catalogs[sourceHongguo] = []nativeDrama{
+		{ID: sourceHongguo + ":a", Source: sourceHongguo, Title: "存活剧", Cover: "https://example.invalid/a.jpg"},
+		{ID: sourceHongguo + ":dead", Source: sourceHongguo, Title: "已下架残留"},
+	}
+	if _, err := engine.nativeSyncCatalogSnapshot(context.Background(), nil); err != nil {
+		t.Fatalf("同步失败：%v", err)
+	}
+	items := engine.catalogs[sourceHongguo]
+	if len(items) != 1 || items[0].ID != sourceHongguo+":a" || items[0].Cover == "" {
+		t.Fatalf("残留应清掉且本地字段保留：%+v", items)
 	}
 }

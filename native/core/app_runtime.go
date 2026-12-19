@@ -599,8 +599,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		// 剧集快照（0.8.19）：优先吃仓库 catalog 分支的加密快照，
 		// 冷启动不必等一轮现场抓取。返回 true 表示这次真的灌进了新数据。
 		// `CatalogSources` 是用户当前启用的站源，只下载这些，省流量。
-		changed, err := engine.nativeSyncCatalogSnapshot(ctx, input.CatalogSources)
-		return map[string]bool{"changed": changed}, err
+		// Force = 强制重新同步：绕过版本/sha/条数判定整份重灌。
+		return engine.syncCatalogSnapshot(ctx, input.CatalogSources, input.Force)
 	case "catalogSnapshotInfo":
 		// 剧集快照索引摘要（0.8.20）：只读 index.json，给「同步远程数据源」
 		// 按钮显示远端数据的同步时间与规模，不下载任何站源文件。

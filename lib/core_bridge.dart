@@ -224,8 +224,10 @@ abstract class AppRepository {
   ///
   /// 返回 `true` 表示这次真的灌进了新数据，调用方可以据此刷新首页。
   /// 失败时**不要**当成错误 —— 快照只是加速，抓取链路照旧。
-  Future<bool> syncCatalogSnapshot({List<String> sources = const []}) async =>
-      false;
+  Future<CatalogSnapshotSyncResult> syncCatalogSnapshot({
+    List<String> sources = const [],
+    bool force = false,
+  }) async => const CatalogSnapshotSyncResult();
 
   /// 读远端剧集快照的索引摘要（0.8.20）。
   ///
@@ -1022,12 +1024,17 @@ class NativeRepository extends AppRepository {
       );
 
   @override
-  Future<bool> syncCatalogSnapshot({List<String> sources = const []}) async {
+  Future<CatalogSnapshotSyncResult> syncCatalogSnapshot({
+    List<String> sources = const [],
+    bool force = false,
+  }) async {
     final data = await _call({
       'action': 'syncCatalogSnapshot',
       if (sources.isNotEmpty) 'catalogSources': sources,
+      if (force) 'force': true,
     });
-    final changed = data['changed'] == true;
+    final result = CatalogSnapshotSyncResult.fromJson(data);
+    final changed = result.changed;
     if (changed) {
       // 快照是新的权威目录，旧详情缓存里的分集 / 页面地址可能已经失效。
       // 只清这次同步的站源，避免用户点开旧详情后继续拿旧地址播放。
@@ -1039,7 +1046,7 @@ class NativeRepository extends AppRepository {
         }
       }
     }
-    return changed;
+    return result;
   }
 
   @override

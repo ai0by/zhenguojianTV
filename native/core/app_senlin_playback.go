@@ -2,8 +2,10 @@ package core
 
 import (
 	"context"
+	"log"
 	"strings"
 	"sync"
+	"time"
 )
 
 // 森林资源长视频播放策略（站源级试行）。
@@ -18,12 +20,75 @@ import (
 //     分片（约 48 秒）落盘，隐藏 CDN 每片的高 TTFB；
 //  3. 播放时下载过的分片顺手落盘（见 app_stream.go），拖回去
 //     命中磁盘缓存。总量由分片缓存的 LRU 上限封顶淘汰。
+//
+// rc.3 实测更慢的修正（只留一套向前下载）：mpv 深缓冲
+// （readahead 60 秒）与 Go 窗口预取同时向前拉同一批分片且
+// 无在途去重，重复下载抢聚合带宽。现在向前下载只留 Go
+// 预取（并行聚合吞吐更高、落盘可拖回），mpv 恢复浅缓冲
+// （见 vertical_feed_screen.dart）；代理层 singleflight 让
+// 播放器请求与预取共享同一份下载，seek 取消旧窗口预取，
+// 预取让路播放器在途请求（首帧优先）。
 const (
 	senlinSpliceMarker      = "9622kb"
 	senlinWindowSegments    = 16
 	senlinPrefetchParallel  = 3
 	senlinWindowRefillSlack = 8
+	senlinFetchTimeout      = 45 * time.Second
+	senlinPrefetchYieldMax  = 3 * time.Second
 )
+
+// senlinInflight 是一次在途分片下载（singleflight）。
+// leader 下载完经 senlinFinishFetch 回填 asset/ok 并关闭 done；
+// 等待方（播放器请求或预取）共享结果，失败则回落自行下载。
+type senlinInflight struct {
+	done         chan struct{}
+	ctx          context.Context
+	cancel       context.CancelFunc
+	index        int
+	fromPrefetch bool
+	asset        nativeStreamAsset
+	ok           bool
+}
+
+// senlinPlaybackStats 是诊断计数，日志里看去重是否真在省流量。
+type senlinPlaybackStats struct {
+	prefetchStarted   int
+	prefetchStored    int
+	prefetchCanceled  int
+	dedupHits         int
+	dedupBytesAvoided int64
+}
+
+// senlinBeginFetch 注册或加入一次在途下载。leader=true 表示调用方
+// 负责真正下载并 senlinFinishFetch；否则等待 call.done 共享结果。
+// 预取在排队时就注册，播放器请求排队中的分片也能加入共享。
+func (session *nativeStreamSession) senlinBeginFetch(address string, index int, fromPrefetch bool) (*senlinInflight, bool) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if call, exists := session.inflight[address]; exists {
+		return call, false
+	}
+	ctx, cancel := context.WithTimeout(session.ctx, senlinFetchTimeout)
+	call := &senlinInflight{
+		done: make(chan struct{}), ctx: ctx, cancel: cancel,
+		index: index, fromPrefetch: fromPrefetch,
+	}
+	session.inflight[address] = call
+	return call, true
+}
+
+// senlinFinishFetch 回填 leader 结果并唤醒等待方。
+func (session *nativeStreamSession) senlinFinishFetch(address string, call *senlinInflight, asset nativeStreamAsset, ok bool) {
+	session.mu.Lock()
+	if session.inflight[address] == call {
+		delete(session.inflight, address)
+	}
+	session.mu.Unlock()
+	call.asset = asset
+	call.ok = ok
+	call.cancel()
+	close(call.done)
+}
 
 // stripSenlinSpliceSegments 剔除播放列表里拼接的异源分片。
 //
@@ -82,19 +147,41 @@ func stripSenlinSpliceSegments(body string) string {
 	return strings.Join(output, "\n")
 }
 
+// senlinCancelPrefetchOutside 取消窗口 [keepStart, keepEnd) 之外
+// 的在途预取（seek 后旧窗口、已播过的位置），把带宽让给新窗口
+// 最近的分片。播放器自己发起的下载（fromPrefetch=false）不取消。
+// 调用方须持有 session.mu。
+func (session *nativeStreamSession) senlinCancelPrefetchOutsideLocked(keepStart, keepEnd int) {
+	canceled := 0
+	for _, call := range session.inflight {
+		if call.fromPrefetch && (call.index < keepStart || call.index >= keepEnd) {
+			call.cancel()
+			canceled++
+		}
+	}
+	if canceled > 0 {
+		session.senlinStats.prefetchCanceled += canceled
+		log.Printf("senlin prefetch canceled=%d totalCanceled=%d window=[%d,%d)",
+			canceled, session.senlinStats.prefetchCanceled, keepStart, keepEnd)
+	}
+}
+
 // senlinPrefetchWindow 并行预取 start 之后一个窗口的分片落盘。
 //
-// 播放器请求到第 i 片时调用（i 为当前片，预取 i+1 起）；
-// 播放列表刚下发时以 start=-1 调用，预取开头窗口。
+// 播放器请求到第 i 片时调用（i 为当前片，预取 i+1 起）。
 // 窗口还够用（距窗口尾 > slack）时直接返回，避免每片都触发；
-// seek 到远处时 start 超出旧窗口，自然开新窗口。
-// 在途分片去重，已落盘的跳过；会话释放（离开播放页）即停。
+// seek 到窗口外（前后都算）开新窗口并取消旧窗口在途预取，
+// 优先最近片。目标分片排队时即注册 singleflight 在途表，
+// 播放器请求到同一片共享下载；已在途/已落盘的跳过。
+// worker 下载前让路播放器在途请求（首帧与当前片优先），
+// 最多让 senlinPrefetchYieldMax 防饿死；单片下载带超时。
 func (stream *nativeStreamServer) senlinPrefetchWindow(session *nativeStreamSession, start int) {
 	if stream == nil || session == nil || session.source != sourceSenlin {
 		return
 	}
 	session.mu.Lock()
-	if start+senlinWindowRefillSlack < session.windowEnd {
+	seek := session.windowEnd > 0 && (start < session.windowStart || start >= session.windowEnd)
+	if !seek && start+senlinWindowRefillSlack < session.windowEnd {
 		session.mu.Unlock()
 		return
 	}
@@ -102,64 +189,103 @@ func (stream *nativeStreamServer) senlinPrefetchWindow(session *nativeStreamSess
 	if end > len(session.segments) {
 		end = len(session.segments)
 	}
-	if end > session.windowEnd {
+	if seek {
+		session.windowStart = start
+		session.windowEnd = end
+	} else if end > session.windowEnd {
 		session.windowEnd = end
 	}
-	var targets []string
+	// 已播过与窗口外的预取不再需要，取消让带宽。
+	session.senlinCancelPrefetchOutsideLocked(start, session.windowEnd)
+	type target struct {
+		address string
+		index   int
+		call    *senlinInflight
+	}
+	var targets []target
 	for index := start + 1; index < end; index++ {
 		if index < 0 {
 			continue
 		}
 		address := session.segments[index]
-		if session.prefetching[address] {
+		if _, exists := session.inflight[address]; exists {
 			continue
 		}
-		session.prefetching[address] = true
-		targets = append(targets, address)
+		ctx, cancel := context.WithTimeout(session.ctx, senlinFetchTimeout)
+		call := &senlinInflight{
+			done: make(chan struct{}), ctx: ctx, cancel: cancel,
+			index: index, fromPrefetch: true,
+		}
+		session.inflight[address] = call
+		session.senlinStats.prefetchStarted++
+		targets = append(targets, target{address, index, call})
 	}
 	session.mu.Unlock()
 	if len(targets) == 0 {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithCancel(session.ctx)
-		defer cancel()
-		jobs := make(chan string)
+		jobs := make(chan target)
 		var workers sync.WaitGroup
 		for range senlinPrefetchParallel {
 			workers.Add(1)
 			go func() {
 				defer workers.Done()
-				for address := range jobs {
-					func() {
-						defer func() {
-							session.mu.Lock()
-							delete(session.prefetching, address)
-							session.mu.Unlock()
-						}()
-						if stream.media.has(address) {
-							return
-						}
-						asset, _, ok := stream.nativeFetchFull(ctx, session, nativeStreamAsset{address: address})
-						if !ok {
-							return
-						}
-						asset.source = sourceSenlin
-						stream.media.store(asset)
-					}()
+				for job := range jobs {
+					stream.senlinPrefetchOne(session, job.address, job.index, job.call)
 				}
 			}()
 		}
-		for _, address := range targets {
+		for _, job := range targets {
 			select {
-			case jobs <- address:
-			case <-ctx.Done():
-				close(jobs)
-				workers.Wait()
-				return
+			case jobs <- job:
+			case <-session.ctx.Done():
+				// 会话结束：未派发的在途注册要收尾，免得等待方挂死。
+				session.senlinFinishFetch(job.address, job.call, nativeStreamAsset{}, false)
 			}
 		}
 		close(jobs)
 		workers.Wait()
 	}()
+}
+
+// senlinPrefetchOne 执行一个预取目标：让路、查缓存、下载落盘、
+// 回填 singleflight。被 seek 取消或已落盘时以 ok=false/true
+// 收尾，等待的播放器请求据此共享或回落自行下载。
+func (stream *nativeStreamServer) senlinPrefetchOne(session *nativeStreamSession, address string, index int, call *senlinInflight) {
+	// 让路播放器在途请求：当前片/首帧先下完，预取再跟上。
+	yieldDeadline := time.Now().Add(senlinPrefetchYieldMax)
+	for {
+		session.mu.Lock()
+		active := session.serveActive - session.senlinWaiters
+		session.mu.Unlock()
+		if active == 0 || time.Now().After(yieldDeadline) {
+			break
+		}
+		select {
+		case <-call.ctx.Done():
+			session.senlinFinishFetch(address, call, nativeStreamAsset{}, false)
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if call.ctx.Err() != nil {
+		session.senlinFinishFetch(address, call, nativeStreamAsset{}, false)
+		return
+	}
+	if cached, ok := stream.media.load(address); ok {
+		session.senlinFinishFetch(address, call, cached, true)
+		return
+	}
+	asset, _, ok := stream.nativeFetchFull(call.ctx, session, nativeStreamAsset{address: address})
+	if !ok {
+		session.senlinFinishFetch(address, call, nativeStreamAsset{}, false)
+		return
+	}
+	asset.source = sourceSenlin
+	stream.media.store(asset)
+	session.mu.Lock()
+	session.senlinStats.prefetchStored++
+	session.mu.Unlock()
+	session.senlinFinishFetch(address, call, asset, true)
 }

@@ -189,7 +189,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
   ///
   /// `only` 非空时只同步那一个站源 —— 传下去的 `catalogSources` 会与原生的
   /// 可用站源求交集，原生据此只下载这一份文件；其余站源已灌过的记录保留不变。
-  Future<void> _syncSnapshot({SourceSite? only}) async {
+  Future<void> _syncSnapshot({SourceSite? only, bool force = false}) async {
     if (_snapshotAnyBusy) return;
     final epoch = widget.store.profileEpoch;
     final sources = only == null
@@ -204,23 +204,37 @@ class _SourcesScreenState extends State<SourcesScreen> {
       _snapshotError = '';
     });
     try {
-      final changed = await widget.repository.syncCatalogSnapshot(
+      final result = await widget.repository.syncCatalogSnapshot(
         sources: sources,
+        force: force,
       );
       if (!mounted || epoch != widget.store.profileEpoch) return;
-      if (changed) widget.repository.catalogUpdates.markSnapshotSynced();
+      if (result.changed) {
+        widget.repository.catalogUpdates.markSnapshotSynced();
+      }
       await _loadSnapshot();
       if (!mounted || epoch != widget.store.profileEpoch) return;
       await _refresh();
       if (!mounted) return;
       final info = _snapshot;
       final String message;
-      if (only == null) {
-        message = changed
+      if (result.failed.isNotEmpty && result.updated.isEmpty) {
+        // 全部失败：报具体原因，不再假装「没有新版本」。
+        message = only == null
+            ? '远端剧集同步失败：${result.failure}'
+            : '「${only.name}」同步失败：${result.failure}';
+      } else if (result.failed.isNotEmpty) {
+        message =
+            '已同步 ${result.updated.length} 个站源，'
+            '${result.failed.length} 个失败：${result.failure}';
+      } else if (only == null) {
+        message = result.changed
             ? '已同步远端剧集：${info?.total ?? 0} 部'
-            : '远端剧集没有新版本';
+            : '远端剧集已是最新';
       } else {
-        message = changed ? '已同步「${only.name}」远端剧集' : '「${only.name}」远端剧集没有新版本';
+        message = result.changed
+            ? '已同步「${only.name}」远端剧集'
+            : '「${only.name}」远端剧集已是最新';
       }
       ScaffoldMessenger.of(
         context,
@@ -579,6 +593,28 @@ class _SourcesScreenState extends State<SourcesScreen> {
                                     _snapshotBusy ? '同步中…' : '同步远程数据源',
                                   ),
                                 ),
+                              if (television)
+                                _tvAction(
+                                  key: const ValueKey(
+                                    'force-sync-catalog-snapshot',
+                                  ),
+                                  label: '强制重新同步',
+                                  icon: Icons.restart_alt_rounded,
+                                  onPressed: _snapshotAnyBusy
+                                      ? null
+                                      : () => _syncSnapshot(force: true),
+                                )
+                              else
+                                TextButton.icon(
+                                  key: const ValueKey(
+                                    'force-sync-catalog-snapshot',
+                                  ),
+                                  onPressed: _snapshotAnyBusy
+                                      ? null
+                                      : () => _syncSnapshot(force: true),
+                                  icon: const Icon(Icons.restart_alt_rounded),
+                                  label: const Text('强制重新同步'),
+                                ),
                             ],
                           ),
                           const SizedBox(height: 10),
@@ -647,7 +683,8 @@ class _SourcesScreenState extends State<SourcesScreen> {
       final state = info.upToDate ? '本机已同步' : '本机有新版本可同步';
       text =
           '远端站源数据：${sourceTimestamp(info.generatedAt)} · '
-          '${info.sourceCount} 个站源 / ${info.total} 部 · $state';
+          '${info.sourceCount} 个站源 / ${info.total} 部 · $state'
+          '${info.route.isEmpty ? '' : ' · ${info.route} 线路'}';
     }
     final failed = _snapshotError.isNotEmpty;
     return Row(

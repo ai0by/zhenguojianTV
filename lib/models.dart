@@ -303,6 +303,7 @@ class CatalogSnapshotInfo {
     this.appliedAt,
     this.appliedGeneratedAt,
     this.counts = const {},
+    this.route = '',
   });
 
   /// 远端这一版快照的生成时间。内容没变时不会前进（CI 会沿用上一版时间）。
@@ -316,6 +317,9 @@ class CatalogSnapshotInfo {
 
   /// 各站源在快照里的条数（已按这份构建可用的站源过滤）。
   final Map<String, int> counts;
+
+  /// 这份 index 实际来自哪条线路（多线路取最新时记录），排查缓存滞后用。
+  final String route;
 
   int get total => counts.values.fold(0, (sum, count) => sum + count);
 
@@ -340,6 +344,7 @@ class CatalogSnapshotInfo {
       appliedAt: parse(json['appliedAt']),
       appliedGeneratedAt: parse(json['appliedGeneratedAt']),
       counts: counts,
+      route: json['route'] as String? ?? '',
     );
   }
 }
@@ -691,5 +696,39 @@ List<Map<String, dynamic>> readJsonList(String? value) {
         .toList();
   } catch (_) {
     return [];
+  }
+}
+
+/// 一轮远端快照同步的结果。失败必须显形：区分已是最新 / 部分失败 /
+/// 全部失败，不再统一报「没有新版本」掩盖下载或校验失败。
+class CatalogSnapshotSyncResult {
+  const CatalogSnapshotSyncResult({
+    this.changed = false,
+    this.upToDate = false,
+    this.updated = const [],
+    this.failed = const [],
+    this.failure = '',
+    this.route = '',
+  });
+
+  final bool changed;
+  final bool upToDate;
+  final List<String> updated;
+  final List<String> failed;
+  final String failure;
+  final String route;
+
+  factory CatalogSnapshotSyncResult.fromJson(Map<String, dynamic> json) {
+    List<String> strings(Object? value) => value is List
+        ? [for (final item in value) if (item is String) item]
+        : const [];
+    return CatalogSnapshotSyncResult(
+      changed: json['changed'] == true,
+      upToDate: json['upToDate'] == true,
+      updated: strings(json['updated']),
+      failed: strings(json['failed']),
+      failure: json['failure'] as String? ?? '',
+      route: json['route'] as String? ?? '',
+    );
   }
 }

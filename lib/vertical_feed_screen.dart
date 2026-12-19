@@ -4445,9 +4445,11 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       );
       _configuredPlanSignature = signature;
     }
-    // 森林资源是单集长视频（可达 3 小时）：深缓冲对齐网页 hls.js 的
-    // 约 30 秒向前缓冲，抗其 CDN 每片的高 TTFB 抖动；其余站源保持
-    // 短剧的浅缓冲。站源切换时静态组要按新策略重下发。
+    // 森林资源是单集长视频（可达 3 小时）。rc.3 深缓冲（readahead
+    // 60 秒）与 Go 代理窗口预取同时向前拉同一批分片、无在途去重，
+    // 重复下载抢带宽，实测更慢。现在只留一套向前下载：Go 预取
+    // （并行聚合吞吐更高、落盘可拖回、代理层 singleflight 去重），
+    // mpv 只留 15 秒浅缓冲抗抖动。站源切换时静态组按新策略重下发。
     final longVideo = widget.drama.source == 'senlin';
     if (_playerConfigured &&
         _configuredSoftwareDecode == _softwareDecode &&
@@ -4489,10 +4491,10 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     for (final entry in (longVideo
             ? {
                 'cache-on-disk': 'no',
-                'stream-buffer-size': _television ? '4194304' : '8388608',
-                'cache-secs': _television ? '30' : '60',
-                'demuxer-readahead-secs': _television ? '30' : '60',
-                'demuxer-max-bytes': _television ? '33554432' : '67108864',
+                'stream-buffer-size': _television ? '2097152' : '4194304',
+                'cache-secs': _television ? '12' : '15',
+                'demuxer-readahead-secs': _television ? '12' : '15',
+                'demuxer-max-bytes': '33554432',
               }
             : const {
                 'cache-on-disk': 'no',

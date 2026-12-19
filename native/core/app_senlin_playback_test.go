@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -265,5 +266,229 @@ func TestSenlinLongPlaybackLiveSample(t *testing.T) {
 			t.Fatalf("live segment %d empty", index)
 		}
 		t.Logf("live segment %d bytes=%d", index, len(body))
+	}
+
+	// 代理路径真网去重：请求首片触发窗口预取，紧接着请求窗口内
+	// 分片应加入在途预取共享下载（dedupHits>=1），而不是重复拉。
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := newNativeStreamServer(engine.downloader, engine.mediaCache())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.server.Close()
+	address, token := stream.nativeOpen(providerMedia{
+		URL: playURL, Playlist: playlist,
+		Referer: "https://senlinzy.com/", Source: sourceSenlin,
+	})
+	defer stream.nativeRelease(token)
+	proxyGet := func(target string) []byte {
+		response, err := http.Get(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != http.StatusOK || len(body) == 0 {
+			t.Fatalf("proxy GET %s -> %d %v", target, response.StatusCode, err)
+		}
+		return body
+	}
+	var proxySegments []string
+	for _, line := range strings.Split(string(proxyGet(address)), "\n") {
+		if strings.HasPrefix(line, "http://") {
+			proxySegments = append(proxySegments, strings.TrimSpace(line))
+		}
+	}
+	if len(proxySegments) < 10 {
+		t.Fatalf("proxy playlist segments=%d", len(proxySegments))
+	}
+	proxyGet(proxySegments[0])
+	joined := proxyGet(proxySegments[2])
+	stream.mu.Lock()
+	session := stream.sessions[token]
+	stream.mu.Unlock()
+	session.mu.Lock()
+	stats := session.senlinStats
+	session.mu.Unlock()
+	t.Logf("live dedup stats=%+v joinedBytes=%d", stats, len(joined))
+	if stats.dedupHits < 1 {
+		t.Fatalf("live serve did not join in-flight prefetch: %+v", stats)
+	}
+}
+
+// singleflight 去重：播放器请求到正在预取的分片时共享同一份下载，
+// 上游只被请求一次，诊断计数记 dedupHits。
+func TestSenlinSingleflightServeJoinsPrefetch(t *testing.T) {
+	var playlist strings.Builder
+	playlist.WriteString("#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n")
+	for index := 0; index < 40; index++ {
+		fmt.Fprintf(&playlist, "#EXTINF:3,\nseg%d.ts\n", index)
+	}
+	playlist.WriteString("#EXT-X-ENDLIST\n")
+
+	var mu sync.Mutex
+	hits := map[string]int{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		mu.Lock()
+		hits[request.URL.Path]++
+		mu.Unlock()
+		if request.URL.Path != "/seg0.ts" {
+			time.Sleep(400 * time.Millisecond)
+		}
+		writer.Header().Set("Content-Type", "video/mp2t")
+		_, _ = io.WriteString(writer, "body"+request.URL.Path)
+	}))
+	defer upstream.Close()
+
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := newNativeStreamServer(engine.downloader, engine.mediaCache())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.server.Close()
+	address, token := stream.nativeOpen(providerMedia{
+		URL: upstream.URL + "/index.m3u8", Playlist: playlist.String(),
+		Referer: "https://senlinzy.com/", Source: sourceSenlin,
+	})
+	defer stream.nativeRelease(token)
+
+	response, err := http.Get(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	var segments []string
+	for _, line := range strings.Split(string(body), "\n") {
+		if strings.HasPrefix(line, "http://") {
+			segments = append(segments, strings.TrimSpace(line))
+		}
+	}
+	if len(segments) != 40 {
+		t.Fatalf("expected 40 segments, got %d", len(segments))
+	}
+	// 请求第一片触发窗口预取（seg1..16 在途，400ms/片）。
+	first, err := http.Get(segments[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(first.Body)
+	first.Body.Close()
+	// 紧接着请求窗口内的 seg3：应加入在途预取共享下载。
+	joined, err := http.Get(segments[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := io.ReadAll(joined.Body)
+	joined.Body.Close()
+	if string(payload) != "body/seg3.ts" {
+		t.Fatalf("unexpected joined segment body %q", payload)
+	}
+	mu.Lock()
+	seg3Hits := hits["/seg3.ts"]
+	mu.Unlock()
+	if seg3Hits != 1 {
+		t.Fatalf("seg3 downloaded %d times, want exactly 1 (singleflight)", seg3Hits)
+	}
+	stream.mu.Lock()
+	session := stream.sessions[token]
+	stream.mu.Unlock()
+	session.mu.Lock()
+	stats := session.senlinStats
+	session.mu.Unlock()
+	if stats.dedupHits < 1 || stats.dedupBytesAvoided == 0 {
+		t.Fatalf("dedup stats not recorded: %+v", stats)
+	}
+}
+
+// seek 取消旧窗口：旧窗口在途预取被取消、不落盘，新窗口正常预取。
+func TestSenlinSeekCancelsOldWindowPrefetch(t *testing.T) {
+	var playlist strings.Builder
+	playlist.WriteString("#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n")
+	for index := 0; index < 60; index++ {
+		fmt.Fprintf(&playlist, "#EXTINF:3,\nseg%d.ts\n", index)
+	}
+	playlist.WriteString("#EXT-X-ENDLIST\n")
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/seg0.ts" && request.URL.Path != "/seg40.ts" {
+			select {
+			case <-time.After(800 * time.Millisecond):
+			case <-request.Context().Done():
+				return
+			}
+		}
+		writer.Header().Set("Content-Type", "video/mp2t")
+		_, _ = io.WriteString(writer, "body"+request.URL.Path)
+	}))
+	defer upstream.Close()
+
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := newNativeStreamServer(engine.downloader, engine.mediaCache())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.server.Close()
+	address, token := stream.nativeOpen(providerMedia{
+		URL: upstream.URL + "/index.m3u8", Playlist: playlist.String(),
+		Referer: "https://senlinzy.com/", Source: sourceSenlin,
+	})
+	defer stream.nativeRelease(token)
+
+	response, err := http.Get(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	var segments []string
+	for _, line := range strings.Split(string(body), "\n") {
+		if strings.HasPrefix(line, "http://") {
+			segments = append(segments, strings.TrimSpace(line))
+		}
+	}
+	first, err := http.Get(segments[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(first.Body)
+	first.Body.Close()
+	// 等旧窗口预取真正开跑，再 seek 到 seg40。
+	time.Sleep(200 * time.Millisecond)
+	seek, err := http.Get(segments[40])
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(seek.Body)
+	seek.Body.Close()
+
+	stream.mu.Lock()
+	session := stream.sessions[token]
+	stream.mu.Unlock()
+	session.mu.Lock()
+	canceled := session.senlinStats.prefetchCanceled
+	session.mu.Unlock()
+	if canceled == 0 {
+		t.Fatal("seek did not cancel old window prefetch")
+	}
+	// 新窗口应预取到 seg56；旧窗口 seg5 不应落盘。
+	deadline := time.Now().Add(15 * time.Second)
+	for !engine.mediaCache().has(upstream.URL + "/seg56.ts") {
+		if time.Now().After(deadline) {
+			t.Fatal("new window prefetch did not reach seg56")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if engine.mediaCache().has(upstream.URL + "/seg5.ts") {
+		t.Fatal("canceled old-window segment seg5 was stored")
 	}
 }

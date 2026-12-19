@@ -41,6 +41,7 @@ const (
 	// 两边都失败再走 gh-proxy 代理 raw.githubusercontent。
 	catalogSnapshotFastlyBase = "https://fastly.jsdelivr.net/gh/ai0by/zhenguojianTV@"
 	catalogSnapshotCDNBase    = "https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@"
+	catalogSnapshotGcoreBase  = "https://gcore.jsdelivr.net/gh/ai0by/zhenguojianTV@"
 	catalogSnapshotIndexURL   = catalogSnapshotFastlyBase + catalogSnapshotIndexBranch + "/index.json"
 	// 兜底：加速站代理 raw.githubusercontent。分支名由 catalogSnapshotURLs 拼上。
 	catalogSnapshotMirrorBase = "https://gh-proxy.org/https://raw.githubusercontent.com/ai0by/zhenguojianTV/"
@@ -51,6 +52,8 @@ const (
 	// 20 秒意味着要 550KB/s，手机流量下必然失败 —— 那时候的表现是「同步了
 	// 但网果还是空的」。90 秒对应 128KB/s，弱网也能过。
 	catalogSnapshotTimeout = 90 * time.Second
+	// index 只有几 KB，多线路并行短超时取最新，避免一条挂死拖满预算。
+	catalogSnapshotIndexTimeout = 15 * time.Second
 	// 整轮同步超时。十几个站源、大的单个十几 MB，逐个下载；这个动作是用户
 	// 手动点的，慢一点可以接受，但要给足预算，别让最后一个站源永远轮不到。
 	catalogSnapshotTotalTimeout = 400 * time.Second
@@ -91,6 +94,20 @@ type catalogSnapshotState struct {
 	GeneratedAt string    `json:"generatedAt"`
 	AppliedAt   time.Time `json:"appliedAt"`
 	Sources     []string  `json:"sources"`
+	// Assets 记录每个站源已灌文件的 sha256：新版 index 里 sha 没变的站源
+	// 不必重下；老状态文件没有这个字段，首次同步后补齐。
+	Assets map[string]string `json:"assets,omitempty"`
+}
+
+// nativeCatalogSnapshotSyncResult 是一轮同步的结果（失败必须显形，不能再
+// 用「没有新版本」掩盖下载/校验失败）。
+type nativeCatalogSnapshotSyncResult struct {
+	Changed  bool     `json:"changed"`
+	UpToDate bool     `json:"upToDate"`
+	Updated  []string `json:"updated,omitempty"`
+	Failed   []string `json:"failed,omitempty"`
+	Failure  string   `json:"failure,omitempty"`
+	Route    string   `json:"route,omitempty"`
 }
 
 // nativeCatalogSnapshotInfo 是「同步远程数据源」按钮要显示的那点信息（0.8.20）。
@@ -108,6 +125,8 @@ type nativeCatalogSnapshotInfo struct {
 	AppliedGeneratedAt string         `json:"appliedGeneratedAt"`
 	Counts             map[string]int `json:"counts"`
 	Sources            []string       `json:"sources"`
+	// Route 是这份 index 实际来自哪条线路（多线路取最新时记录）。
+	Route string `json:"route,omitempty"`
 }
 
 // nativeCatalogSnapshotInfo 读远端索引，返回给站源管理页做提示。
@@ -116,16 +135,11 @@ func (engine *nativeEngine) nativeCatalogSnapshotInfo(ctx context.Context) (nati
 	// 各 20 秒，这里给 45 秒总预算（Dart 侧 `_call` 给 55 秒）。
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	body, err := engine.fetchCatalogSnapshot(ctx, catalogSnapshotIndexBranch, "index.json", catalogSnapshotMaxIndex)
+	// 与同步判定用同一份「多线路取最新」的 index，避免信息行显示旧版、
+	// 同步却按新版判定（或反过来），误导排查。
+	index, route, err := engine.fetchCatalogSnapshotIndex(ctx)
 	if err != nil {
 		return nativeCatalogSnapshotInfo{}, err
-	}
-	var index catalogSnapshotIndex
-	if err := json.Unmarshal(body, &index); err != nil {
-		return nativeCatalogSnapshotInfo{}, errors.New("剧集快照索引无效")
-	}
-	if index.Version < 1 || index.GeneratedAt == "" || len(index.Sources) == 0 {
-		return nativeCatalogSnapshotInfo{}, errors.New("剧集快照索引不完整")
 	}
 	counts := make(map[string]int, len(index.Sources))
 	sources := make([]string, 0, len(index.Sources))
@@ -148,6 +162,7 @@ func (engine *nativeEngine) nativeCatalogSnapshotInfo(ctx context.Context) (nati
 		AppliedGeneratedAt: applied.GeneratedAt,
 		Counts:             counts,
 		Sources:            sources,
+		Route:              route,
 	}
 	if !applied.AppliedAt.IsZero() {
 		info.AppliedAt = applied.AppliedAt.UTC().Format(time.RFC3339)
@@ -202,27 +217,82 @@ func CatalogSnapshotSources() []string {
 // branch 为空时回落到旧的 catalog 分支：老索引没有 shard 字段，旧版快照
 // 文件也还在那个分支上。新索引的每个站源条目都带 shard，jsDelivr 因此只
 // 需要处理一个小于 50MB 的分支，不会再整包 403。
-func catalogSnapshotURLs(branch, file string) []string {
+// catalogSnapshotRoute 是一条快照下载线路。index 与分片必须能对上版本：
+// 记录 index 来自哪条线路，分片优先走同一条（同源优先），校验失败再换线。
+type catalogSnapshotRoute struct {
+	Name string
+	Base string
+	// Mirror 为 true 时 Base 是 gh-proxy 类代理，路径不带 jsDelivr 的 @。
+	Mirror bool
+}
+
+func catalogSnapshotRoutes() []catalogSnapshotRoute {
+	return []catalogSnapshotRoute{
+		{Name: "fastly", Base: catalogSnapshotFastlyBase},
+		{Name: "cdn", Base: catalogSnapshotCDNBase},
+		{Name: "gcore", Base: catalogSnapshotGcoreBase},
+		{Name: "gh-proxy", Base: catalogSnapshotMirrorBase, Mirror: true},
+		{Name: "gh-proxy-v6", Base: "https://v6.gh-proxy.org/https://raw.githubusercontent.com/ai0by/zhenguojianTV/", Mirror: true},
+		{Name: "gh-proxy-v4", Base: "https://v4.gh-proxy.org/https://raw.githubusercontent.com/ai0by/zhenguojianTV/", Mirror: true},
+		{Name: "gh-proxy-com", Base: "https://gh-proxy.com/https://raw.githubusercontent.com/ai0by/zhenguojianTV/", Mirror: true},
+	}
+}
+
+func (route catalogSnapshotRoute) url(branch, file string) string {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
 		branch = catalogSnapshotLegacyBranch
 	}
 	file = strings.TrimPrefix(strings.TrimSpace(file), "/")
-	path := branch + "/" + file
-	return []string{
-		catalogSnapshotFastlyBase + path,
-		catalogSnapshotCDNBase + path,
-		catalogSnapshotMirrorBase + path,
-	}
+	return route.Base + branch + "/" + file
 }
 
-// catalogSnapshotURL 保留单地址形式，便于单测断言；mirror=true 取最后一个兜底。
-func catalogSnapshotURL(branch, file string, mirror bool) string {
-	urls := catalogSnapshotURLs(branch, file)
-	if mirror {
-		return urls[len(urls)-1]
+// orderedCatalogSnapshotRoutes 把 prefer 线路排到最前（分片与 index 同源优先）。
+func catalogSnapshotRoutePriority(name string) int {
+	for index, route := range catalogSnapshotRoutes() {
+		if route.Name == name {
+			return index
+		}
 	}
-	return urls[0]
+	return len(catalogSnapshotRoutes())
+}
+
+func orderedCatalogSnapshotRoutes(prefer string) []catalogSnapshotRoute {
+	routes := catalogSnapshotRoutes()
+	if prefer == "" {
+		return routes
+	}
+	ordered := make([]catalogSnapshotRoute, 0, len(routes))
+	for _, route := range routes {
+		if route.Name == prefer {
+			ordered = append(ordered, route)
+		}
+	}
+	for _, route := range routes {
+		if route.Name != prefer {
+			ordered = append(ordered, route)
+		}
+	}
+	return ordered
+}
+
+func catalogSnapshotURLs(branch, file string) []string {
+	routes := catalogSnapshotRoutes()
+	urls := make([]string, 0, len(routes))
+	for _, route := range routes {
+		urls = append(urls, route.url(branch, file))
+	}
+	return urls
+}
+
+// catalogSnapshotURL 保留单地址形式，便于单测断言；mirror=true 取 gh-proxy 兜底。
+func catalogSnapshotURL(branch, file string, mirror bool) string {
+	for _, route := range catalogSnapshotRoutes() {
+		if route.Mirror == mirror {
+			return route.url(branch, file)
+		}
+	}
+	return catalogSnapshotRoutes()[0].url(branch, file)
 }
 
 func (engine *nativeEngine) catalogSnapshotPath(name string) string {
@@ -247,28 +317,6 @@ func (engine *nativeEngine) saveCatalogSnapshotState(state catalogSnapshotState)
 	_ = writeNativeCacheFile(engine.catalogSnapshotPath(catalogSnapshotStateName), body)
 }
 
-// fetchCatalogSnapshot 拉一段快照内容（fastly → cdn → 加速站，逐个兜底）。
-func (engine *nativeEngine) fetchCatalogSnapshot(ctx context.Context, branch, file string, limit int64) ([]byte, error) {
-	var lastErr error
-	for _, url := range catalogSnapshotURLs(branch, file) {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		// 每个请求单独限时：整轮预算 400 秒，但单个文件不该拖满整轮。
-		reqCtx, cancel := context.WithTimeout(ctx, catalogSnapshotTimeout)
-		body, err := engine.fetchCatalogSnapshotOnce(reqCtx, url, limit)
-		cancel()
-		if err == nil {
-			return body, nil
-		}
-		lastErr = err
-	}
-	if lastErr == nil {
-		lastErr = errors.New("剧集快照下载失败")
-	}
-	return nil, lastErr
-}
-
 // fetchCatalogSnapshotIndex 在多条 CDN 之间挑**最新**的一份 index.json。
 //
 // 为什么不能"谁先回包就用谁"（0.8.43 实测）：
@@ -280,44 +328,110 @@ func (engine *nativeEngine) fetchCatalogSnapshot(ctx context.Context, branch, fi
 //
 // 索引只有几 KB，多打两三个请求的代价可以忽略；取 generatedAt 最大的那一份，
 // 就能绕开任意单条 CDN 的缓存滞后。
-func (engine *nativeEngine) fetchCatalogSnapshotIndex(ctx context.Context) ([]byte, catalogSnapshotIndex, error) {
+func (engine *nativeEngine) fetchCatalogSnapshotIndex(ctx context.Context) (catalogSnapshotIndex, string, error) {
+	type outcome struct {
+		index catalogSnapshotIndex
+		route string
+		err   error
+	}
+	routes := catalogSnapshotRoutes()
+	results := make(chan outcome, len(routes))
+	for _, route := range routes {
+		go func(route catalogSnapshotRoute) {
+			reqCtx, cancel := context.WithTimeout(ctx, catalogSnapshotIndexTimeout)
+			defer cancel()
+			body, err := engine.fetchCatalogSnapshotOnce(reqCtx, route.url(catalogSnapshotIndexBranch, "index.json"), catalogSnapshotMaxIndex)
+			if err != nil {
+				results <- outcome{route: route.Name, err: err}
+				return
+			}
+			var index catalogSnapshotIndex
+			if err := json.Unmarshal(body, &index); err != nil {
+				results <- outcome{route: route.Name, err: err}
+				return
+			}
+			if index.Version < 1 || index.GeneratedAt == "" || len(index.Sources) == 0 {
+				results <- outcome{route: route.Name, err: errors.New("剧集快照索引不完整")}
+				return
+			}
+			results <- outcome{index: index, route: route.Name}
+		}(route)
+	}
 	var (
-		best     catalogSnapshotIndex
-		bestBody []byte
-		lastErr  error
+		best      catalogSnapshotIndex
+		bestRoute string
+		lastErr   error
 	)
-	for _, url := range catalogSnapshotURLs(catalogSnapshotIndexBranch, "index.json") {
-		if ctx.Err() != nil {
-			return nil, best, ctx.Err()
-		}
-		reqCtx, cancel := context.WithTimeout(ctx, catalogSnapshotTimeout)
-		body, err := engine.fetchCatalogSnapshotOnce(reqCtx, url, catalogSnapshotMaxIndex)
-		cancel()
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		var index catalogSnapshotIndex
-		if err := json.Unmarshal(body, &index); err != nil {
-			lastErr = err
-			continue
-		}
-		if index.Version < 1 || index.GeneratedAt == "" || len(index.Sources) == 0 {
-			lastErr = errors.New("剧集快照索引不完整")
+	for range routes {
+		got := <-results
+		if got.err != nil {
+			lastErr = got.err
 			continue
 		}
 		// RFC3339 字符串按字典序比较即时间序，不引入额外解析。
-		if bestBody == nil || index.GeneratedAt > best.GeneratedAt {
-			best, bestBody = index, body
+		// 同版时按线路优先级定胜负（并行到达顺序不定，结果必须确定）。
+		if bestRoute == "" || got.index.GeneratedAt > best.GeneratedAt ||
+			(got.index.GeneratedAt == best.GeneratedAt &&
+				catalogSnapshotRoutePriority(got.route) < catalogSnapshotRoutePriority(bestRoute)) {
+			best, bestRoute = got.index, got.route
 		}
 	}
-	if bestBody == nil {
+	if bestRoute == "" {
 		if lastErr == nil {
 			lastErr = errors.New("剧集快照索引下载失败")
 		}
-		return nil, best, lastErr
+		return best, "", lastErr
 	}
-	return bestBody, best, nil
+	return best, bestRoute, nil
+}
+
+// fetchCatalogSnapshotPayload 下载一个站源分片并在 fetch 循环内完成校验：
+// 逐线路下载 → 验 sha256 → 解密 → 解析，任一步失败就换下一条线路。
+//
+// 旧实现「首个 HTTP 200 即停、拿到后再校验」在 index 与分片跨线路版本
+// 不一致时必然失败（index 取最新、分片先走 fastly 拿到另一版文件，sha
+// 对不上又不换线），整轮同步被吞成「没有新版本」——2026-12-19 用户实测
+// 2048 停在 357 条就是这条链。prefer 是 index 来源线路，同源优先。
+func (engine *nativeEngine) fetchCatalogSnapshotPayload(ctx context.Context, asset catalogSnapshotAsset, prefer string) (catalogSnapshotPayload, error) {
+	var lastErr error
+	for _, route := range orderedCatalogSnapshotRoutes(prefer) {
+		if ctx.Err() != nil {
+			return catalogSnapshotPayload{}, ctx.Err()
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, catalogSnapshotTimeout)
+		raw, err := engine.fetchCatalogSnapshotOnce(reqCtx, route.url(asset.Shard, asset.File), catalogSnapshotMaxFile)
+		cancel()
+		if err != nil {
+			lastErr = fmt.Errorf("%s 线路：%w", route.Name, err)
+			continue
+		}
+		if asset.SHA256 != "" {
+			sum := sha256.Sum256(raw)
+			if !strings.EqualFold(hex.EncodeToString(sum[:]), asset.SHA256) {
+				lastErr = fmt.Errorf("%s 线路：剧集快照校验失败", route.Name)
+				continue
+			}
+		}
+		plain, err := decryptCatalogSnapshot(raw)
+		if err != nil {
+			lastErr = fmt.Errorf("%s 线路：%w", route.Name, err)
+			continue
+		}
+		var payload catalogSnapshotPayload
+		if err := json.Unmarshal(plain, &payload); err != nil {
+			lastErr = fmt.Errorf("%s 线路：剧集快照内容无法解析", route.Name)
+			continue
+		}
+		if len(payload.Items) == 0 {
+			lastErr = fmt.Errorf("%s 线路：剧集快照为空", route.Name)
+			continue
+		}
+		return payload, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("剧集快照下载失败")
+	}
+	return catalogSnapshotPayload{}, lastErr
 }
 
 func (engine *nativeEngine) fetchCatalogSnapshotOnce(ctx context.Context, url string, limit int64) ([]byte, error) {
@@ -381,18 +495,41 @@ func decryptCatalogSnapshot(data []byte) ([]byte, error) {
 // 返回是否真的灌进了新数据。整个过程**不阻塞任何 UI**：调用方在后台发起，
 // 失败就当作没这回事，现场抓取照旧。
 func (engine *nativeEngine) nativeSyncCatalogSnapshot(ctx context.Context, allowed []string) (bool, error) {
+	result, err := engine.syncCatalogSnapshot(ctx, allowed, false)
+	return result.Changed, err
+}
+
+// catalogSnapshotBucketHealthy 本地桶条数与 index count 差超过 10% 视为
+// 没灌满（或残留没清），即使状态文件记了已灌也要重灌——自愈判定。
+func (engine *nativeEngine) catalogSnapshotBucketHealthy(source string, asset catalogSnapshotAsset) bool {
+	if asset.Count <= 0 {
+		return true
+	}
+	engine.mu.Lock()
+	count := len(engine.catalogs[source])
+	engine.mu.Unlock()
+	diff := count - asset.Count
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff*10 <= asset.Count
+}
+
+func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []string, force bool) (nativeCatalogSnapshotSyncResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, catalogSnapshotTotalTimeout)
 	defer cancel()
-	_, index, err := engine.fetchCatalogSnapshotIndex(ctx)
+	index, route, err := engine.fetchCatalogSnapshotIndex(ctx)
 	if err != nil {
-		return false, err
+		return nativeCatalogSnapshotSyncResult{}, err
 	}
+	result := nativeCatalogSnapshotSyncResult{Route: route}
 
-	// 把"用户启用的"与"这份构建里可用的"求交集，得到这一轮真正要灌的站源。
 	available := make(map[string]bool, len(index.Sources))
-	for source := range index.Sources {
+	assets := make(map[string]catalogSnapshotAsset, len(index.Sources))
+	for source, asset := range index.Sources {
 		if source = canonicalProviderSource(source); source != "" && nativeSourceAvailable(source) {
 			available[source] = true
+			assets[source] = asset
 		}
 	}
 	wanted := make([]string, 0, len(available))
@@ -411,77 +548,79 @@ func (engine *nativeEngine) nativeSyncCatalogSnapshot(ctx context.Context, allow
 			wanted = append(wanted, source)
 		}
 	}
+	sort.Strings(wanted)
 	if len(wanted) == 0 {
-		return false, nil
+		return result, nil
 	}
 
 	applied := engine.loadCatalogSnapshotState()
-	// 不回退（0.8.43）：本机已经灌过更新的一版时，任何更旧的索引都不该生效。
-	// 这一条防的是 CDN 缓存错乱 —— 例如某条线路仍返回上一版索引，而另一条
-	// 已经是最新，用户点同步反而把目录"降级"回旧数据。
+	// 不回退：本机已灌更新版时更旧 index 不生效（force 也不降级）。
 	if applied.GeneratedAt != "" && index.GeneratedAt < applied.GeneratedAt {
-		return false, nil
+		result.UpToDate = true
+		return result, nil
 	}
-	sameVersion := applied.GeneratedAt == index.GeneratedAt
-	if sameVersion && coveredBy(applied.Sources, wanted) {
-		return false, nil
+	seeded := append([]string{}, applied.Sources...)
+	appliedAssets := make(map[string]string, len(applied.Assets))
+	for source, sha := range applied.Assets {
+		appliedAssets[source] = sha
 	}
-	seeded := make([]string, 0, len(wanted)+len(applied.Sources))
-	if sameVersion {
-		// 同一版快照，只是用户又开了几个站源：保留已灌过的，补新的。
-		seeded = append(seeded, applied.Sources...)
-	}
-	// 0.8.45：单个站源失败仍然不拖累其它站源，但**全都失败**时必须把原因
-	// 报上去。以前这里一律 `continue`，最后一个都没灌进去也返回「没有新版本」，
-	// 用户看到的是「同步成功但没有变化」——真实原因（剧库落盘失败 / 空间不足 /
-	// 下载被挡）被彻底吞掉，根本无从排查。
 	var firstErr error
+	skipped := 0
 	for _, source := range wanted {
 		if ctx.Err() != nil {
 			break
 		}
-		if sameVersion && containsSource(applied.Sources, source) {
+		asset := assets[source]
+		if asset.File == "" {
 			continue
 		}
-		asset, ok := index.Sources[source]
-		if !ok {
-			// 索引里可能是别名（例如 huangguo 的其它入口）。
-			for key, candidate := range index.Sources {
-				if canonicalProviderSource(key) == source {
-					asset, ok = candidate, true
-					break
-				}
-			}
-		}
-		if !ok || asset.File == "" {
+		// 只下变更站源：已灌 sha 与 index 一致且本地桶健康就跳过；
+		// 桶条数对不上（没灌满/残留）则自愈重灌。force 绕过全部判定。
+		if !force && containsSource(applied.Sources, source) &&
+			appliedAssets[source] != "" && strings.EqualFold(appliedAssets[source], asset.SHA256) &&
+			engine.catalogSnapshotBucketHealthy(source, asset) {
+			skipped++
 			continue
 		}
-		if err := engine.seedCatalogSnapshot(ctx, source, asset); err != nil {
+		if !force && applied.GeneratedAt == index.GeneratedAt &&
+			containsSource(applied.Sources, source) && appliedAssets[source] == "" &&
+			engine.catalogSnapshotBucketHealthy(source, asset) {
+			// 老状态文件没有 sha 记录：同版且桶健康视为已灌，补记 sha。
+			appliedAssets[source] = asset.SHA256
+			skipped++
+			continue
+		}
+		if err := engine.seedCatalogSnapshot(ctx, source, asset, route); err != nil {
+			result.Failed = append(result.Failed, source)
 			if firstErr == nil && ctx.Err() == nil {
 				firstErr = err
 			}
-			// 单个站源失败不影响其他站源，也不影响现场抓取。
 			continue
 		}
+		result.Updated = append(result.Updated, source)
+		appliedAssets[source] = asset.SHA256
 		if !containsSource(seeded, source) {
 			seeded = append(seeded, source)
 		}
 	}
-	if len(seeded) == 0 {
-		// 只有「本机存不下」这一类失败才值得冒泡：那是用户能动手解决的
-		// （清空间 / 清旧数据）。校验失败、单个站源 404 这些仍然按"这一轮
-		// 没有新版本"处理 —— 它们下次同步自己会好，报出来只会吓人。
-		if isLocalSaveFailure(firstErr) {
-			return false, firstErr
-		}
-		return false, nil
+	result.Changed = len(result.Updated) > 0
+	result.UpToDate = !result.Changed && len(result.Failed) == 0 && skipped > 0
+	if firstErr != nil {
+		result.Failure = firstErr.Error()
 	}
-	engine.saveCatalogSnapshotState(catalogSnapshotState{
-		GeneratedAt: index.GeneratedAt,
-		AppliedAt:   time.Now(),
-		Sources:     seeded,
-	})
-	return true, nil
+	if result.Changed || skipped > 0 {
+		engine.saveCatalogSnapshotState(catalogSnapshotState{
+			GeneratedAt: index.GeneratedAt,
+			AppliedAt:   time.Now(),
+			Sources:     seeded,
+			Assets:      appliedAssets,
+		})
+	}
+	// 全部失败且一个都没灌进去：把首因报上去，不再假装「没有新版本」。
+	if !result.Changed && len(result.Failed) > 0 && firstErr != nil && skipped == 0 {
+		return result, firstErr
+	}
+	return result, nil
 }
 
 // isLocalSaveFailure 判断失败是不是「本机存不下」（空间不足 / 超过上限）。
@@ -515,27 +654,10 @@ func coveredBy(have, wanted []string) bool {
 	return true
 }
 
-func (engine *nativeEngine) seedCatalogSnapshot(ctx context.Context, source string, asset catalogSnapshotAsset) error {
-	raw, err := engine.fetchCatalogSnapshot(ctx, asset.Shard, asset.File, catalogSnapshotMaxFile)
+func (engine *nativeEngine) seedCatalogSnapshot(ctx context.Context, source string, asset catalogSnapshotAsset, preferRoute string) error {
+	payload, err := engine.fetchCatalogSnapshotPayload(ctx, asset, preferRoute)
 	if err != nil {
 		return err
-	}
-	if asset.SHA256 != "" {
-		sum := sha256.Sum256(raw)
-		if !strings.EqualFold(hex.EncodeToString(sum[:]), asset.SHA256) {
-			return errors.New("剧集快照校验失败")
-		}
-	}
-	plain, err := decryptCatalogSnapshot(raw)
-	if err != nil {
-		return err
-	}
-	var payload catalogSnapshotPayload
-	if err := json.Unmarshal(plain, &payload); err != nil {
-		return errors.New("剧集快照内容无法解析")
-	}
-	if len(payload.Items) == 0 {
-		return errors.New("剧集快照为空")
 	}
 	items := make([]nativeDrama, 0, len(payload.Items))
 	mismatched, invalid := 0, 0
@@ -592,7 +714,21 @@ func (engine *nativeEngine) seedCatalogSnapshot(ctx context.Context, source stri
 	//
 	// 反过来合并后，快照字段优先；快照里为空的封面 / 简介 / 集数仍由
 	// mergeNativeDrama 回落到本地补齐，不会丢用户已有资料。
-	engine.catalogs[source] = mergeNativeCatalog(engine.catalogs[source], items)
+	// 客户端 replace 语义：快照是该站源这一轮的权威目录，本地桶里快照
+	// 没有的条目（已下架残留，如 51 旧快照的 89% 死条目）必须清掉，
+	// 不能并集合并越积越多。仍在快照里的条目保留本地补齐字段（封面/
+	// 简介/集数回落）；收藏与历史是独立存储、按 id 引用，不受影响。
+	keep := make(map[string]bool, len(items))
+	for _, item := range items {
+		keep[item.ID] = true
+	}
+	local := make([]nativeDrama, 0, len(items))
+	for _, item := range engine.catalogs[source] {
+		if keep[item.ID] {
+			local = append(local, item)
+		}
+	}
+	engine.catalogs[source] = mergeNativeCatalog(local, items)
 	state := engine.catalogStates[source]
 	state.Page = max(1, state.Page)
 	state.HasMore = true

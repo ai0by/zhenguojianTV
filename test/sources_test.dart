@@ -80,10 +80,13 @@ class SnapshotFixtureRepository extends SourceFixtureRepository {
   }
 
   @override
-  Future<bool> syncCatalogSnapshot({List<String> sources = const []}) async {
+  Future<CatalogSnapshotSyncResult> syncCatalogSnapshot({
+    List<String> sources = const [],
+    bool force = false,
+  }) async {
     syncCalls++;
     lastSources = sources;
-    return true;
+    return const CatalogSnapshotSyncResult(changed: true);
   }
 }
 

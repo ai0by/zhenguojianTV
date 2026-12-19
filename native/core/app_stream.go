@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -50,12 +51,20 @@ type nativeStreamSession struct {
 	// source 是站源 id；森林（senlin）走长视频策略，见 app_senlin_playback.go。
 	source string
 	// segments 是媒体播放列表的分片上游地址顺序表（仅 senlin 记录），
-	// segmentIndex 反查当前请求的是第几片，windowEnd 是已预取窗口的尾，
-	// prefetching 记录在途预取分片去重。
+	// segmentIndex 反查当前请求的是第几片，windowStart/windowEnd 是
+	// 当前预取窗口，inflight 是在途下载表（singleflight 去重，
+	// 预取与播放器请求共享同一份下载，见 app_senlin_playback.go），
+	// serveActive 是播放器在途分片请求数，预取据此让路。
 	segments     []string
 	segmentIndex map[string]int
+	windowStart  int
 	windowEnd    int
-	prefetching  map[string]bool
+	inflight     map[string]*senlinInflight
+	serveActive  int
+	// senlinWaiters 是正在等 singleflight 共享结果的播放器请求数，
+	// 不计入预取让路（否则等待方会挡住自己等的那份预取）。
+	senlinWaiters int
+	senlinStats   senlinPlaybackStats
 }
 
 // nativeHot 判断某个 stream 会话是不是"正在被播放器使用"。
@@ -127,7 +136,7 @@ func (stream *nativeStreamServer) nativeOpen(media providerMedia) (string, strin
 	if source == "" {
 		source = providerSourceForURL(media.Referer)
 	}
-	session := &nativeStreamSession{assets: map[string]nativeStreamAsset{}, referer: media.Referer, key: media.HLSKey, ctx: ctx, cancel: cancel, lastUsed: time.Now(), credentials: media.credentials, source: source, segmentIndex: map[string]int{}, prefetching: map[string]bool{}}
+	session := &nativeStreamSession{assets: map[string]nativeStreamAsset{}, referer: media.Referer, key: media.HLSKey, ctx: ctx, cancel: cancel, lastUsed: time.Now(), credentials: media.credentials, source: source, segmentIndex: map[string]int{}, inflight: map[string]*senlinInflight{}}
 	stream.mu.Lock()
 	for id, old := range stream.sessions {
 		if time.Since(old.lastUsed) > 10*time.Minute {
@@ -298,6 +307,7 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 					session.segmentIndex[address] = index
 				}
 			}
+			session.windowStart = 0
 			session.windowEnd = 0
 		}
 		session.mu.Unlock()
@@ -355,11 +365,21 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		http.NotFound(writer, request)
 		return
 	}
+	senlinSegmentIndex := -1
 	if session.source == sourceSenlin && request.Method == http.MethodGet {
 		session.mu.Lock()
 		index, isSegment := session.segmentIndex[asset.address]
+		if isSegment {
+			senlinSegmentIndex = index
+			session.serveActive++
+		}
 		session.mu.Unlock()
 		if isSegment {
+			defer func() {
+				session.mu.Lock()
+				session.serveActive--
+				session.mu.Unlock()
+			}()
 			stream.senlinPrefetchWindow(session, index)
 		}
 	}
@@ -411,6 +431,52 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 			http.ServeContent(writer, request, parts[1], time.Time{}, bytes.NewReader(asset.data))
 		}
 		return
+	}
+	// 森林 singleflight：播放器请求的分片若正在被预取（或另一路
+	// 播放器请求）下载，共享同一份结果，不再重复拉上游——rc.3
+	// 两套向前下载无去重、重复下载抢带宽是实测更慢的主因。
+	// 自己成为 leader 时注册在途表，预取遇到会跳过/等待；
+	// leader 结果经 defer 回填，失败时等待方回落自行下载。
+	var senlinLeader *senlinInflight
+	var senlinLeaderAsset nativeStreamAsset
+	senlinLeaderOK := false
+	if senlinSegmentIndex >= 0 {
+		for attempt := 0; attempt < 2 && senlinLeader == nil; attempt++ {
+			call, leader := session.senlinBeginFetch(asset.address, senlinSegmentIndex, false)
+			if leader {
+				senlinLeader = call
+				defer func() {
+					session.senlinFinishFetch(asset.address, senlinLeader, senlinLeaderAsset, senlinLeaderOK)
+				}()
+				break
+			}
+			session.mu.Lock()
+			session.senlinWaiters++
+			session.mu.Unlock()
+			select {
+			case <-call.done:
+			case <-ctx.Done():
+				session.mu.Lock()
+				session.senlinWaiters--
+				session.mu.Unlock()
+				return
+			}
+			session.mu.Lock()
+			session.senlinWaiters--
+			session.mu.Unlock()
+			if call.ok && len(call.asset.data) > 0 {
+				session.mu.Lock()
+				session.senlinStats.dedupHits++
+				session.senlinStats.dedupBytesAvoided += int64(len(call.asset.data))
+				hits, avoided := session.senlinStats.dedupHits, session.senlinStats.dedupBytesAvoided
+				session.mu.Unlock()
+				log.Printf("senlin singleflight hit index=%d bytes=%d totalHits=%d totalAvoided=%d",
+					senlinSegmentIndex, len(call.asset.data), hits, avoided)
+				stream.nativeServeCached(writer, request, call.asset)
+				return
+			}
+			// leader 失败/被 seek 取消：下一轮尝试自己当 leader。
+		}
 	}
 	upstream, err := http.NewRequestWithContext(ctx, request.Method, asset.address, nil)
 	if err != nil {
@@ -509,6 +575,8 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 				if stored.contentType == "" {
 					stored.contentType = "video/mp2t"
 				}
+				senlinLeaderAsset = stored
+				senlinLeaderOK = true
 				go stream.media.store(stored)
 			}
 			return
