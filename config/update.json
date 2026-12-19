@@ -2,28 +2,28 @@
   "version": 1,
   "ttlSeconds": 21600,
   "latest": {
-    "version": "0.9.3-rc.1",
-    "build": 135,
-    "tag": "v0.9.3-rc.1",
-    "notes": "0.9.3 · 筛选面板可上下滑动 + 入口改名「筛选」 + 91/热浪大陆线路修复（rc.1）",
+    "version": "0.9.3-rc.2",
+    "build": 136,
+    "tag": "v0.9.3-rc.2",
+    "notes": "0.9.3 · 2048AI 全分类补采 + 51 详情修复 + 森林资源黑洞在线站源（rc.2）",
     "assets": [
       {
         "abi": "all",
-        "name": "zhenguojianTV-0.9.3+135-all.apk",
-        "size": 73411471,
-        "sha256": "1f7d47dcd737ea39ec70d20f12cd7aa48913605d715d70b24d17a5d7b01118f2"
+        "name": "zhenguojianTV-0.9.3+136-all.apk",
+        "size": 73452746,
+        "sha256": "621607501e7de12cb0dfecfd64fc692736275216ca640846d183f47acd343d4e"
       },
       {
         "abi": "arm64-v8a",
-        "name": "zhenguojianTV-0.9.3+135-arm64-v8a.apk",
-        "size": 33235319,
-        "sha256": "16c58f0621d98c394330a7cb56e82dff8c5f3e7cd24a61ff723301eaf8025240"
+        "name": "zhenguojianTV-0.9.3+136-arm64-v8a.apk",
+        "size": 33255895,
+        "sha256": "48f7f84b874b74135da60cf0fb6763eace313a20365b7bade47fe52178460c12"
       },
       {
         "abi": "armeabi-v7a",
-        "name": "zhenguojianTV-0.9.3+135-armeabi-v7a.apk",
-        "size": 41813137,
-        "sha256": "ba6df6977ad90107819ed8cb809b5678508b05749e5cdf41b9c2d8f2a1ef7949"
+        "name": "zhenguojianTV-0.9.3+136-armeabi-v7a.apk",
+        "size": 41833848,
+        "sha256": "d1534ac5515b516851f2bb9d43fd40a42e7c23e69328b170b4e3b846db314f9d"
       }
     ]
   },
