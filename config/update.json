@@ -2,28 +2,28 @@
   "version": 1,
   "ttlSeconds": 21600,
   "latest": {
-    "version": "0.9.3-rc.2",
-    "build": 136,
-    "tag": "v0.9.3-rc.2",
-    "notes": "0.9.3 · 2048AI 全分类补采 + 51 详情修复 + 森林资源黑洞在线站源（rc.2）",
+    "version": "0.9.3-rc.3",
+    "build": 137,
+    "tag": "v0.9.3-rc.3",
+    "notes": "0.9.3 · 森林资源长视频播放策略（rc.3）",
     "assets": [
       {
         "abi": "all",
-        "name": "zhenguojianTV-0.9.3+136-all.apk",
-        "size": 73452746,
-        "sha256": "621607501e7de12cb0dfecfd64fc692736275216ca640846d183f47acd343d4e"
+        "name": "zhenguojianTV-0.9.3+137-all.apk",
+        "size": 73467900,
+        "sha256": "9f5c19c5f3722cf84b3d7862021905115f8140766619a23c959f82bfd0c93d47"
       },
       {
         "abi": "arm64-v8a",
-        "name": "zhenguojianTV-0.9.3+136-arm64-v8a.apk",
-        "size": 33255895,
-        "sha256": "48f7f84b874b74135da60cf0fb6763eace313a20365b7bade47fe52178460c12"
+        "name": "zhenguojianTV-0.9.3+137-arm64-v8a.apk",
+        "size": 33263431,
+        "sha256": "239f572845dfe04c91820b965d826b2117ad66ed9ef9f1fd848e28ffc6915493"
       },
       {
         "abi": "armeabi-v7a",
-        "name": "zhenguojianTV-0.9.3+136-armeabi-v7a.apk",
-        "size": 41833848,
-        "sha256": "d1534ac5515b516851f2bb9d43fd40a42e7c23e69328b170b4e3b846db314f9d"
+        "name": "zhenguojianTV-0.9.3+137-armeabi-v7a.apk",
+        "size": 41841459,
+        "sha256": "87e6cc0938278c361db03937648aac4c3537b7d6e92eb1432f8a0b9ebbcfdab7"
       }
     ]
   },
