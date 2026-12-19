@@ -54,6 +54,10 @@ type sourceDump struct {
 	// 写进产物之后，下游才能在覆盖旧快照之前知道"这一份本身就不全"。
 	Truncated bool              `json:"truncated,omitempty"`
 	Pages     int               `json:"pages,omitempty"`
+	// Replace 表示运维手动全量且显式指定了 sources：发布侧跳过
+	// 「子集/truncated 保留旧快照」兜底，新结果直接覆盖（清下架残留）。
+	// 自动增量与全量全站不带此标记，兜底照旧。
+	Replace bool `json:"replace,omitempty"`
 	Items     []json.RawMessage `json:"items"`
 }
 
@@ -90,7 +94,7 @@ func main() {
 	// （连 data-ep-base 都没有），列表里就是空白，而详情页有 18 / 35 集。
 	// 这类条目只能回查一次详情页数分集链接，纯靠列表永远补不上。
 	enrich := flag.Bool("enrich", false, "对卡片缺集数的条目回查详情页补集数")
-	enrichMax := flag.Int("enrich-max", 4000, "补集数最多回查多少条")
+	enrichMax := flag.Int("enrich-max", 1000, "补集数最多回查多少条")
 	// 补集数是有上限的：站点偶发超时会把单条拖到 25 秒，几千条一起等就能把
 	// 120 分钟的 job 顶满。给一个墙钟预算，超了就带着已补好的部分收工。
 	enrichBudget := flag.Duration("enrich-budget", 25*time.Minute, "补集数最多花多久")
@@ -159,6 +163,7 @@ func main() {
 			GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 			Truncated:   truncated,
 			Pages:       *pages,
+			Replace:     len(wanted) > 0 && *enumerateCategories,
 			Items:       items,
 		}
 		body, err := json.Marshal(payload)
@@ -310,6 +315,17 @@ func rateLimitWait(err error, attempt int) time.Duration {
 // sleepBeforeRetry 单测里替换掉，避免真等 60 秒。
 var sleepBeforeRetry = time.Sleep
 
+// pagePaceSleep 单测里替换掉。51 目录翻页间隔 300ms 限速：
+// 600+ 页 × 7 分类路由无间隔连打会撞站方 429。
+var pagePaceSleep = time.Sleep
+
+func catalogPagePace(source string) time.Duration {
+	if source == "51duanju" {
+		return 300 * time.Millisecond
+	}
+	return 0
+}
+
 const maxRateLimitRetries = 3
 
 // fetchCatalogPageWithRetry 对 429 等待重试同一页（51 全量翻页中途撞 429，
@@ -387,6 +403,9 @@ func dumpCatalogPagesWith(fetch catalogFetcher, source, category string, pages i
 			break
 		}
 		previousPageIDs = pageIDs
+		if pace := catalogPagePace(source); pace > 0 && page < pages {
+			pagePaceSleep(pace)
+		}
 	}
 	return items, !exhausted, nil
 }
@@ -503,7 +522,7 @@ func enrichEpisodeCounts(source string, items []json.RawMessage, limit int, budg
 	fmt.Fprintf(os.Stderr, "[info] %s: %d 条卡片缺集数，回查详情页补齐\n", source, len(pending))
 
 	var (
-		workers = 6
+		workers = 2
 		mu      sync.Mutex
 		filled  int
 		wg      sync.WaitGroup

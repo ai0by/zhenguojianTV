@@ -296,6 +296,10 @@ def build(input_dir: Path, output_dir: Path, merge: bool = False) -> dict:
         # 这一份 dump 是不是**自己就翻不动了**（撞到 -pages 上限）。0.8.24 起
         # catalogdump 会把这件事写进产物，以前只有 stderr 日志。
         dump_truncated = bool(payload.get("truncated"))
+        # replace 通道：手动全量显式指定 sources 时 catalogdump 写此标记，
+        # 运维意图就是主动替换（清下架残留），跳过下面两条保留旧快照兜底。
+        # 增量模式忽略此标记，兜底照旧。
+        replace = bool(payload.get("replace")) and not merge
         # 只留 App 需要的字段，顺手把 id 为空的脏数据剔掉；再按 id 去重一次
         # （导出工具本该去过重，这里是发布前兜底，见 dedupe_items）。
         cleaned = dedupe_items(source, [item for item in items if isinstance(item, dict)])
@@ -310,6 +314,8 @@ def build(input_dir: Path, output_dir: Path, merge: bool = False) -> dict:
             older = load_previous_items(output_dir, source, key)
             if older:
                 candidates.insert(0, merge_items(cleaned, older))
+        elif replace:
+            print(f"[replace] {source}: 手动全量指定站源，直接覆盖上一轮", file=sys.stderr)
         elif previous_count := int(entries.get(source, {}).get("count") or 0):
             # 全量模式的兜底（0.8.20）：本轮抓到的东西**上一轮全都有**，
             # 一条新剧都没有 —— 这几乎不可能是"站点真的缩水了"，更像是接口

@@ -56,11 +56,13 @@ class CatalogSnapshotCryptoTests(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_CRYPTO, '缺少 cryptography')
 class CatalogSnapshotBuildTests(unittest.TestCase):
-    def _dump(self, directory: Path, source: str, items: list[dict], truncated: bool = False, pages: int = 0) -> None:
+    def _dump(self, directory: Path, source: str, items: list[dict], truncated: bool = False, pages: int = 0, replace: bool = False) -> None:
         payload = {'source': source, 'generatedAt': '2026-11-02T02:00:00Z', 'items': items}
         if truncated:
             payload['truncated'] = True
             payload['pages'] = pages
+        if replace:
+            payload['replace'] = True
         (directory / f'{source}.json').write_text(
             json.dumps(payload, ensure_ascii=False),
             encoding='utf-8',
@@ -359,6 +361,32 @@ class CatalogSnapshotBuildTests(unittest.TestCase):
             self.assertEqual(index['sources']['hongguo']['count'], 2)
             payload = json.loads(decrypt((output / index['sources']['hongguo']['file']).read_bytes()))
             self.assertEqual([item['id'] for item in payload['items']], ['hongguo:2', 'hongguo:1'])
+
+    def test_replace_dump_overrides_subset_and_truncated_keep(self):
+        # 手动全量指定站源清残留：新结果全是旧 ID 且 truncated 也直接覆盖。
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / 'out'
+            first = root / 'first'; first.mkdir()
+            self._dump(first, '51duanju', [{'id': '51duanju:1'}, {'id': '51duanju:2'}])
+            build(first, output)
+            second = root / 'second'; second.mkdir()
+            self._dump(second, '51duanju', [{'id': '51duanju:2'}], truncated=True, pages=9, replace=True)
+            index = build(second, output, merge=False)
+            self.assertEqual(index['sources']['51duanju']['count'], 1)
+            self.assertTrue(index['sources']['51duanju'].get('truncated'))
+
+    def test_replace_ignored_in_merge_mode(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / 'out'
+            first = root / 'first'; first.mkdir()
+            self._dump(first, '51duanju', [{'id': '51duanju:1'}, {'id': '51duanju:2'}])
+            build(first, output)
+            second = root / 'second'; second.mkdir()
+            self._dump(second, '51duanju', [{'id': '51duanju:2'}], replace=True)
+            index = build(second, output, merge=True)
+            self.assertEqual(index['sources']['51duanju']['count'], 2)
 
     def test_full_mode_allows_genuine_shrink(self):
         """真·缩水（有新剧、老剧下架）照旧按本轮写，别被截断保护挡住。"""

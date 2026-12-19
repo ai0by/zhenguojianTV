@@ -3,14 +3,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from merge_catalog_dumps import _pass_order, main, truncated_sources, union_passes
+from merge_catalog_dumps import _pass_order, main, replace_sources, truncated_sources, union_passes
 
 
-def _dump(directory: Path, source: str, items: list[dict], truncated: bool = False) -> None:
+def _dump(directory: Path, source: str, items: list[dict], truncated: bool = False, replace: bool = False) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     payload = {'source': source, 'generatedAt': '2026-11-02T02:00:00Z', 'items': items}
     if truncated:
         payload['truncated'] = True
+    if replace:
+        payload['replace'] = True
     (directory / f'{source}.json').write_text(
         json.dumps(payload, ensure_ascii=False),
         encoding='utf-8',
@@ -97,6 +99,17 @@ class MergeCatalogDumpsTests(unittest.TestCase):
             self.assertEqual([item['id'] for item in payload['items']], ['a', 'b'])
             clean = json.loads((out / 'hongguo.json').read_text(encoding='utf-8'))
             self.assertNotIn('truncated', clean)
+
+    def test_replace_flag_survives_union(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _dump(root / 'passes' / 'pass-1', '51duanju', [{'id': 'a'}], replace=True)
+            _dump(root / 'passes' / 'pass-1', 'hongguo', [{'id': 'h'}])
+            self.assertEqual(replace_sources([root / 'passes' / 'pass-1']), {'51duanju'})
+            out = root / 'out'
+            self.assertEqual(main(['--input', str(root / 'passes'), '--output', str(out)]), 0)
+            self.assertTrue(json.loads((out / '51duanju.json').read_text(encoding='utf-8')).get('replace'))
+            self.assertNotIn('replace', json.loads((out / 'hongguo.json').read_text(encoding='utf-8')))
 
     def test_main_rejects_missing_input(self):
         with tempfile.TemporaryDirectory() as temporary:

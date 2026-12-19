@@ -148,3 +148,27 @@ func TestNonRateLimitErrorDoesNotRetry(t *testing.T) {
 		t.Fatalf("非 429 不应重试，attempts=%d err=%v", attempts, err)
 	}
 }
+
+func TestCatalogPagePaceOnlyFor51(t *testing.T) {
+	if catalogPagePace("51duanju") != 300*time.Millisecond {
+		t.Fatal("51 目录翻页应限速 300ms")
+	}
+	if catalogPagePace("hongguo") != 0 {
+		t.Fatal("其他站源不限速")
+	}
+	var paced []time.Duration
+	old := pagePaceSleep
+	pagePaceSleep = func(d time.Duration) { paced = append(paced, d) }
+	defer func() { pagePaceSleep = old }()
+	var calls []int
+	fetch := scriptedFetcher(map[int]catalogPage{
+		1: pageOf(true, "a"),
+		2: pageOf(false, "b"),
+	}, &calls)
+	if _, _, err := dumpCatalogPagesWith(fetch, "51duanju", "", 10, map[string]bool{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(paced) != 1 || paced[0] != 300*time.Millisecond {
+		t.Fatalf("两页之间应限速一次，实际 %v", paced)
+	}
+}

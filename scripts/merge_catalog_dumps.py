@@ -89,6 +89,23 @@ def truncated_sources(dirs: list[Path]) -> set[str]:
     return truncated
 
 
+def replace_sources(dirs: list[Path]) -> set[str]:
+    """任一轮标了 replace 的站源（手动全量显式指定 sources）。"""
+    replace: set[str] = set()
+    for directory in dirs:
+        for path in sorted(directory.glob("*.json")):
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not payload.get("replace"):
+                continue
+            source = str(payload.get("source") or path.stem).strip()
+            if source:
+                replace.add(source)
+    return replace
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="合并多轮剧集目录导出")
     parser.add_argument("--input", required=True, help="父目录，每个子目录是一轮")
@@ -111,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
 
     merged = union_passes(passes)
     truncated = truncated_sources(passes)
+    replace = replace_sources(passes)
     if args.baseline:
         base = Path(args.baseline)
         if base.is_dir():
@@ -136,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
         payload = {"source": source, "generatedAt": stamp, "items": items}
         if source in truncated:
             payload["truncated"] = True
+        if source in replace:
+            payload["replace"] = True
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         (output / f"{source}.json").write_text(body, encoding="utf-8")
         print(f"[ok] {source}: {len(items)} 条（{len(passes)} 轮并集）")
