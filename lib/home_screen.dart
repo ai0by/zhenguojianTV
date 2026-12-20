@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -114,6 +115,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _generation = 0;
   int _tab = 0;
   bool _downloadVisited = false;
+
+  /// 已经构建过的标签页。IndexedStack 会在首帧把所有子页一起构建：
+  /// 追剧 / 最近观看的网格封面会立刻抢原生单锁发请求、解码图片，
+  /// 与首屏目录争抢，正是「初次进入卡」的一部分；而首次点底部菜单
+  /// 又要等该页首帧布局 + 封面解码，表现为点一下顿一下。
+  ///
+  /// 改为首帧只构建落地页，其余页在空闲时逐个预构建（见
+  /// [_scheduleTabWarmup]）：启动变轻，用户点过去时页面与封面已就绪。
+  final Set<int> _builtTabs = {};
+  Timer? _warmupTimer;
   String _submittedQuery = '';
 
   /// 静默重试：加载失败时不再往发现页抛错误，改为后台按退避重试。
@@ -1415,6 +1426,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _tab = _discoverIndex;
     }
     _downloadVisited = _tab == _downloadIndex;
+    _builtTabs.add(_tab);
     _browser = CatalogBrowser(widget.repository);
     _updater = LibraryUpdater(
       widget.repository,
@@ -1468,6 +1480,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
       });
     }
+    _scheduleTabWarmup();
+  }
+
+  /// 空闲时逐个预构建其余标签页，让首次点击底部菜单无感。
+  ///
+  /// 节奏：落地约 1 秒后开始（避开开屏淡出与首屏目录 / 封面），
+  /// 每页帧后构建、间隔 400ms 分帧，绝不在同一帧堆两页；
+  /// 用户先点过去的页由 [_changeTab] 立即构建，这里自动跳过。
+  void _scheduleTabWarmup() {
+    final queue = [
+      _followIndex,
+      _historyIndex,
+      if (widget.store.canDownload) _downloadIndex,
+      _feedIndex,
+    ].where((tab) => !_builtTabs.contains(tab)).toList();
+    void step() {
+      if (!mounted || queue.isEmpty) return;
+      final next = queue.removeAt(0);
+      // 帧后构建：一页的构建 / 封面请求不与当前帧的绘制挤在一起。
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (!_builtTabs.contains(next)) {
+          setState(() {
+            _builtTabs.add(next);
+            if (next == _downloadIndex) _downloadVisited = true;
+          });
+        }
+        _warmupTimer = Timer(const Duration(milliseconds: 400), step);
+      });
+      SchedulerBinding.instance.ensureVisualUpdate();
+    }
+
+    _warmupTimer = Timer(const Duration(milliseconds: 1000), step);
   }
 
   bool _tvLandingApplied = false;
@@ -1481,7 +1526,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // 电视的 0 号页是 TvHomeScreen（横向海报首页），不是竖滑流。
       // 手机 / Windows 的 0 号页才是刷剧，落地页必须是「发现」。
       if (widget.initialTab == null && television) {
-        setState(() => _tab = _feedIndex);
+        setState(() {
+          _tab = _feedIndex;
+          _builtTabs.add(_feedIndex);
+        });
       }
       return;
     }
@@ -1490,7 +1538,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // 而是竖滑流 —— 停在 0 号会一进来就自动播，和 0.8.40 定下的
     // 「手机落地页是发现」相悖。这里拨回发现页。
     if (!television && _tab == _feedIndex) {
-      setState(() => _tab = _discoverIndex);
+      setState(() {
+        _tab = _discoverIndex;
+        _builtTabs.add(_discoverIndex);
+      });
     }
   }
 
@@ -1505,6 +1556,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _cacheRefreshTimer?.cancel();
     _retryTimer?.cancel();
     _startupTimer?.cancel();
+    _warmupTimer?.cancel();
     _exitTimer?.cancel();
     widget.repository.catalogUpdates.removeListener(_metadataChanged);
     _generation++;
@@ -1888,6 +1940,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _changeTab(int tab) => setState(() {
     _tab = tab;
+    _builtTabs.add(tab);
     if (tab == _downloadIndex) _downloadVisited = true;
     _selectionMode = false;
     _selectedDramas.clear();
@@ -2532,7 +2585,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       // 为什么不在电视上继续用竖滑流：遥控器上下键只能"下一部"，
                       // 用户既看不到剧库里有什么，也回不到刚才看过的那部；
                       // 而且一进应用就自动播，电视上很吵。
-                      television
+                      !_builtTabs.contains(_feedIndex)
+                          ? const SizedBox.shrink()
+                          : television
                           ? TvHomeScreen(
                               repository: widget.repository,
                               items: _visible,
@@ -2564,7 +2619,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               active: tab == _feedIndex,
                             ),
                       // 发现页。
-                      widget.store.sources.isEmpty
+                      !_builtTabs.contains(_discoverIndex)
+                          ? const SizedBox.shrink()
+                          : widget.store.sources.isEmpty
                           ? const StatusPanel(
                               title: '暂无可用站源',
                               message: '请联系管理员为当前用户开放站源。',
@@ -2574,33 +2631,37 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               active: tab == _discoverIndex && !pip,
                             ),
                       // 追剧页。
-                      SavedLibrary(
-                        key: const ValueKey('saved-tab-follow'),
-                        repository: widget.repository,
-                        store: widget.store,
-                        history: false,
-                        onOpen: _openDrama,
-                        onContinue: (drama) => _openDrama(drama, resume: true),
-                        onDownload:
-                            widget.repository.supportsDownloads &&
-                                widget.store.canDownload
-                            ? (drama) => _openDrama(drama, download: true)
-                            : null,
-                      ),
+                      !_builtTabs.contains(_followIndex)
+                          ? const SizedBox.shrink()
+                          : SavedLibrary(
+                          key: const ValueKey('saved-tab-follow'),
+                          repository: widget.repository,
+                          store: widget.store,
+                          history: false,
+                          onOpen: _openDrama,
+                          onContinue: (drama) => _openDrama(drama, resume: true),
+                          onDownload:
+                              widget.repository.supportsDownloads &&
+                                  widget.store.canDownload
+                              ? (drama) => _openDrama(drama, download: true)
+                              : null,
+                        ),
                       // 最近观看。
-                      SavedLibrary(
-                        key: const ValueKey('saved-tab-history'),
-                        repository: widget.repository,
-                        store: widget.store,
-                        history: true,
-                        onOpen: _openDrama,
-                        onContinue: (drama) => _openDrama(drama, resume: true),
-                        onDownload:
-                            widget.repository.supportsDownloads &&
-                                widget.store.canDownload
-                            ? (drama) => _openDrama(drama, download: true)
-                            : null,
-                      ),
+                      !_builtTabs.contains(_historyIndex)
+                          ? const SizedBox.shrink()
+                          : SavedLibrary(
+                          key: const ValueKey('saved-tab-history'),
+                          repository: widget.repository,
+                          store: widget.store,
+                          history: true,
+                          onOpen: _openDrama,
+                          onContinue: (drama) => _openDrama(drama, resume: true),
+                          onDownload:
+                              widget.repository.supportsDownloads &&
+                                  widget.store.canDownload
+                              ? (drama) => _openDrama(drama, download: true)
+                              : null,
+                        ),
                       // 下载。
                       if (widget.store.canDownload)
                         _downloadVisited

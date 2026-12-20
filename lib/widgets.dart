@@ -229,6 +229,9 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   bool _retryQueued = false;
   String? _failedPath;
 
+  /// 上次实际解码宽度（重试时按同一宽度 evict 图片缓存）。
+  int _decodeWidth = 440;
+
   @override
   void initState() {
     super.initState();
@@ -308,7 +311,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   Future<void> _retry(String? path) async {
     if (path != null) {
       await ResizeImage.resizeIfNeeded(
-        440,
+        _decodeWidth,
         null,
         FileImage(File(path)),
       ).evict();
@@ -341,21 +344,35 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<String>(
-    future: _file,
-    builder: (context, snapshot) {
-      if (snapshot.connectionState != ConnectionState.done) {
-        return widget.placeholder;
-      }
-      if (snapshot.hasError || !snapshot.hasData) {
-        return _failed(null);
-      }
-      return Image.file(
-        File(snapshot.data!),
-        fit: BoxFit.cover,
-        cacheWidth: 440,
-        excludeFromSemantics: true,
-        errorBuilder: (_, error, stack) => _failed(snapshot.data),
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      // 按实际显示宽度 × 像素比解码：手机三列格子约 112dp，
+      // 固定 440px 解码是所需像素量的两倍多，首屏一墙封面
+      // 同时解码就是一帧卡顿。无界约束时退回 440。
+      final width = constraints.maxWidth;
+      _decodeWidth = width.isFinite && width > 0
+          ? (width * MediaQuery.devicePixelRatioOf(context))
+                .round()
+                .clamp(160, 720)
+          : 440;
+      return FutureBuilder<String>(
+        future: _file,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return widget.placeholder;
+          }
+          if (snapshot.hasError || !snapshot.hasData) {
+            return _failed(null);
+          }
+          return Image.file(
+            File(snapshot.data!),
+            fit: BoxFit.cover,
+            cacheWidth: _decodeWidth,
+            gaplessPlayback: true,
+            excludeFromSemantics: true,
+            errorBuilder: (_, error, stack) => _failed(snapshot.data),
+          );
+        },
       );
     },
   );

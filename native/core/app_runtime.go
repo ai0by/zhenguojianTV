@@ -865,8 +865,11 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 	}
 	// 2048AI（2026-12）：搜索走 /search?contentType=drama，与目录同一套 JSON。
 	if query != "" && source == sourceAI2048 {
-		items, more, err := d.fetchAI2048CatalogPage(ctx, page, "", query)
+		items, more, err := d.fetchAI2048CatalogPage(ctx, page, category, query)
 		if err != nil {
+			if cached, found := engine.localCachedFallback(source, category, query, page); found {
+				return cached, nil
+			}
 			return result, err
 		}
 		for _, drama := range items {
@@ -879,8 +882,11 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 	// 结果按允许分类后过滤（排除分类不出现）。
 	if query != "" {
 		if _, found := maccmsAPIProfileFor(source); found {
-			items, more, err := d.fetchMaccmsAPICatalogPage(ctx, source, page, "", query)
+			items, more, err := d.fetchMaccmsAPICatalogPage(ctx, source, page, category, query)
 			if err != nil {
+				if cached, found := engine.localCachedFallback(source, category, query, page); found {
+					return cached, nil
+				}
 				return result, err
 			}
 			for _, drama := range items {
@@ -1025,6 +1031,9 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		items, result.HasMore, err = d.fetchLegacyCatalogCategoryPage(ctx, page, category)
 	}
 	if err != nil && len(items) == 0 {
+		if cached, found := engine.localCachedFallback(source, category, "", page); found {
+			return cached, nil
+		}
 		return result, err
 	}
 	if len(items) == 0 && page == 1 && source != sourceHuangju {

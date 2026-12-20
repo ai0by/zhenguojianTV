@@ -69,7 +69,8 @@ func validNativeCategory(source, category string) bool {
 		return validHemaCategory(category)
 	case sourceSenlin:
 		profile, found := maccmsAPIProfileFor(source)
-		return found && profile.allowedCategory(mustAtoi(category))
+		typeID, _, valid := parseSenlinCategory(category)
+		return found && valid && (typeID == "" || profile.allowedCategory(mustAtoi(typeID)))
 	case sourceHuangdou:
 		// 黄豆 UI 没有分类，但目录抓取用 `order:<v>` 切换排序维度
 		// （单排序被站点卡在 3000 部，三种排序并集才是 5000）。
@@ -135,6 +136,7 @@ func (engine *nativeEngine) nativeCategoriesFull(ctx context.Context, source str
 		return all, nil
 	case sourceSenlin:
 		profile, _ := maccmsAPIProfileFor(source)
+		all = append(all, senlinTimeCategories...)
 		return append(all, profile.categories...), nil
 	}
 	engine.mu.Lock()

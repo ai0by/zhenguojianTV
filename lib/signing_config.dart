@@ -44,13 +44,18 @@ class SigningConfig {
   /// `{"profile": <档名或档对象>}` 约定的 `profile` 字段读取。
   static const profileKey = 'profile';
 
-  /// 启动时调用。返回是否成功注入了配置（默认档也算成功）。
+  /// 启动时调用。只等本地缓存注入，联网刷新延迟到后台。
   ///
   /// [inject] 接收原始配置 JSON 字符串（`signingProfile` 字段内容），由调用方
   /// 通过 native `_call({'action':'configureHongguoSigning', ...})` 注入。
+  ///
+  /// 联网刷新刻意不 await：四个源串行回退、单源最坏约 12 秒，await 它等于
+  /// 把冷启动（开屏淡出）押在 jsDelivr 的脸色上。缓存档 / 内置默认档足够
+  /// 先开播，刷新成功后注入对后续播放生效即可。
   static Future<bool> bootstrap({
     required String supportDir,
     required Future<void> Function(Object? profile) inject,
+    Duration remoteDelay = const Duration(seconds: 5),
   }) async {
     final cachePath = path.join(supportDir, cacheFile);
 
@@ -64,9 +69,16 @@ class SigningConfig {
       }
     }
 
-    // 2) 联网刷新（失败不影响启动）。
-    final remote = await _fetchAny();
-    return await applyFromConfig(remote, cachePath, inject) || cached != null;
+    // 2) 联网刷新放后台，延迟一拍避开首屏目录 / 封面抢原生单锁。
+    unawaited(
+      Future<void>.delayed(remoteDelay, () async {
+        try {
+          final remote = await _fetchAny();
+          await applyFromConfig(remote, cachePath, inject);
+        } catch (_) {}
+      }),
+    );
+    return cached != null;
   }
 
   /// 手动「立即检查」：跳过缓存，只走联网，成功即写缓存并生效。

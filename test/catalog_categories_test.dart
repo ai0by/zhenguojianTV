@@ -51,6 +51,15 @@ class CategoryRepository extends FixtureRepository {
       CatalogCategory.all,
       CatalogCategory('old-short', 'AI成人短剧'),
     ],
+    '2048ai' => const [
+      CatalogCategory.all,
+      CatalogCategory('v:13', '原创精选·清纯少女'),
+    ],
+    'senlin' => const [
+      CatalogCategory.all,
+      CatalogCategory('h:24', '近24小时'),
+      CatalogCategory('47', '示例分类'),
+    ],
     _ => const [CatalogCategory.all],
   };
 
@@ -62,7 +71,7 @@ class CategoryRepository extends FixtureRepository {
     String category = '',
     bool force = false,
   }) async {
-    categoryRequests.add('$source|$category|$page');
+    categoryRequests.add('$source|$category|$page|$query');
     if (source == 'cloudfront' && failLegacy) throw AppFailure('合成入口失败');
     if (category == 'ai-manju' && pendingComic != null) {
       return pendingComic!.future;
@@ -248,10 +257,10 @@ void main() {
       expect(find.text('黄果旧版'), findsNothing);
       expect(
         repository.categoryRequests.toSet(),
-        containsAll(['huangguoai||1']),
+        containsAll(['huangguoai||1|']),
       );
-      expect(repository.categoryRequests, isNot(contains('huangguo-video||1')));
-      expect(repository.categoryRequests, isNot(contains('cloudfront||1')));
+      expect(repository.categoryRequests, isNot(contains('huangguo-video||1|')));
+      expect(repository.categoryRequests, isNot(contains('cloudfront||1|')));
       expect(find.text('AI成人短剧'), findsNothing);
       expect(find.text('AI 短剧'), findsOneWidget);
       Future<void> choose(String name) async {
@@ -277,9 +286,9 @@ void main() {
       expect(find.text('过期分类结果'), findsNothing);
       expect(
         repository.categoryRequests,
-        containsAll(['huangguoai|ai-duanju|1']),
+        containsAll(['huangguoai|ai-duanju|1|']),
       );
-      expect(repository.categoryRequests, isNot(contains('cloudfront|old-short|1')));
+      expect(repository.categoryRequests, isNot(contains('cloudfront|old-short|1|')));
       expect(find.text('huangguoai · ai-duanju'), findsOneWidget);
       expect(find.text('cloudfront · old-short'), findsNothing);
       expect(tester.takeException(), isNull);
@@ -338,16 +347,90 @@ void main() {
       final next = await browser.load(group, more: true);
       expect(
         repository.categoryRequests
-            .where((request) => request == 'cloudfront||1')
+            .where((request) => request == 'cloudfront||1|')
             .length,
         2,
       );
-      expect(repository.categoryRequests, contains('huangguo-video||2'));
-      expect(repository.categoryRequests, isNot(contains('huangguoai||2')));
+      expect(repository.categoryRequests, contains('huangguo-video||2|'));
+      expect(repository.categoryRequests, isNot(contains('huangguoai||2|')));
       expect(next.items.length, 4);
       expect(next.warning, isEmpty);
     },
   );
+
+  test('senlin filtering is online, never local-cache categories', () async {
+    final repository = CategoryRepository();
+    repository.cachedPages['senlin'] = CatalogPage(const [
+      Drama(
+        id: 'senlin:old1',
+        source: 'senlin',
+        title: '缓存条目',
+        category: '本地伪分类',
+      ),
+    ], page: 3);
+    final browser = CatalogBrowser(repository);
+    const group = SourceGroup('senlin', '森林资源', [SourceSite.senlin]);
+    await browser.loadCategories(group);
+    expect(
+      browser.categories(group).map((category) => category.name),
+      isNot(contains('本地伪分类')),
+    );
+    final page = await browser.load(
+      group,
+      category: 'category:示例分类',
+      query: '示例',
+    );
+    expect(repository.categoryRequests, contains('senlin|47|1|示例'));
+    expect(page.items.map((drama) => drama.id), isNot(contains('senlin:old1')));
+  });
+
+  test('2048 filtering can use local cache, senlin filtering cannot', () async {
+    final repository = CategoryRepository();
+    repository.cachedPages['2048ai'] = CatalogPage(const [
+      Drama(
+        id: '2048ai:old1',
+        source: '2048ai',
+        title: '缓存示例甲',
+        category: '原创精选·清纯少女',
+      ),
+      Drama(
+        id: '2048ai:old2',
+        source: '2048ai',
+        title: '缓存示例乙',
+        category: '本地分类',
+      ),
+    ], page: 2);
+    final browser = CatalogBrowser(repository);
+    const group = SourceGroup('2048ai', '2048AI', [SourceSite.ai2048]);
+    await browser.loadCategories(group);
+    // 2048 本地缓存分类可以出现在筛选里。
+    expect(
+      browser.categories(group).map((category) => category.name),
+      contains('本地分类'),
+    );
+    final local = await browser.load(group, category: 'local:本地分类');
+    expect(local.items.map((drama) => drama.id), contains('2048ai:old2'));
+    // 菜单分类：在线请求 + 本地缓存同分类条目补充。
+    final page = await browser.load(
+      group,
+      category: 'category:原创精选·清纯少女',
+    );
+    expect(repository.categoryRequests, contains('2048ai|v:13|1|'));
+    expect(page.items.map((drama) => drama.id), contains('2048ai:old1'));
+    // 搜索时本地补充也要匹配关键词，不混入无关条目。
+    final search = await browser.load(
+      group,
+      category: 'category:原创精选·清纯少女',
+      query: '甲',
+    );
+    expect(search.items.map((drama) => drama.id), contains('2048ai:old1'));
+    final miss = await browser.load(
+      group,
+      category: 'category:原创精选·清纯少女',
+      query: '不存在的词',
+    );
+    expect(miss.items.map((drama) => drama.id), isNot(contains('2048ai:old1')));
+  });
 
   testWidgets(
     'rankings are separate from categories and preserve upstream rank numbers',
@@ -372,7 +455,7 @@ void main() {
         find.byKey(const ValueKey('rank-21-hongguo:rank:hongguo-hot:2')),
         findsNothing,
       );
-      expect(repository.categoryRequests, ['hongguo||1']);
+      expect(repository.categoryRequests, ['hongguo||1|']);
       expect(tester.takeException(), isNull);
     },
   );
@@ -427,7 +510,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('catalog-category-panel')), findsNothing);
     // 面板给的是展示用 id（`category:真人剧`），上游请求仍用站源真实 id。
-    expect(repository.categoryRequests.last, 'hongguo|short_play|1');
+    expect(repository.categoryRequests.last, 'hongguo|short_play|1|');
     expect(tester.takeException(), isNull);
   });
 

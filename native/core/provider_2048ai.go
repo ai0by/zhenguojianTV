@@ -89,7 +89,8 @@ type ai2048Drama struct {
 const ai2048ExcludedVideoCategory = 29
 
 var ai2048Categories = []nativeCategory{
-	{ID: "drama", Name: "短剧"},
+	{ID: "drama", Name: "短剧·热门"},
+	{ID: "drama:latest", Name: "短剧·最新"},
 	{ID: "v:27", Name: "原创精选·每日更新"},
 	{ID: "v:13", Name: "原创精选·清纯少女"},
 	{ID: "v:10", Name: "原创精选·联合原创"},
@@ -230,6 +231,14 @@ func ai2048DramaFromRow(row ai2048Drama, kind string) Drama {
 		tags = append(tags, tag)
 	}
 	category := strings.TrimSpace(row.CategoryName)
+	if kind == "v" && row.CategoryID > 0 {
+		for _, entry := range ai2048Categories {
+			if entry.ID == "v:"+strconv.Itoa(row.CategoryID) && (category == "" || strings.HasSuffix(entry.Name, "·"+category)) {
+				category = entry.Name
+				break
+			}
+		}
+	}
 	if category == "" && len(tags) > 0 {
 		category = tags[0]
 	}
@@ -323,6 +332,17 @@ func (d *Downloader) fetchAI2048CatalogPage(ctx context.Context, page int, categ
 		values.Set("q", query)
 		values.Set("contentType", "all")
 		values.Set("sortBy", "relevance")
+		// 分类内搜索走接口参数（实测 categoryId/contentType 生效），
+		// 不在本地缓存结果里过滤。
+		switch {
+		case category == "drama" || category == "drama:latest":
+			values.Set("contentType", "drama")
+		case strings.HasPrefix(category, "v:"):
+			values.Set("contentType", "video")
+			values.Set("categoryId", strings.TrimPrefix(category, "v:"))
+		case category != "":
+			return nil, false, errors.New("2048AI 分类无效")
+		}
 		payload, err := d.ai2048FetchPage(ctx, "/search", values)
 		if err != nil {
 			return nil, false, err
@@ -354,9 +374,13 @@ func (d *Downloader) fetchAI2048CatalogPage(ctx context.Context, page int, categ
 		}
 		return items, ai2048HasMore(payload, page), nil
 	}
-	if category == "drama" {
+	if category == "drama" || category == "drama:latest" {
 		values := ai2048PageValues(page)
-		values.Set("sortBy", "heat")
+		if category == "drama:latest" {
+			values.Set("sortBy", "latest")
+		} else {
+			values.Set("sortBy", "heat")
+		}
 		payload, err := d.ai2048FetchPage(ctx, "/short-dramas", values)
 		if err != nil {
 			return nil, false, err

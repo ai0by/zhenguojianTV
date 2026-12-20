@@ -114,6 +114,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('favorite-folder-open-all')));
+      await tester.pumpAndSettle();
       final filter = find.byKey(const ValueKey('follow-filter-updates'));
       await tester.ensureVisible(filter);
       await tester.tap(filter);
@@ -263,4 +265,77 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets(
+    'favorites open as folders with source filter and batch actions',
+    (tester) async {
+      viewport(tester, const Size(390, 844));
+      final store = await create();
+      const other = Drama(id: 'hema:three', source: 'hema', title: '合成三号');
+      final folder = await store.createFavoriteFolder('周末看');
+      await store.toggleFavorite(first, folderId: folder.id);
+      await store.toggleFavorite(second);
+      await store.toggleFavorite(other);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SavedLibrary(
+              repository: LibraryFeatureRepository(),
+              store: store,
+              history: false,
+              onOpen: (_) {},
+              onContinue: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('favorite-folder-open-all')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(ValueKey('favorite-folder-open-${folder.id}')),
+        findsOneWidget,
+      );
+      expect(find.byKey(ValueKey('saved-${first.id}')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('favorite-folder-open-all')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('favorite-source-filter-hema')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(ValueKey('saved-${other.id}')), findsOneWidget);
+      expect(find.byKey(ValueKey('saved-${first.id}')), findsNothing);
+      await tester.tap(
+        find.byKey(const ValueKey('favorite-source-filter-all')),
+      );
+      await tester.pumpAndSettle();
+      await tester.longPress(find.byKey(ValueKey('saved-${second.id}')));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 1 部'), findsOneWidget);
+      await tester.tap(find.byKey(ValueKey('saved-${other.id}')));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 2 部'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('favorite-batch-move')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(ValueKey('favorite-folder-batch-${folder.id}')),
+      );
+      await tester.pumpAndSettle();
+      expect(store.favoriteFolderCount(folder.id), 3);
+      await tester.tap(find.byKey(const ValueKey('favorite-select-entry')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('favorite-select-all')));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 3 部'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('favorite-batch-remove')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '取消收藏'));
+      await tester.pumpAndSettle();
+      expect(store.favorites, isEmpty);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

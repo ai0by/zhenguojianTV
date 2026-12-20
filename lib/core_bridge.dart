@@ -385,6 +385,12 @@ class NativeRepository extends AppRepository {
   /// 也能先用磁盘里的旧数据秒开，再后台静默刷新。
   static const _detailDiskTtl = Duration(hours: 6);
 
+  /// 森林详情里的播放地址是日期式轮换域名，磁盘缓存缩到 1 小时，
+  /// 避免拿过期地址播放失败。目录页缓存则在原生层有界保留 6 小时
+  /// （每桶/总量上限 + LRU），筛选仍走在线接口。
+  static Duration _detailDiskTtlFor(String source) =>
+      source == 'senlin' ? const Duration(hours: 1) : _detailDiskTtl;
+
   /// 磁盘缓存目录，首次使用时解析。
   Directory? _detailCacheDir;
 
@@ -1101,7 +1107,7 @@ class NativeRepository extends AppRepository {
     final diskEntry = await _readDetailFromDisk(cacheKey);
     if (diskEntry != null) {
       _detailCache[cacheKey] = diskEntry;
-      if (now.difference(diskEntry.storedAt) < _detailDiskTtl) {
+      if (now.difference(diskEntry.storedAt) < _detailDiskTtlFor(drama.source)) {
         return diskEntry.detail;
       }
     }

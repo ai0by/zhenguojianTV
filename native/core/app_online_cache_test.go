@@ -1,0 +1,190 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSenlinOnlineFilterParams(t *testing.T) {
+	var queries []string
+	downloader := senlinFixture(t, []string{"https://api.senlin.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		queries = append(queries, request.URL.RawQuery)
+		return sourceFixtureResponse(request, http.StatusOK, senlinPageFixture), nil
+	})
+	if _, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceSenlin, 1, "22+h:168", "示例"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceSenlin, 1, "h:24", ""); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(queries, "&")
+	for _, want := range []string{"ac=list", "t=22", "h=168", "wd=", "h=24"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("在线筛选参数缺 %s: %s", want, joined)
+		}
+	}
+	for _, bad := range []string{"29", "29+h:24", "h:1", "22+23", "abc"} {
+		if validNativeCategory(sourceSenlin, bad) {
+			t.Errorf("分类 %q 应无效", bad)
+		}
+	}
+	if !validNativeCategory(sourceSenlin, "h:720") || !validNativeCategory(sourceSenlin, "47+h:24") {
+		t.Error("时间筛选编码应有效")
+	}
+}
+
+func TestAI2048LocalCatalogCachePruneAndFallback(t *testing.T) {
+	engine := &nativeEngine{
+		catalogs:      map[string][]nativeDrama{},
+		catalogStates: map[string]nativeCatalogState{},
+	}
+	long := strings.Repeat("述", 500)
+	for bucket := 0; bucket < 20; bucket++ {
+		key := fmt.Sprintf("2048ai|v:%d", bucket)
+		items := make([]nativeDrama, 0, 500)
+		for index := 0; index < 500; index++ {
+			items = append(items, nativeDrama{
+				ID: fmt.Sprintf("2048ai:v%d", bucket*1000+index), Source: sourceAI2048,
+				Title: "示例", Category: ai2048Categories[3].Name, Description: long,
+			})
+		}
+		engine.catalogs[key] = items
+		engine.catalogStates[key] = nativeCatalogState{UpdatedAt: time.Now().Add(time.Duration(bucket) * time.Minute)}
+	}
+	engine.pruneLocalCatalogCacheLocked()
+	total := 0
+	for key, items := range engine.catalogs {
+		if len(items) > localCatalogBucketCap {
+			t.Fatalf("桶 %s 超上限 %d", key, len(items))
+		}
+		total += len(items)
+		if len([]rune(items[0].Description)) > localCatalogDescMaxRunes {
+			t.Fatal("简介未截断")
+		}
+	}
+	if total > localCatalogSourceCap {
+		t.Fatalf("总量超上限 %d", total)
+	}
+	if _, found := engine.catalogs["2048ai|v:0"]; found {
+		t.Fatal("最旧桶应先淘汰")
+	}
+	cached, found := engine.localCachedFallback(sourceAI2048, ai2048Categories[3].ID, "", 1)
+	if !found || len(cached.Items) == 0 || cached.Warning == "" {
+		t.Fatalf("离线目录兜底失败 %+v", cached)
+	}
+	search, found := engine.localCachedFallback(sourceAI2048, ai2048Categories[3].ID, "示例", 1)
+	if !found || len(search.Items) == 0 {
+		t.Fatal("离线搜索兜底失败")
+	}
+	if catalogFreshTTL(sourceAI2048) != 6*time.Hour || catalogFreshTTL(sourceSenlin) != 6*time.Hour || catalogFreshTTL(sourceHongguo) != nativeCatalogTTL {
+		t.Fatal("TTL 策略错误")
+	}
+}
+
+func TestAI2048SearchWithinCategoryOnline(t *testing.T) {
+	var rawQuery string
+	downloader := ai2048Fixture(t, func(request *http.Request) (*http.Response, error) {
+		rawQuery = request.URL.RawQuery
+		body := `{"code":200,"data":{"items":[{"id":202,"contentType":"video","title":"示例单视频","categoryId":13,"categoryName":"清纯少女"}],"total":1,"page":1,"size":24,"totalPages":1}}`
+		return sourceFixtureResponse(request, http.StatusOK, body), nil
+	})
+	items, _, err := downloader.fetchAI2048CatalogPage(context.Background(), 1, "v:13", "示例")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("分类内搜索失败 %v", err)
+	}
+	if !strings.Contains(rawQuery, "contentType=video") || !strings.Contains(rawQuery, "categoryId=13") {
+		t.Errorf("分类参数未透传接口: %s", rawQuery)
+	}
+	if items[0].Category != "原创精选·清纯少女" {
+		t.Errorf("分类名未对齐菜单: %q", items[0].Category)
+	}
+	if !validNativeCategory(sourceAI2048, "drama:latest") {
+		t.Error("短剧最新分类应有效")
+	}
+}
+
+func TestSenlinBoundedLocalCatalogCacheLRUAndFallback(t *testing.T) {
+	engine := &nativeEngine{
+		directory:     t.TempDir(),
+		catalogs:      map[string][]nativeDrama{},
+		catalogStates: map[string]nativeCatalogState{},
+	}
+	long := strings.Repeat("述", 500)
+	base := time.Now().Add(-time.Hour)
+	for bucket := 0; bucket < 20; bucket++ {
+		key := fmt.Sprintf("senlin|%d", bucket)
+		items := make([]nativeDrama, 0, 500)
+		for index := 0; index < 500; index++ {
+			items = append(items, nativeDrama{
+				ID: fmt.Sprintf("senlin:%d", bucket*1000+index), Source: sourceSenlin,
+				Title: "示例", Category: "91探花", Description: long,
+			})
+		}
+		engine.catalogs[key] = items
+		// 更新时间与访问时间反序：LRU 应按访问时间淘汰，桶 19 最久未访问。
+		engine.catalogStates[key] = nativeCatalogState{
+			UpdatedAt:  base.Add(time.Duration(bucket) * time.Minute),
+			AccessedAt: base.Add(time.Duration(19-bucket) * time.Minute),
+		}
+	}
+	engine.pruneLocalCatalogCacheLocked()
+	total := 0
+	for key, items := range engine.catalogs {
+		if len(items) > localCatalogBucketCap {
+			t.Fatalf("桶 %s 超上限 %d", key, len(items))
+		}
+		total += len(items)
+		if len([]rune(items[0].Description)) > localCatalogDescMaxRunes {
+			t.Fatal("简介未截断")
+		}
+	}
+	if total > localCatalogSourceCap {
+		t.Fatalf("森林总量超上限 %d", total)
+	}
+	if _, found := engine.catalogs["senlin|19"]; found {
+		t.Fatal("LRU 应先淘汰最久未访问的桶")
+	}
+	if _, found := engine.catalogs["senlin|0"]; !found {
+		t.Fatal("最近访问的桶不应被淘汰")
+	}
+	// 读缓存刷新访问时间（LRU），且新鲜期内可直接命中。
+	before := engine.catalogStates["senlin|0"].AccessedAt
+	if cached := engine.nativeCached("senlin|0"); len(cached.Items) == 0 {
+		t.Fatal("森林应能读有界本地目录缓存")
+	}
+	if !engine.catalogStates["senlin|0"].AccessedAt.After(before) {
+		t.Fatal("读缓存应刷新 LRU 访问时间")
+	}
+	// 在线失败离线回退：目录与搜索都给缓存并带提示。
+	cached, found := engine.localCachedFallback(sourceSenlin, "47", "", 1)
+	if !found || len(cached.Items) == 0 || cached.Warning == "" {
+		t.Fatalf("森林离线目录兜底失败 %+v", cached)
+	}
+	search, found := engine.localCachedFallback(sourceSenlin, "47", "示例", 1)
+	if !found || len(search.Items) == 0 {
+		t.Fatal("森林离线搜索兜底失败")
+	}
+	// 在线目录页落盘进有界缓存（合并旧页后仍封顶）。
+	result := nativeCatalogResult{
+		Items: []nativeDrama{{ID: "senlin:999999", Source: sourceSenlin, Title: "在线条目", Category: "91探花"}},
+		Page:  1,
+	}
+	if err := engine.saveCatalogCache("senlin|47", &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(engine.catalogs["senlin|47"]) == 0 || len(engine.catalogs["senlin|47"]) > localCatalogBucketCap {
+		t.Fatal("森林目录页应落盘且不超桶上限")
+	}
+	if !isBoundedCatalogSource("senlin|47") || !isBoundedCatalogSource("2048ai|v:13") ||
+		isBoundedCatalogSource(sourceHongguo) {
+		t.Fatal("有界缓存站源判定错误")
+	}
+	// 森林条目仍不吸入本地剧库，避免本地筛选混入在线结果。
+	if changed, err := engine.absorbDramas(sourceSenlin, result.Items); err != nil || changed != 0 {
+		t.Fatalf("森林条目不应吸入本地剧库 changed=%d err=%v", changed, err)
+	}
+}

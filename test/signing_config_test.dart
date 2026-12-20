@@ -65,4 +65,25 @@ void main() {
       false,
     );
   });
+
+  test('bootstrap 只等缓存注入，联网刷新不阻塞启动', () async {
+    File(path.join(tmp.path, SigningConfig.cacheFile)).writeAsStringSync(
+      jsonEncode({'profile': 'cached-profile'}),
+    );
+    Object? injected;
+    final watch = Stopwatch()..start();
+    final ok = await SigningConfig.bootstrap(
+      supportDir: tmp.path,
+      inject: (p) async => injected = p,
+      remoteDelay: const Duration(milliseconds: 300),
+    );
+    watch.stop();
+    expect(ok, true);
+    expect(injected, 'cached-profile');
+    // 联网刷新还在延迟中，bootstrap 已经返回。
+    expect(watch.elapsed, lessThan(const Duration(milliseconds: 300)));
+    // 让后台刷新跑完（测试环境 HttpClient 一律 400，不会覆盖注入）。
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    expect(injected, 'cached-profile');
+  });
 }

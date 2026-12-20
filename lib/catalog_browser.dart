@@ -35,6 +35,14 @@ class _CatalogSession {
   int generation = 0;
 }
 
+/// 在线筛选站源：只有森林。森林有有界本地目录缓存（上限 + LRU，
+/// 原生层封顶），但筛选不走本地：分类 / 时间 / 搜索一律走接口
+/// 参数（t/h/wd）向站方查询，不从本地缓存拼分类、不把本地条目
+/// 混进在线结果，缓存只作首屏秒开与断网兜底。
+/// 2048 相反：可以本地缓存并用本地缓存筛选（分类 / 搜索先本地
+/// 过滤），在线请求负责补新数据，所以不在这个集合里。
+const onlineFilterSources = {'senlin'};
+
 class CatalogBrowser {
   CatalogBrowser(this.repository);
   final AppRepository repository;
@@ -52,6 +60,10 @@ class CatalogBrowser {
   }
 
   void _remember(String source, Iterable<Drama> items) {
+    // 森林在线筛选：条目只留在当前会话列表里，不进 Dart 本地剧库，
+    // 避免本地筛选 / 搜索池拿它冒充在线结果（原生层有界目录缓存
+    // 不受影响，只作秒开与断网兜底）。
+    if (onlineFilterSources.contains(source)) return;
     final library = _library.putIfAbsent(source, () => {});
     for (final drama in items) {
       if (drama.source == source) {
@@ -151,8 +163,9 @@ class CatalogBrowser {
     }
     final names = {
       for (final source in group.sources)
-        for (final item in _library[source.id]?.values ?? const <Drama>[])
-          categoryName(item.category),
+        if (!onlineFilterSources.contains(source.id))
+          for (final item in _library[source.id]?.values ?? const <Drama>[])
+            categoryName(item.category),
     }.toList()..sort();
     for (final name in names) {
       choices.putIfAbsent(
@@ -233,7 +246,8 @@ class CatalogBrowser {
     }
     await repository.cancelCatalog();
     if (request != _generation) throw AppFailure('已取消加载');
-    final choice = query.isEmpty ? _choice(group, category) : null;
+    // 搜索叠加分类：分类请求参数与关键词一起发给站方在线筛选。
+    final choice = _choice(group, category);
     final requests = choice != null && !choice.category.local
         ? choice.requests
         : {for (final source in group.sources) source.id: ''};
@@ -261,9 +275,12 @@ class CatalogBrowser {
       }
       if (choice != null) {
         for (final source in group.sources) {
+          if (onlineFilterSources.contains(source.id)) continue;
           for (final item in _library[source.id]?.values ?? const <Drama>[]) {
-            if (choice.category.local ||
-                categoryName(item.category) == choice.category.name) {
+            if ((choice.category.local ||
+                    categoryName(item.category) == choice.category.name) &&
+                (query.isEmpty ||
+                    item.title.toLowerCase().contains(query.toLowerCase()))) {
               items.putIfAbsent(item.id, () => item);
             }
           }

@@ -30,7 +30,7 @@ func TestSenlinCatalogFiltersExcludedCategories(t *testing.T) {
 		if request.URL.Path != "/api.php/provide/vod/" {
 			t.Fatalf("意外请求 %s", request.URL.Path)
 		}
-		if request.URL.Query().Get("ac") != "detail" {
+		if request.URL.Query().Get("ac") != "list" {
 			t.Errorf("目录参数错误: %s", request.URL.RawQuery)
 		}
 		return sourceFixtureResponse(request, http.StatusOK, senlinPageFixture), nil

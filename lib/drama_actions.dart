@@ -260,3 +260,76 @@ Future<void> showFavoriteFolderPicker(
     }
   }
 }
+
+Future<bool> showFavoriteFolderBatchPicker(
+  BuildContext context, {
+  required LocalStore store,
+  required List<String> dramaIds,
+}) async {
+  final epoch = store.profileEpoch;
+  while (context.mounted && epoch == store.profileEpoch) {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text('移动 ${dramaIds.length} 部到收藏夹'),
+        children: [
+          for (final folder in store.favoriteFolders)
+            SimpleDialogOption(
+              key: ValueKey('favorite-folder-batch-${folder.id}'),
+              onPressed: () => Navigator.pop(context, folder.id),
+              child: Row(
+                children: [
+                  Icon(
+                    folder.isDefault
+                        ? Icons.folder_special_outlined
+                        : Icons.folder_outlined,
+                    size: 22,
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Text(
+                      '${folder.name} · ${store.favoriteFolderCount(folder.id)}',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          SimpleDialogOption(
+            key: const ValueKey('favorite-folder-batch-create'),
+            onPressed: () => Navigator.pop(context, '__create__'),
+            child: const Row(
+              children: [
+                Icon(Icons.create_new_folder_outlined, size: 22),
+                SizedBox(width: 14),
+                Text('新建收藏夹'),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    if (choice == null || !context.mounted || epoch != store.profileEpoch) {
+      return false;
+    }
+    try {
+      var folderId = choice;
+      if (choice == '__create__') {
+        final name = await promptFavoriteFolderName(context);
+        if (name == null || !context.mounted) return false;
+        folderId = (await store.createFavoriteFolder(name)).id;
+        if (!context.mounted || epoch != store.profileEpoch) return false;
+      }
+      await store.moveFavorites(dramaIds, folderId);
+      return true;
+    } catch (error) {
+      if (!context.mounted) return false;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(error is StateError ? error.message : '未能保存，请重试。'),
+        ),
+      );
+      if (choice != '__create__') return false;
+    }
+  }
+  return false;
+}

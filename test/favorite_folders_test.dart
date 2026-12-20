@@ -111,4 +111,40 @@ void main() {
     await restored.importBackup(jsonEncode(data));
     expect(restored.favoriteFolderId(drama.id), FavoriteFolder.defaultId);
   });
+
+  test('batch move and batch remove favorites', () async {
+    final (store, platform) = await create();
+    const third = Drama(id: 'hema:3', source: 'hema', title: '丙剧');
+    final folder = await store.createFavoriteFolder('批量夹');
+    await store.toggleFavorite(drama);
+    await store.toggleFavorite(next);
+    await store.toggleFavorite(third);
+    expect(
+      await store.moveFavorites([drama.id, next.id, 'missing:9'], folder.id),
+      2,
+    );
+    expect(store.favoriteFolderCount(folder.id), 2);
+    expect(store.favoriteFolderId(third.id), FavoriteFolder.defaultId);
+    await expectLater(
+      store.moveFavorites([third.id], 'folder-missing'),
+      throwsStateError,
+    );
+    expect(
+      await store.moveFavorites([drama.id], FavoriteFolder.defaultId),
+      1,
+    );
+    expect(store.favoriteFolderId(drama.id), FavoriteFolder.defaultId);
+    final restored = await restart(platform);
+    expect(restored.favoriteFolderId(next.id), folder.id);
+    expect(
+      await restored.removeFavorites([next.id, third.id, 'missing:9']),
+      2,
+    );
+    expect(restored.favorites.single.id, drama.id);
+    expect(restored.following(next.id), isNull);
+    await restored.toggleFavorite(next);
+    expect(restored.favoriteFolderId(next.id), FavoriteFolder.defaultId);
+    expect(await restored.removeFavorites(const []), 0);
+    expect(await restored.moveFavorites(const [], folder.id), 0);
+  });
 }

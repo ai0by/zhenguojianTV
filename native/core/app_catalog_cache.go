@@ -32,9 +32,12 @@ const nativeCatalogTTL = 15 * time.Minute
 
 type nativeCatalogState struct {
 	UpdatedAt time.Time `json:"updatedAt"`
-	Page      int       `json:"page"`
-	HasMore   bool      `json:"hasMore"`
-	Warning   string    `json:"warning,omitempty"`
+	// AccessedAt 最近访问时间，森林/2048 有界缓存 LRU 淘汰依据；
+	// 与 UpdatedAt 分开，避免读缓存延长新鲜期。
+	AccessedAt time.Time `json:"accessedAt,omitempty"`
+	Page       int       `json:"page"`
+	HasMore    bool      `json:"hasMore"`
+	Warning    string    `json:"warning,omitempty"`
 }
 
 type nativeCatalogDisk struct {
@@ -94,6 +97,7 @@ func (engine *nativeEngine) loadCatalogCache() {
 				engine.recommendations[genre] = state
 			}
 		}
+		engine.pruneLocalCatalogCacheLocked()
 		engine.hongguoCatalog = cloneHongguoCatalogState(disk.HongguoApp)
 		if engine.downloader != nil {
 			engine.downloader.restoreHongguoCatalog(disk.HongguoApp)
@@ -106,6 +110,7 @@ func (engine *nativeEngine) loadCatalogCache() {
 	var legacy map[string][]nativeDrama
 	if json.Unmarshal(body, &legacy) == nil && legacy != nil {
 		engine.catalogs = legacy
+		engine.pruneLocalCatalogCacheLocked()
 		for _, items := range engine.catalogs {
 			for index := range items {
 				items[index] = migrateNativeDrama(items[index])
@@ -126,6 +131,13 @@ func (engine *nativeEngine) nativeCached(source string) nativeCatalogResult {
 	source = canonicalProviderSource(source)
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
+	// LRU：读有界缓存桶刷新访问时间（仅内存，下次写盘时持久化）。
+	if isBoundedCatalogSource(source) {
+		if state, found := engine.catalogStates[source]; found {
+			state.AccessedAt = time.Now()
+			engine.catalogStates[source] = state
+		}
+	}
 	items := append([]nativeDrama{}, engine.catalogs[source]...)
 	for index := range items {
 		items[index].Cover = repairLegacyCoverURL(items[index])
@@ -134,7 +146,7 @@ func (engine *nativeEngine) nativeCached(source string) nativeCatalogResult {
 	age := time.Since(state.UpdatedAt)
 	result := nativeCatalogResult{
 		Items: items, Page: max(1, state.Page), HasMore: !found || state.HasMore,
-		Fresh:   len(items) > 0 && state.Warning == "" && !state.UpdatedAt.IsZero() && age >= 0 && age < nativeCatalogTTL,
+		Fresh:   len(items) > 0 && state.Warning == "" && !state.UpdatedAt.IsZero() && age >= 0 && age < catalogFreshTTL(strings.SplitN(source, "|", 2)[0]),
 		Warning: state.Warning,
 	}
 	if engine.catalogSaveError != nil {
@@ -279,15 +291,19 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 		result.HasMore = true
 	}
 	state.Page, state.HasMore = result.Page, result.HasMore
+	state.AccessedAt = time.Now()
 	state.Warning = result.Warning
 	if result.Warning == "" {
 		state.UpdatedAt = time.Now()
 		result.Fresh = true
 	}
 	engine.catalogStates[source] = state
-	if base, _, categorized := strings.Cut(source, "|"); categorized {
+	if base, _, categorized := strings.Cut(source, "|"); categorized && !isBoundedCatalogSource(base) {
+		// 森林/2048 不把分类桶再并进基础桶：同一批条目存两份，
+		// 浏览几个分类就能把 catalogs.json 撑大一倍。
 		engine.catalogs[base] = mergeNativeCatalog(engine.catalogs[base], items)
 	}
+	engine.pruneLocalCatalogCacheLocked()
 	err := engine.writeCatalogDiskLocked()
 	result.saveError = err
 	if err != nil {
@@ -298,6 +314,7 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 }
 
 func (engine *nativeEngine) writeCatalogDiskLocked() error {
+	engine.pruneLocalCatalogCacheLocked()
 	engine.catalogDiskWrites.Add(1)
 	body, err := json.Marshal(nativeCatalogDisk{Version: 3, Catalogs: engine.catalogs, States: engine.catalogStates, Categories: engine.categoryOptions, HongguoApp: engine.hongguoCatalog, Recommendations: engine.recommendations})
 	if err == nil && int64(len(body)) > nativeCatalogMaxBytes {
@@ -393,7 +410,7 @@ func (engine *nativeEngine) saveDetailMetadata(drama nativeDrama) error {
 // 返回被刷新过字段的条目数，供调用方判断要不要通知 UI。
 func (engine *nativeEngine) absorbDramas(source string, items []nativeDrama) (changed int, err error) {
 	source = canonicalProviderSource(source)
-	if source == "" || len(items) == 0 {
+	if source == "" || len(items) == 0 || source == sourceSenlin {
 		return 0, nil
 	}
 	engine.mu.Lock()

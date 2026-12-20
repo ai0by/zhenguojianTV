@@ -162,10 +162,16 @@ class _AppBootstrapState extends State<AppBootstrap>
   Future<void> _initialize() async {
     setState(() {
       error = null;
-    });    try {
-      final preferences = await SharedPreferences.getInstance();
-      device = await AppDevice.detect();
-      await repository.initialize();
+    });
+    try {
+      // 三路互不依赖，并行等：串行 await 时开屏时长是三者之和，
+      // 并行后只取决于最慢的一路（通常是原生核心初始化）。
+      final (preferences, detected, _) = await (
+        SharedPreferences.getInstance(),
+        AppDevice.detect(),
+        repository.initialize(),
+      ).wait;
+      device = detected;
       if (mounted) {
         setState(() {
           store = LocalStore(preferences);

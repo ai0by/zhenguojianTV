@@ -116,6 +116,46 @@ type maccmsAPIRow struct {
 	Content  string `json:"vod_content"`
 	PlayFrom string `json:"vod_play_from"`
 	PlayURL  string `json:"vod_play_url"`
+	Time     string `json:"vod_time"`
+	Year     string `json:"vod_year"`
+	Score    string `json:"vod_score"`
+	Class    string `json:"vod_class"`
+}
+
+// parseSenlinCategory 解析在线筛选编码：`<分类id>`、`<分类id>+h:<小时>`、
+// `h:<小时>`（全部 + 近 N 小时）。筛选一律走接口参数 t/h 向站方查询，
+// 不在本地缓存里过滤冒充在线结果。小时数只允许固定档位。
+func parseSenlinCategory(category string) (typeID, hours string, ok bool) {
+	category = strings.TrimSpace(category)
+	if category == "" {
+		return "", "", true
+	}
+	parts := strings.Split(category, "+")
+	if len(parts) > 2 {
+		return "", "", false
+	}
+	for _, part := range parts {
+		if strings.HasPrefix(part, "h:") {
+			hours = strings.TrimPrefix(part, "h:")
+			switch hours {
+			case "24", "168", "720":
+			default:
+				return "", "", false
+			}
+			continue
+		}
+		if typeID != "" || !ai2048NumericID(part) {
+			return "", "", false
+		}
+		typeID = part
+	}
+	return typeID, hours, true
+}
+
+var senlinTimeCategories = []nativeCategory{
+	{ID: "h:24", Name: "近24小时"},
+	{ID: "h:168", Name: "近7天"},
+	{ID: "h:720", Name: "近30天"},
 }
 
 type maccmsAPIPage struct {
@@ -215,6 +255,19 @@ func (d *Downloader) maccmsAPIRequestOnce(ctx context.Context, profile maccmsAPI
 
 func (p maccmsAPIProfile) dramaFromRow(row maccmsAPIRow) Drama {
 	id := strconv.FormatInt(row.ID, 10)
+	online := strings.TrimSpace(row.Time)
+	if len(online) > 10 {
+		online = online[:10]
+	}
+	if online == "" {
+		online = strings.TrimSpace(row.Year)
+	}
+	var tags []string
+	for _, tag := range strings.Split(row.Class, ",") {
+		if tag = strings.TrimSpace(tag); tag != "" && len(tags) < 8 {
+			tags = append(tags, tag)
+		}
+	}
 	return Drama{
 		ID:           p.source + ":" + id,
 		Source:       p.source,
@@ -224,6 +277,9 @@ func (p maccmsAPIProfile) dramaFromRow(row maccmsAPIRow) Drama {
 		Cover:        providerCoverAddress(row.Pic, p.siteBase+"/"),
 		EpisodeCount: 1,
 		Category:     strings.TrimSpace(row.TypeName),
+		Tags:         tags,
+		Heat:         strings.TrimSpace(row.Score),
+		OnlineDate:   online,
 		ChannelName:  p.name,
 	}
 }
@@ -240,8 +296,8 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 	if len([]rune(query)) > maccmsAPIMaxQuery {
 		return nil, false, errors.New(profile.name + "搜索关键词过长")
 	}
-	category = strings.TrimSpace(category)
-	if category != "" && !profile.allowedCategory(mustAtoi(category)) {
+	typeID, hours, valid := parseSenlinCategory(category)
+	if !valid || (typeID != "" && !profile.allowedCategory(mustAtoi(typeID))) {
 		return nil, false, errors.New(profile.name + "分类无效")
 	}
 	// 「全部」与搜索会混入被排除分类，过滤后可能整页为空；
@@ -251,9 +307,15 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 	hasMore := false
 	for attempt := 0; attempt < 5; attempt++ {
 		current := page + attempt
-		values := url.Values{"ac": {"detail"}, "pg": {strconv.Itoa(current)}}
-		if category != "" {
-			values.Set("t", category)
+		// 目录/搜索用 ac=list：不带 vod_play_url 与简介，单页体积
+		// 约为 ac=detail 的 1/3（2026-12 实测 13KB vs 38KB），
+		// 详情才用 ac=detail+ids。筛选参数 t/h/wd 都向站方查询。
+		values := url.Values{"ac": {"list"}, "pg": {strconv.Itoa(current)}}
+		if typeID != "" {
+			values.Set("t", typeID)
+		}
+		if hours != "" {
+			values.Set("h", hours)
 		}
 		if query != "" {
 			values.Set("wd", query)
@@ -276,7 +338,7 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 			items = append(items, profile.dramaFromRow(row))
 		}
 		hasMore = payload.PageCount > current
-		if len(items) > 0 || !hasMore || category != "" {
+		if len(items) > 0 || !hasMore || typeID != "" {
 			break
 		}
 	}

@@ -794,6 +794,66 @@ class LocalStore extends ChangeNotifier {
     });
   }
 
+  Future<int> moveFavorites(Iterable<String> dramaIds, String folderId) {
+    final epoch = _epoch;
+    final ids = dramaIds.toSet();
+    return _queue(() async {
+      if (locked || epoch != _epoch) return 0;
+      if (folderId != FavoriteFolder.defaultId &&
+          !_favoriteFolders.any((folder) => folder.id == folderId)) {
+        throw StateError('收藏夹不存在');
+      }
+      final targets = ids.where(_favorites.containsKey).toList();
+      if (targets.isEmpty) return 0;
+      final assignments = Map.of(_favoriteFolderAssignments);
+      for (final id in targets) {
+        if (folderId == FavoriteFolder.defaultId) {
+          assignments.remove(id);
+        } else {
+          assignments[id] = folderId;
+        }
+      }
+      await _commit({
+        _key('favoriteFolderAssignments'): _encodeFolderAssignments(
+          assignments,
+        ),
+      });
+      _loadLibrary();
+      _notify();
+      return targets.length;
+    });
+  }
+
+  Future<int> removeFavorites(Iterable<String> dramaIds) {
+    final epoch = _epoch;
+    final ids = dramaIds.toSet();
+    return _queue(() async {
+      if (locked || epoch != _epoch) return 0;
+      final targets = ids.where(_favorites.containsKey).toList();
+      if (targets.isEmpty) return 0;
+      final entries = Map.of(_favorites);
+      final states = Map.of(_followStates);
+      final assignments = Map.of(_favoriteFolderAssignments);
+      for (final id in targets) {
+        entries.remove(id);
+        states.remove(id);
+        assignments.remove(id);
+      }
+      await _commit({
+        _key('favorites'): jsonEncode(
+          entries.values.map((entry) => entry.toJson()).toList(),
+        ),
+        _key('followStates'): _encodeFollowStates(states),
+        _key('favoriteFolderAssignments'): _encodeFolderAssignments(
+          assignments,
+        ),
+      });
+      _loadLibrary();
+      _notify();
+      return targets.length;
+    });
+  }
+
   Future<void> toggleFavorite(Drama drama, {String? folderId}) {
     final epoch = _epoch;
     return _queue(() async {
