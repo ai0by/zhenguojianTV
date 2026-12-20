@@ -429,12 +429,10 @@ class UpdateDownloader extends ChangeNotifier {
     final sha = (asset?.sha256 ?? '').toLowerCase();
     if (await meta.exists()) {
       final fields = <String, String>{};
-      final String metaText;
+      var metaText = '';
       try {
         metaText = await meta.readAsString();
-      } catch (_) {
-        metaText = '';
-      }
+      } catch (_) {}
       for (final line in metaText.split('\n')) {
         final split = line.indexOf('=');
         if (split > 0) {
