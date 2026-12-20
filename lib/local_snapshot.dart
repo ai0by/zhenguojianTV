@@ -12,6 +12,8 @@ class LocalSnapshot {
   static const libraryKeys = {
     'history',
     'favorites',
+    'favoriteFolders',
+    'favoriteFolderAssignments',
     'followStates',
     'mediaHistory',
     'source',
@@ -51,7 +53,7 @@ class LocalSnapshot {
       globalKeys.contains(key) ||
       libraryKeys.contains(key) ||
       RegExp(
-        r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|followStates|mediaHistory|source|multiSources|hideVip|sourceScope|scopeUnlocked|blackhole|playback|precache|downloadPreferences|catalogView|recentSearches|discoverSections|lanRecords|lanSettings|lanReceipts)$',
+        r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|favoriteFolders|favoriteFolderAssignments|followStates|mediaHistory|source|multiSources|hideVip|sourceScope|scopeUnlocked|blackhole|playback|precache|downloadPreferences|catalogView|recentSearches|discoverSections|lanRecords|lanSettings|lanReceipts)$',
       ).hasMatch(key);
 
   Map<String, Object> get values => Map.of(_values);

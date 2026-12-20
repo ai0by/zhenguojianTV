@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -225,10 +226,17 @@ type nativeEngine struct {
 	playbackMu       sync.Mutex
 	playbackSequence int64
 	playbackCancel   context.CancelFunc
-	sourceTasks      map[string]*nativeSourceTask
-	sourceRecords    map[string]nativeSourceRecord
-	sourceCatalogMu  sync.Mutex
-	sourceCatalogs   map[string]chan struct{}
+	// 快照同步进度（atomic，catalogSnapshotProgress 查询）与统一
+	// 下载引擎（线路吞吐/熔断状态）；catalogDiskWrites 计剧库落盘
+	// 次数，验证整轮同步只落盘一次。
+	snapshotProgress  catalogSnapshotProgressState
+	fetchMu           sync.Mutex
+	fetchEngine       *downloadEngine
+	catalogDiskWrites atomic.Int64
+	sourceTasks       map[string]*nativeSourceTask
+	sourceRecords     map[string]nativeSourceRecord
+	sourceCatalogMu   sync.Mutex
+	sourceCatalogs    map[string]chan struct{}
 }
 
 var nativeState struct {
@@ -457,6 +465,29 @@ func NativeRequest(raw string) (result string) {
 	return string(body)
 }
 
+// nativeDispatchDuration 是每个动作的 dispatch 层总时长。快照整轮预算
+// 400s（catalogSnapshotTotalTimeout），dispatch 必须给足 420s；旧默认
+// 60s 会把同步在总预算前掐断，且首因被吞，用户只看到无具体错误的失败。
+func nativeDispatchDuration(action string) time.Duration {
+	switch action {
+	case "syncCatalogSnapshot":
+		return 420 * time.Second
+	case "moveDownloads":
+		return 10 * time.Minute
+	case "preload":
+		return 15 * time.Second
+	case "precache":
+		// 整集预缓存要下几十 MB，给足时间；用户切走时由 `cancelPrecache` 中断。
+		return 3 * time.Minute
+	case "danmaku":
+		// 弹幕是"当下就要"的数据：一个 30 秒窗口的弹幕晚到 20 秒已经没有意义，
+		// 与其让它拖满 60 秒、期间一直占着请求名额，不如早点失败让前端重试。
+		return 20 * time.Second
+	default:
+		return 60 * time.Second
+	}
+}
+
 func nativeDispatch(input nativeInput) (any, error) {
 	if err := nativeAuthorizeInput(input); err != nil {
 		return nil, err
@@ -479,20 +510,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 	if engine == nil {
 		return nil, errors.New("应用核心尚未就绪，请重新打开应用")
 	}
-	duration := 60 * time.Second
-	if input.Action == "moveDownloads" {
-		duration = 10 * time.Minute
-	} else if input.Action == "preload" {
-		duration = 15 * time.Second
-	} else if input.Action == "precache" {
-		// 整集预缓存要下几十 MB，给足时间；用户切走时由 `cancelPrecache` 中断。
-		duration = 3 * time.Minute
-	} else if input.Action == "danmaku" {
-		// 弹幕是"当下就要"的数据：一个 30 秒窗口的弹幕晚到 20 秒已经没有意义，
-		// 与其让它拖满 60 秒、期间一直占着请求名额，不如早点失败让前端重试。
-		duration = 20 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), duration)
+	ctx, cancel := context.WithTimeout(context.Background(), nativeDispatchDuration(input.Action))
 	defer cancel()
 	// 0.8.21：弹幕也登记成"可取消的读请求"。
 	//
@@ -601,6 +619,9 @@ func nativeDispatch(input nativeInput) (any, error) {
 		// `CatalogSources` 是用户当前启用的站源，只下载这些，省流量。
 		// Force = 强制重新同步：绕过版本/sha/条数判定整份重灌。
 		return engine.syncCatalogSnapshot(ctx, input.CatalogSources, input.Force)
+	case "catalogSnapshotProgress":
+		// 同步进度查询：done/total 按站源，bytes/totalBytes 为真实字节。
+		return engine.catalogSnapshotProgress(), nil
 	case "catalogSnapshotInfo":
 		// 剧集快照索引摘要（0.8.20）：只读 index.json，给「同步远程数据源」
 		// 按钮显示远端数据的同步时间与规模，不下载任何站源文件。

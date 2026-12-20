@@ -709,6 +709,8 @@ class CatalogSnapshotSyncResult {
     this.failed = const [],
     this.failure = '',
     this.route = '',
+    this.failures = const {},
+    this.fallback = const [],
   });
 
   final bool changed;
@@ -717,6 +719,8 @@ class CatalogSnapshotSyncResult {
   final List<String> failed;
   final String failure;
   final String route;
+  final Map<String, String> failures;
+  final List<String> fallback;
 
   factory CatalogSnapshotSyncResult.fromJson(Map<String, dynamic> json) {
     List<String> strings(Object? value) => value is List
@@ -729,6 +733,45 @@ class CatalogSnapshotSyncResult {
       failed: strings(json['failed']),
       failure: json['failure'] as String? ?? '',
       route: json['route'] as String? ?? '',
+      failures: json['failures'] is Map
+          ? {
+              for (final e in (json['failures'] as Map).entries)
+                if (e.key is String && e.value is String)
+                  e.key as String: e.value as String,
+            }
+          : const {},
+      fallback: strings(json['fallback']),
+    );
+  }
+}
+
+class CatalogSnapshotProgress {
+  const CatalogSnapshotProgress({
+    this.running = false,
+    this.done = 0,
+    this.total = 0,
+    this.bytes = 0,
+    this.totalBytes = 0,
+    this.updated = 0,
+    this.failed = 0,
+  });
+  final bool running;
+  final int done;
+  final int total;
+  final int bytes;
+  final int totalBytes;
+  final int updated;
+  final int failed;
+  factory CatalogSnapshotProgress.fromJson(Map<String, dynamic> json) {
+    int n(String k) => json[k] is num ? (json[k] as num).toInt() : 0;
+    return CatalogSnapshotProgress(
+      running: json['running'] == true,
+      done: n('done'),
+      total: n('total'),
+      bytes: n('bytes'),
+      totalBytes: n('totalBytes'),
+      updated: n('updated'),
+      failed: n('failed'),
     );
   }
 }

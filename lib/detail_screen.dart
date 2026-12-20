@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'drama_actions.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -757,6 +758,20 @@ class _DetailScreenState extends State<DetailScreen> {
                 const Icon(Icons.expand_more_rounded, size: 18),
               ],
             ),
+          ),
+        ),
+        ActionChip(
+          key: const ValueKey('favorite-folder'),
+          avatar: const Icon(Icons.folder_outlined, size: 18),
+          label: Text(
+            state == null
+                ? '收藏到文件夹'
+                : widget.store.favoriteFolderOf(drama.id).name,
+          ),
+          onPressed: () => showFavoriteFolderPicker(
+            context,
+            store: widget.store,
+            drama: drama,
           ),
         ),
         if (state != null && state.newEpisodes > 0)

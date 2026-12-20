@@ -35,6 +35,7 @@ class SavedLibrary extends StatefulWidget {
 class _SavedLibraryState extends State<SavedLibrary> {
   final _search = TextEditingController();
   String _filter = '';
+  String? _folderId;
 
   @override
   void dispose() {
@@ -102,6 +103,117 @@ class _SavedLibraryState extends State<SavedLibrary> {
     );
   }
 
+  Future<void> _manageFolders() async {
+    final epoch = widget.store.profileEpoch;
+    while (mounted && epoch == widget.store.profileEpoch) {
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: const Text('管理收藏夹'),
+          children: [
+            const ListTile(
+              leading: Icon(Icons.folder_special_outlined),
+              title: Text('默认收藏夹'),
+              subtitle: Text('不能改名或删除'),
+            ),
+            for (final folder in widget.store.favoriteFolders.skip(1))
+              ListTile(
+                leading: const Icon(Icons.folder_outlined),
+                title: Text(folder.name),
+                subtitle: Text(
+                  '${widget.store.favoriteFolderCount(folder.id)} 部',
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: '改名',
+                      icon: const Icon(Icons.edit_outlined),
+                      onPressed: () =>
+                          Navigator.pop(context, 'rename:${folder.id}'),
+                    ),
+                    IconButton(
+                      tooltip: '删除',
+                      icon: const Icon(Icons.delete_outline_rounded),
+                      onPressed: () =>
+                          Navigator.pop(context, 'delete:${folder.id}'),
+                    ),
+                  ],
+                ),
+              ),
+            SimpleDialogOption(
+              key: const ValueKey('favorite-folder-manage-create'),
+              onPressed: () => Navigator.pop(context, 'create'),
+              child: const Row(
+                children: [
+                  Icon(Icons.create_new_folder_outlined, size: 22),
+                  SizedBox(width: 14),
+                  Text('新建收藏夹'),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+      if (choice == null || !mounted || epoch != widget.store.profileEpoch) {
+        return;
+      }
+      try {
+        if (choice == 'create') {
+          final name = await promptFavoriteFolderName(context);
+          if (name == null || !mounted) return;
+          await widget.store.createFavoriteFolder(name);
+        } else if (choice.startsWith('rename:')) {
+          final id = choice.substring(7);
+          final folder = widget.store.favoriteFolders.firstWhere(
+            (folder) => folder.id == id,
+          );
+          final name = await promptFavoriteFolderName(
+            context,
+            title: '收藏夹改名',
+            initial: folder.name,
+          );
+          if (name == null || !mounted) return;
+          await widget.store.renameFavoriteFolder(id, name);
+        } else if (choice.startsWith('delete:')) {
+          final id = choice.substring(7);
+          final folder = widget.store.favoriteFolders.firstWhere(
+            (folder) => folder.id == id,
+          );
+          final accepted = await showDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: Text('删除「${folder.name}」？'),
+              content: const Text('夹内剧集会移回默认收藏夹，不会取消收藏。'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('删除'),
+                ),
+              ],
+            ),
+          );
+          if (accepted != true || !mounted) continue;
+          await widget.store.deleteFavoriteFolder(id);
+          if (_folderId == id) setState(() => _folderId = null);
+        }
+      } catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              error is StateError ? error.message : '未能保存，请重试。',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: widget.store,
@@ -111,6 +223,11 @@ class _SavedLibraryState extends State<SavedLibrary> {
           ? history.map((entry) => entry.drama).toList()
           : widget.store.favorites;
       final items = all.where((drama) {
+        if (!widget.history &&
+            _folderId != null &&
+            widget.store.favoriteFolderId(drama.id) != _folderId) {
+          return false;
+        }
         if (!matchesDramaQuery(drama, _search.text)) return false;
         final state = widget.store.following(drama.id);
         return widget.history ||
@@ -140,6 +257,13 @@ class _SavedLibraryState extends State<SavedLibrary> {
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
               ),
+              if (!widget.history)
+                IconButton(
+                  key: const ValueKey('favorite-folder-manage'),
+                  tooltip: '管理收藏夹',
+                  onPressed: _manageFolders,
+                  icon: const Icon(Icons.folder_outlined),
+                ),
               if (widget.history && all.isNotEmpty)
                 IconButton(
                   tooltip: '清空观看记录',
@@ -171,6 +295,36 @@ class _SavedLibraryState extends State<SavedLibrary> {
             ),
           ),
         ),
+        if (!widget.history)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Row(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    key: const ValueKey('favorite-folder-all'),
+                    label: Text('全部收藏 · ${all.length}'),
+                    selected: _folderId == null,
+                    onSelected: (_) => setState(() => _folderId = null),
+                  ),
+                ),
+                for (final folder in widget.store.favoriteFolders)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      key: ValueKey('favorite-folder-chip-${folder.id}'),
+                      label: Text(
+                        '${folder.name} · ${widget.store.favoriteFolderCount(folder.id)}',
+                      ),
+                      selected: _folderId == folder.id,
+                      onSelected: (_) => setState(() => _folderId = folder.id),
+                    ),
+                  ),
+              ],
+            ),
+          ),
         if (!widget.history)
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
@@ -249,7 +403,7 @@ class _SavedLibraryState extends State<SavedLibrary> {
                       ? empty
                       : RemoteGrid(
                           key: ValueKey(
-                            'saved-tv-${widget.history}-$_filter-${_search.text}',
+                            'saved-tv-${widget.history}-$_folderId-$_filter-${_search.text}',
                           ),
                           itemKeys: items.map((item) => item.id).toList(),
                           columns: columns,
@@ -267,7 +421,7 @@ class _SavedLibraryState extends State<SavedLibrary> {
           final padding = constraints.maxWidth < 600 ? 16.0 : 24.0;
           return CustomScrollView(
             key: PageStorageKey(
-              'saved-${widget.history}-$_filter-${_search.text}',
+              'saved-${widget.history}-$_folderId-$_filter-${_search.text}',
             ),
             slivers: [
               SliverToBoxAdapter(child: Column(children: header)),

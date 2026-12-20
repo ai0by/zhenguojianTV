@@ -298,6 +298,7 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 }
 
 func (engine *nativeEngine) writeCatalogDiskLocked() error {
+	engine.catalogDiskWrites.Add(1)
 	body, err := json.Marshal(nativeCatalogDisk{Version: 3, Catalogs: engine.catalogs, States: engine.catalogStates, Categories: engine.categoryOptions, HongguoApp: engine.hongguoCatalog, Recommendations: engine.recommendations})
 	if err == nil && int64(len(body)) > nativeCatalogMaxBytes {
 		err = &nativeCatalogLimitError{size: int64(len(body))}

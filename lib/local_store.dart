@@ -10,6 +10,7 @@ import 'playback_preferences.dart';
 import 'playback_cache.dart';
 import 'download_preferences.dart';
 import 'catalog_sort.dart';
+import 'favorite_folders.dart';
 import 'follow_state.dart';
 import 'lan_sync_models.dart';
 
@@ -30,6 +31,8 @@ class LocalStore extends ChangeNotifier {
   final Map<String, WatchEntry> _history = {};
   final Map<String, Drama> _favorites = {};
   final Map<String, FollowState> _followStates = {};
+  List<FavoriteFolder> _favoriteFolders = [];
+  final Map<String, String> _favoriteFolderAssignments = {};
   Future<void> _writes = Future<void>.value();
   List<LocalProfile> _profiles = [];
   String _current = 'default';
@@ -94,6 +97,8 @@ class LocalStore extends ChangeNotifier {
     _history.clear();
     _favorites.clear();
     _followStates.clear();
+    _favoriteFolders = [];
+    _favoriteFolderAssignments.clear();
     _epoch++;
   }
 
@@ -163,6 +168,8 @@ class LocalStore extends ChangeNotifier {
     _history.clear();
     _favorites.clear();
     _followStates.clear();
+    _favoriteFolders = [];
+    _favoriteFolderAssignments.clear();
     if (_configurationError != null) return;
     for (final row in readJsonList(_string(_key('history')))) {
       try {
@@ -176,6 +183,29 @@ class LocalStore extends ChangeNotifier {
         _favorites[drama.id] = drama;
       } catch (_) {}
     }
+    final folderIds = <String>{};
+    for (final row in readJsonList(_string(_key('favoriteFolders')))) {
+      try {
+        final folder = FavoriteFolder.fromJson(row);
+        if (folderIds.add(folder.id) &&
+            _favoriteFolders.length < FavoriteFolder.maxFolders) {
+          _favoriteFolders.add(folder);
+        }
+      } catch (_) {}
+    }
+    _favoriteFolders.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    try {
+      final assignments = Map<String, dynamic>.from(
+        jsonDecode(_string(_key('favoriteFolderAssignments')) ?? '{}') as Map,
+      );
+      for (final entry in assignments.entries) {
+        if (_favorites.containsKey(entry.key) &&
+            entry.value is String &&
+            folderIds.contains(entry.value)) {
+          _favoriteFolderAssignments[entry.key] = entry.value as String;
+        }
+      }
+    } catch (_) {}
     Map<String, dynamic> states = {};
     try {
       states = Map<String, dynamic>.from(
@@ -206,6 +236,27 @@ class LocalStore extends ChangeNotifier {
       .toList()
       .reversed
       .toList();
+  List<FavoriteFolder> get favoriteFolders => [
+    FavoriteFolder.defaultFolder,
+    ..._favoriteFolders,
+  ];
+
+  String favoriteFolderId(String dramaId) =>
+      _favoriteFolderAssignments[dramaId] ?? FavoriteFolder.defaultId;
+
+  FavoriteFolder favoriteFolderOf(String dramaId) => favoriteFolders
+      .firstWhere((folder) => folder.id == favoriteFolderId(dramaId));
+
+  List<Drama> favoritesInFolder(String? folderId) => folderId == null
+      ? favorites
+      : favorites
+            .where((drama) => favoriteFolderId(drama.id) == folderId)
+            .toList();
+
+  int favoriteFolderCount(String folderId) => favorites
+      .where((drama) => favoriteFolderId(drama.id) == folderId)
+      .length;
+
   WatchEntry? watched(String id) {
     WatchEntry? entry = _history[id];
     if (entry == null && isFavorite(id)) {
@@ -616,25 +667,165 @@ class LocalStore extends ChangeNotifier {
     return _setting(_key('downloadPreferences'), jsonEncode(value.toJson()));
   }
 
-  Future<void> toggleFavorite(Drama drama) {
+  String _encodeFavoriteFolders(List<FavoriteFolder> folders) =>
+      jsonEncode(folders.map((folder) => folder.toJson()).toList());
+
+  String _encodeFolderAssignments(Map<String, String> assignments) =>
+      jsonEncode({
+        for (final entry in assignments.entries)
+          if (entry.value != FavoriteFolder.defaultId) entry.key: entry.value,
+      });
+
+  void _checkFolderName(String name, {String? exceptId}) {
+    if (name == FavoriteFolder.defaultFolder.name ||
+        _favoriteFolders.any(
+          (folder) =>
+              folder.id != exceptId &&
+              folder.name.toLowerCase() == name.toLowerCase(),
+        )) {
+      throw StateError('已有同名收藏夹');
+    }
+  }
+
+  Future<FavoriteFolder> createFavoriteFolder(String name) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked || epoch != _epoch) throw StateError('当前用户不可用');
+      final valid = FavoriteFolder.validateName(name);
+      _checkFolderName(valid);
+      if (_favoriteFolders.length >= FavoriteFolder.maxFolders) {
+        throw StateError('收藏夹数量已达上限');
+      }
+      final now = DateTime.now().microsecondsSinceEpoch;
+      final folder = FavoriteFolder(
+        id: 'folder-$now',
+        name: valid,
+        createdAt: now,
+      );
+      await _commit({
+        _key('favoriteFolders'): _encodeFavoriteFolders([
+          ..._favoriteFolders,
+          folder,
+        ]),
+      });
+      _loadLibrary();
+      _notify();
+      return folder;
+    });
+  }
+
+  Future<void> renameFavoriteFolder(String id, String name) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked || epoch != _epoch) return;
+      if (id == FavoriteFolder.defaultId) {
+        throw StateError('默认收藏夹不能改名');
+      }
+      final valid = FavoriteFolder.validateName(name);
+      _checkFolderName(valid, exceptId: id);
+      final folders = [
+        for (final folder in _favoriteFolders)
+          if (folder.id == id)
+            FavoriteFolder(
+              id: folder.id,
+              name: valid,
+              createdAt: folder.createdAt,
+            )
+          else
+            folder,
+      ];
+      if (folders.length != _favoriteFolders.length ||
+          !_favoriteFolders.any((folder) => folder.id == id)) {
+        throw StateError('收藏夹不存在');
+      }
+      await _commit({_key('favoriteFolders'): _encodeFavoriteFolders(folders)});
+      _loadLibrary();
+      _notify();
+    });
+  }
+
+  Future<void> deleteFavoriteFolder(String id) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked || epoch != _epoch) return;
+      if (id == FavoriteFolder.defaultId) {
+        throw StateError('默认收藏夹不能删除');
+      }
+      if (!_favoriteFolders.any((folder) => folder.id == id)) {
+        throw StateError('收藏夹不存在');
+      }
+      final assignments = Map.of(_favoriteFolderAssignments)
+        ..removeWhere((_, folderId) => folderId == id);
+      await _commit({
+        _key('favoriteFolders'): _encodeFavoriteFolders(
+          _favoriteFolders.where((folder) => folder.id != id).toList(),
+        ),
+        _key('favoriteFolderAssignments'): _encodeFolderAssignments(
+          assignments,
+        ),
+      });
+      _loadLibrary();
+      _notify();
+    });
+  }
+
+  Future<void> moveFavorite(String dramaId, String folderId) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked || epoch != _epoch) return;
+      if (!_favorites.containsKey(dramaId)) throw StateError('该剧不在收藏中');
+      if (folderId != FavoriteFolder.defaultId &&
+          !_favoriteFolders.any((folder) => folder.id == folderId)) {
+        throw StateError('收藏夹不存在');
+      }
+      final assignments = Map.of(_favoriteFolderAssignments);
+      if (folderId == FavoriteFolder.defaultId) {
+        assignments.remove(dramaId);
+      } else {
+        assignments[dramaId] = folderId;
+      }
+      await _commit({
+        _key('favoriteFolderAssignments'): _encodeFolderAssignments(
+          assignments,
+        ),
+      });
+      _loadLibrary();
+      _notify();
+    });
+  }
+
+  Future<void> toggleFavorite(Drama drama, {String? folderId}) {
     final epoch = _epoch;
     return _queue(() async {
       if (!allowsSource(drama.source) || epoch != _epoch) return;
       final entries = Map.of(_favorites);
       final states = Map.of(_followStates);
+      final assignments = Map.of(_favoriteFolderAssignments);
       if (entries.containsKey(drama.id)) {
         entries.remove(drama.id);
         states.remove(drama.id);
+        assignments.remove(drama.id);
       } else {
         if (entries.length >= 20000) throw StateError('追剧数量已达上限，请先整理追剧');
+        if (folderId != null &&
+            folderId != FavoriteFolder.defaultId &&
+            !_favoriteFolders.any((folder) => folder.id == folderId)) {
+          throw StateError('收藏夹不存在');
+        }
         entries[drama.id] = drama;
         states[drama.id] = FollowState.initial(drama, _history[drama.id]);
+        if (folderId != null && folderId != FavoriteFolder.defaultId) {
+          assignments[drama.id] = folderId;
+        }
       }
       await _commit({
         _key('favorites'): jsonEncode(
           entries.values.map((entry) => entry.toJson()).toList(),
         ),
         _key('followStates'): _encodeFollowStates(states),
+        _key('favoriteFolderAssignments'): _encodeFolderAssignments(
+          assignments,
+        ),
       });
       _loadLibrary();
       _notify();
@@ -986,6 +1177,12 @@ class LocalStore extends ChangeNotifier {
             ..._backupFollowSync(profile.id),
             'history': readJsonList(_string(_key('history', profile.id))),
             'favorites': readJsonList(_string(_key('favorites', profile.id))),
+            'favoriteFolders': readJsonList(
+              _string(_key('favoriteFolders', profile.id)),
+            ),
+            'favoriteFolderAssignments': jsonDecode(
+              _string(_key('favoriteFolderAssignments', profile.id)) ?? '{}',
+            ),
             'followStates': jsonDecode(
               _string(_key('followStates', profile.id)) ?? '{}',
             ),
@@ -1072,6 +1269,31 @@ class LocalStore extends ChangeNotifier {
       for (final row in states.values) {
         FollowState.fromJson(Map<String, dynamic>.from(row as Map));
       }
+      final folders = library['favoriteFolders'] as List? ?? [];
+      if (folders.length > FavoriteFolder.maxFolders) {
+        throw const FormatException('备份收藏夹过多');
+      }
+      final folderIds = <String>{};
+      for (final row in folders) {
+        final folder = FavoriteFolder.fromJson(
+          Map<String, dynamic>.from(row as Map),
+        );
+        if (!folderIds.add(folder.id)) {
+          throw const FormatException('备份收藏夹无效');
+        }
+      }
+      final assignments =
+          library['favoriteFolderAssignments'] as Map? ?? {};
+      if (assignments.length > 20000 ||
+          assignments.entries.any(
+            (entry) =>
+                entry.key is! String ||
+                !favoriteIds.contains(entry.key) ||
+                entry.value is! String ||
+                !folderIds.contains(entry.value),
+          )) {
+        throw const FormatException('备份收藏夹归属无效');
+      }
       if (library['hideVip'] is! bool || library['source'] is! String) {
         throw const FormatException('备份设置无效');
       }
@@ -1127,6 +1349,12 @@ class LocalStore extends ChangeNotifier {
           ),
         _key('history', profile.id): jsonEncode(library['history']),
         _key('favorites', profile.id): jsonEncode(library['favorites']),
+        _key('favoriteFolders', profile.id): jsonEncode(
+          library['favoriteFolders'] ?? [],
+        ),
+        _key('favoriteFolderAssignments', profile.id): jsonEncode(
+          library['favoriteFolderAssignments'] ?? {},
+        ),
         _key('followStates', profile.id): jsonEncode(
           library['followStates'] ?? {},
         ),
@@ -1243,9 +1471,10 @@ class LocalStore extends ChangeNotifier {
     _notify();
   });
 
-  Future<void> _queue(Future<void> Function() action) {
-    _writes = _writes.catchError((Object _) {}).then((_) => action());
-    return _writes;
+  Future<T> _queue<T>(Future<T> Function() action) {
+    final result = _writes.catchError((Object _) {}).then((_) => action());
+    _writes = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
   }
 
   @override

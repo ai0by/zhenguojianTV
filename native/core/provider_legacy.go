@@ -193,8 +193,7 @@ func (d *Downloader) fetchAPI(ctx context.Context, apiPath string, params any, o
 			return err
 		}
 		payload, err := d.legacyRequest(ctx, http.MethodGet, apiPath, params, access)
-		var apiErr *legacyAPIError
-		if attempt == 0 && access.Anonymous && errors.As(err, &apiErr) && apiErr.code == "5005" {
+		if attempt == 0 && access.Anonymous && isLegacyTokenExpired(err) {
 			d.invalidateLegacyToken(access)
 			continue
 		}
@@ -207,6 +206,25 @@ func (d *Downloader) fetchAPI(ctx context.Context, apiPath string, params any, o
 }
 
 type legacyAPIError struct{ code, message string }
+
+// isLegacyTokenExpired 判断访客 token 是否已失效、需要重新登录。
+// 旧版接口无 token 时回 5005「no token」，token 失效/伪造时回
+// 5009「invalid token」（tip：用户信息已经过期，请重新登陆，
+// 2026-12-19 实测）。只认 5005 时，存量会话 token 过期后详情页
+// 直接报 token 异常且永不自愈。
+func isLegacyTokenExpired(err error) bool {
+	var apiErr *legacyAPIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	if apiErr.code == "5005" || apiErr.code == "5009" {
+		return true
+	}
+	message := strings.ToLower(apiErr.message)
+	return strings.Contains(message, "invalid token") || strings.Contains(message, "no token") ||
+		strings.Contains(apiErr.message, "用户信息已经过期") || strings.Contains(apiErr.message, "token异常") ||
+		strings.Contains(apiErr.message, "token 异常")
+}
 
 func (err *legacyAPIError) Error() string {
 	return fmt.Sprintf("黄果 API 错误 %s: %s", err.code, err.message)

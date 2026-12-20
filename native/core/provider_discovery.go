@@ -15,9 +15,14 @@ import (
 
 const legacyFrontendURL = "https://d2pypzndaqisk.cloudfront.net"
 
+// 2026-12-19 实测：官网前端公布的 API 线路已换成 hgghts.rlkfus.cn /
+// 4a6xf.com（详情 1.5 秒回包），旧 CloudFront 线路 ping 仍通但详情
+// 请求挂起不回。新线路排前面，旧线路只作兜底。
 var apiFallbackHosts = []string{
-	defaultAPIBase,
+	"https://hgghts.rlkfus.cn",
+	"https://4a6xf.com",
 	"https://d18ka9rqpfd3lo.cloudfront.net",
+	defaultAPIBase,
 	"https://d37n0wjehmw08f.cloudfront.net",
 }
 
@@ -36,7 +41,7 @@ func (d *Downloader) apiEndpoint(ctx context.Context) (string, error) {
 		d.apiBase = configured
 		return configured, nil
 	}
-	candidates := d.providerBaseCandidates(ctx, sourceCloudFront, append([]string{configured}, apiFallbackHosts...))
+	candidates := d.providerBaseCandidates(ctx, sourceCloudFront, append(append([]string{}, apiFallbackHosts...), configured))
 	seen := map[string]bool{}
 	var lastErr error
 	for pass := 0; pass < 2; pass++ {
@@ -134,7 +139,15 @@ func (d *Downloader) fetchLegacyFrontendScript(ctx context.Context) (string, err
 }
 
 func parseAPIHosts(script string) []string {
-	matches := regexp.MustCompile(`https://[a-z0-9]+\.cloudfront\.net`).FindAllString(script, -1)
+	// 官网脚本里 API 线路以 JSON 数组字面量公布（含非 CloudFront 域名），
+	// 顺序即官方优先级；找不到数组时再补抓散落的 CloudFront 域名兜底。
+	var matches []string
+	for _, group := range regexp.MustCompile(`\[\\?"https://[^"\\]+\\?"(?:,\\?"https://[^"\\]+\\?")+\]`).FindAllString(script, -1) {
+		matches = append(matches, regexp.MustCompile(`https://[a-z0-9.-]+\.[a-z]{2,}`).FindAllString(group, -1)...)
+	}
+	if len(matches) == 0 {
+		matches = regexp.MustCompile(`https://[a-z0-9]+\.cloudfront\.net`).FindAllString(script, -1)
+	}
 	seen := map[string]bool{}
 	var hosts []string
 	for _, host := range matches {

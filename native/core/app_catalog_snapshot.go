@@ -5,7 +5,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -46,12 +47,12 @@ const (
 	// 兜底：加速站代理 raw.githubusercontent。分支名由 catalogSnapshotURLs 拼上。
 	catalogSnapshotMirrorBase = "https://gh-proxy.org/https://raw.githubusercontent.com/ai0by/zhenguojianTV/"
 
-	// 单次下载超时（单个文件）。
-	//
-	// 0.8.20 补齐全站目录后单文件最大能到 11MB（网果 / 无果各 3.8 万部），
-	// 20 秒意味着要 550KB/s，手机流量下必然失败 —— 那时候的表现是「同步了
-	// 但网果还是空的」。90 秒对应 128KB/s，弱网也能过。
-	catalogSnapshotTimeout = 90 * time.Second
+	// 站源间并发下载数与单文件分块并发数。21 个站源串行 + 七线路串行
+	// 试错是旧链路同步慢的根源；现在站源 4 并发、文件内走下载引擎
+	// 竞速选线 + 分块并行（见 app_download_engine.go），单文件不再有
+	// 整请求硬超时，只有 stall 判死与整轮总预算。
+	catalogSnapshotSourceConcurrency = 4
+	catalogSnapshotChunkWorkers      = 4
 	// index 只有几 KB，多线路并行短超时取最新，避免一条挂死拖满预算。
 	catalogSnapshotIndexTimeout = 15 * time.Second
 	// 整轮同步超时。十几个站源、大的单个十几 MB，逐个下载；这个动作是用户
@@ -106,8 +107,124 @@ type nativeCatalogSnapshotSyncResult struct {
 	UpToDate bool     `json:"upToDate"`
 	Updated  []string `json:"updated,omitempty"`
 	Failed   []string `json:"failed,omitempty"`
-	Failure  string   `json:"failure,omitempty"`
-	Route    string   `json:"route,omitempty"`
+	// Failure 是全部失败站源的首因汇总（逐站源一行），不再只报第一个、
+	// 更不能被总预算超时吞掉；Failures 是同一信息的结构化形式。
+	Failure  string            `json:"failure,omitempty"`
+	Failures map[string]string `json:"failures,omitempty"`
+	Route    string            `json:"route,omitempty"`
+	// Fallback 记录靠次新版 index 回退才灌成功的站源。
+	Fallback []string `json:"fallback,omitempty"`
+}
+
+// nativeCatalogSnapshotProgress 是同步进度（catalogSnapshotProgress 动作
+// 返回）：Done/Total 按站源计，Bytes/TotalBytes 是真实下载字节
+// （TotalBytes 随各站源探针拿到总长逐步补齐）。
+type nativeCatalogSnapshotProgress struct {
+	Running    bool  `json:"running"`
+	Done       int   `json:"done"`
+	Total      int   `json:"total"`
+	Bytes      int64 `json:"bytes"`
+	TotalBytes int64 `json:"totalBytes"`
+	Updated    int   `json:"updated"`
+	Failed     int   `json:"failed"`
+}
+
+// catalogSnapshotProgressState 是引擎内 atomic 进度，同步 goroutine 写、
+// catalogSnapshotProgress 查询读，互不阻塞。
+type catalogSnapshotProgressState struct {
+	running    atomic.Bool
+	done       atomic.Int64
+	total      atomic.Int64
+	updated    atomic.Int64
+	failed     atomic.Int64
+	bytes      atomic.Int64
+	totalBytes atomic.Int64
+	mu         sync.Mutex
+	perSource  map[string]int64
+	perTotal   map[string]int64
+}
+
+func (state *catalogSnapshotProgressState) reset(total int) {
+	state.done.Store(0)
+	state.total.Store(int64(total))
+	state.updated.Store(0)
+	state.failed.Store(0)
+	state.bytes.Store(0)
+	state.totalBytes.Store(0)
+	state.mu.Lock()
+	state.perSource = map[string]int64{}
+	state.perTotal = map[string]int64{}
+	state.mu.Unlock()
+}
+
+func (state *catalogSnapshotProgressState) addBytes(source string, downloaded, total int64) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.perSource == nil {
+		state.perSource = map[string]int64{}
+		state.perTotal = map[string]int64{}
+	}
+	if total > 0 {
+		state.perTotal[source] = total
+		if downloaded > total {
+			downloaded = total
+		}
+	}
+	// 换线/次新回退重下时字节从头计，取历史 max 保持进度单调。
+	if downloaded > state.perSource[source] {
+		state.perSource[source] = downloaded
+	}
+	var bytes, totalBytes int64
+	for _, value := range state.perSource {
+		bytes += value
+	}
+	for _, value := range state.perTotal {
+		totalBytes += value
+	}
+	state.bytes.Store(bytes)
+	state.totalBytes.Store(totalBytes)
+}
+
+func (state *catalogSnapshotProgressState) finishSource(ok bool) {
+	state.done.Add(1)
+	if ok {
+		state.updated.Add(1)
+	} else {
+		state.failed.Add(1)
+	}
+}
+
+func (state *catalogSnapshotProgressState) snapshot() nativeCatalogSnapshotProgress {
+	return nativeCatalogSnapshotProgress{
+		Running:    state.running.Load(),
+		Done:       int(state.done.Load()),
+		Total:      int(state.total.Load()),
+		Bytes:      state.bytes.Load(),
+		TotalBytes: state.totalBytes.Load(),
+		Updated:    int(state.updated.Load()),
+		Failed:     int(state.failed.Load()),
+	}
+}
+
+func (engine *nativeEngine) catalogSnapshotProgress() nativeCatalogSnapshotProgress {
+	return engine.snapshotProgress.snapshot()
+}
+
+// downloadEngine 取引擎级下载引擎（线路吞吐/熔断状态跨文件、跨轮次复用）。
+func (engine *nativeEngine) downloadEngine() *downloadEngine {
+	engine.fetchMu.Lock()
+	defer engine.fetchMu.Unlock()
+	if engine.fetchEngine == nil {
+		engine.fetchEngine = newDownloadEngine()
+	}
+	return engine.fetchEngine
+}
+
+func (engine *nativeEngine) downloadClient() *http.Client {
+	if engine.downloader != nil && engine.downloader.client != nil {
+		return engine.downloader.client
+	}
+	return http.DefaultClient
 }
 
 // nativeCatalogSnapshotInfo 是「同步远程数据源」按钮要显示的那点信息（0.8.20）。
@@ -317,7 +434,25 @@ func (engine *nativeEngine) saveCatalogSnapshotState(state catalogSnapshotState)
 	_ = writeNativeCacheFile(engine.catalogSnapshotPath(catalogSnapshotStateName), body)
 }
 
-// fetchCatalogSnapshotIndex 在多条 CDN 之间挑**最新**的一份 index.json。
+// catalogSnapshotIndexes 是多线路 index 的挑选结果：最新版 + 次新版。
+// 次新版用于回退配对：最新版分片在所有线路上都拿不到与 index 匹配的
+// 版本时（jsDelivr 12h 缓存 vs 6h 发布，index 与分片跨版），用次新版
+// index 的 asset 重试 —— 次新版的 index 与分片大概率已在各线路缓存
+// 里对齐，灌一版稍旧但完整的数据远好过整轮失败。
+type catalogSnapshotIndexes struct {
+	best        catalogSnapshotIndex
+	route       string
+	second      catalogSnapshotIndex
+	secondRoute string
+	hasSecond   bool
+}
+
+func (engine *nativeEngine) fetchCatalogSnapshotIndex(ctx context.Context) (catalogSnapshotIndex, string, error) {
+	indexes, err := engine.fetchCatalogSnapshotIndexes(ctx)
+	return indexes.best, indexes.route, err
+}
+
+// fetchCatalogSnapshotIndexes 在多条 CDN 之间挑**最新**与**次新**两份 index.json。
 //
 // 为什么不能"谁先回包就用谁"（0.8.43 实测）：
 //   - jsDelivr 对分支引用有小时级缓存，`catalog-v2` 刚发布的新索引在 fastly
@@ -326,9 +461,10 @@ func (engine *nativeEngine) saveCatalogSnapshotState(state catalogSnapshotState)
 //     于是拿到旧索引 → 与已灌版本号相同 → 判定"已是最新" → 整轮同步空转。
 //   - 用户那边看到的就是"我明明刚更新了站源数据，App 里还是老目录"。
 //
-// 索引只有几 KB，多打两三个请求的代价可以忽略；取 generatedAt 最大的那一份，
-// 就能绕开任意单条 CDN 的缓存滞后。
-func (engine *nativeEngine) fetchCatalogSnapshotIndex(ctx context.Context) (catalogSnapshotIndex, string, error) {
+// 索引只有几 KB，多打几个请求的代价可以忽略；取 generatedAt 最大的那一份，
+// 就能绕开任意单条 CDN 的缓存滞后。次新版（严格小于最新版的最大者）
+// 保留作分片回退配对，见 catalogSnapshotIndexes。
+func (engine *nativeEngine) fetchCatalogSnapshotIndexes(ctx context.Context) (catalogSnapshotIndexes, error) {
 	type outcome struct {
 		index catalogSnapshotIndex
 		route string
@@ -357,81 +493,88 @@ func (engine *nativeEngine) fetchCatalogSnapshotIndex(ctx context.Context) (cata
 			results <- outcome{index: index, route: route.Name}
 		}(route)
 	}
-	var (
-		best      catalogSnapshotIndex
-		bestRoute string
-		lastErr   error
-	)
+	var successes []outcome
+	var failures []error
 	for range routes {
 		got := <-results
 		if got.err != nil {
-			lastErr = got.err
+			failures = append(failures, fmt.Errorf("%s 线路：%w", got.route, got.err))
 			continue
 		}
-		// RFC3339 字符串按字典序比较即时间序，不引入额外解析。
-		// 同版时按线路优先级定胜负（并行到达顺序不定，结果必须确定）。
-		if bestRoute == "" || got.index.GeneratedAt > best.GeneratedAt ||
-			(got.index.GeneratedAt == best.GeneratedAt &&
-				catalogSnapshotRoutePriority(got.route) < catalogSnapshotRoutePriority(bestRoute)) {
-			best, bestRoute = got.index, got.route
+		successes = append(successes, got)
+	}
+	if len(successes) == 0 {
+		if len(failures) == 0 {
+			failures = append(failures, errors.New("剧集快照索引下载失败"))
+		}
+		return catalogSnapshotIndexes{}, errors.Join(failures...)
+	}
+	// RFC3339 字符串按字典序比较即时间序，不引入额外解析。
+	// 同版时按线路优先级定胜负（并行到达顺序不定，结果必须确定）。
+	sort.SliceStable(successes, func(i, j int) bool {
+		if successes[i].index.GeneratedAt != successes[j].index.GeneratedAt {
+			return successes[i].index.GeneratedAt > successes[j].index.GeneratedAt
+		}
+		return catalogSnapshotRoutePriority(successes[i].route) < catalogSnapshotRoutePriority(successes[j].route)
+	})
+	indexes := catalogSnapshotIndexes{best: successes[0].index, route: successes[0].route}
+	for _, got := range successes[1:] {
+		if got.index.GeneratedAt < indexes.best.GeneratedAt {
+			indexes.second, indexes.secondRoute, indexes.hasSecond = got.index, got.route, true
+			break
 		}
 	}
-	if bestRoute == "" {
-		if lastErr == nil {
-			lastErr = errors.New("剧集快照索引下载失败")
-		}
-		return best, "", lastErr
-	}
-	return best, bestRoute, nil
+	return indexes, nil
 }
 
-// fetchCatalogSnapshotPayload 下载一个站源分片并在 fetch 循环内完成校验：
-// 逐线路下载 → 验 sha256 → 解密 → 解析，任一步失败就换下一条线路。
-//
-// 旧实现「首个 HTTP 200 即停、拿到后再校验」在 index 与分片跨线路版本
-// 不一致时必然失败（index 取最新、分片先走 fastly 拿到另一版文件，sha
-// 对不上又不换线），整轮同步被吞成「没有新版本」——2026-12-19 用户实测
-// 2048 停在 357 条就是这条链。prefer 是 index 来源线路，同源优先。
-func (engine *nativeEngine) fetchCatalogSnapshotPayload(ctx context.Context, asset catalogSnapshotAsset, prefer string) (catalogSnapshotPayload, error) {
-	var lastErr error
-	for _, route := range orderedCatalogSnapshotRoutes(prefer) {
-		if ctx.Err() != nil {
-			return catalogSnapshotPayload{}, ctx.Err()
-		}
-		reqCtx, cancel := context.WithTimeout(ctx, catalogSnapshotTimeout)
-		raw, err := engine.fetchCatalogSnapshotOnce(reqCtx, route.url(asset.Shard, asset.File), catalogSnapshotMaxFile)
-		cancel()
+// fetchCatalogSnapshotPayload 经统一下载引擎取一个站源分片：七线路竞速
+// 选优（prefer=index 来源线路，同源版本配对优先）、分块并行、Range
+// 续传、stall 判死、整文件 sha256 校验（不符整文件换线，见引擎文件头
+// 的版本错配说明）。解密/解析失败同样换线重试（index 无 sha 时的兜底），
+// 全部失败返回逐线路汇总的首因。
+func (engine *nativeEngine) fetchCatalogSnapshotPayload(ctx context.Context, asset catalogSnapshotAsset, prefer string, onProgress func(downloaded, total int64)) (catalogSnapshotPayload, error) {
+	ordered := orderedCatalogSnapshotRoutes(prefer)
+	routes := make([]downloadRoute, 0, len(ordered))
+	for _, route := range ordered {
+		routes = append(routes, downloadRoute{Name: route.Name, URL: route.url(asset.Shard, asset.File)})
+	}
+	exclude := map[string]bool{}
+	var failures []error
+	for len(exclude) < len(routes) {
+		result, err := engine.downloadEngine().download(ctx, engine.downloadClient(), routes, downloadOptions{
+			MaxBytes:       catalogSnapshotMaxFile,
+			ExpectedSHA256: asset.SHA256,
+			Workers:        catalogSnapshotChunkWorkers,
+			Headers:        map[string]string{"User-Agent": userAgent, "Accept": "application/json, */*"},
+			Exclude:        exclude,
+			OnProgress:     onProgress,
+		})
 		if err != nil {
-			lastErr = fmt.Errorf("%s 线路：%w", route.Name, err)
-			continue
+			failures = append(failures, err)
+			break
 		}
-		if asset.SHA256 != "" {
-			sum := sha256.Sum256(raw)
-			if !strings.EqualFold(hex.EncodeToString(sum[:]), asset.SHA256) {
-				lastErr = fmt.Errorf("%s 线路：剧集快照校验失败", route.Name)
-				continue
+		plain, err := decryptCatalogSnapshot(result.Data)
+		if err == nil {
+			var payload catalogSnapshotPayload
+			if err = json.Unmarshal(plain, &payload); err != nil {
+				err = errors.New("剧集快照内容无法解析")
+			} else if len(payload.Items) == 0 {
+				err = errors.New("剧集快照为空")
+			} else {
+				return payload, nil
 			}
 		}
-		plain, err := decryptCatalogSnapshot(raw)
-		if err != nil {
-			lastErr = fmt.Errorf("%s 线路：%w", route.Name, err)
-			continue
+		failures = append(failures, fmt.Errorf("%s 线路：%w", result.Route, err))
+		exclude[result.Route] = true
+		if ctx.Err() != nil {
+			failures = append(failures, ctx.Err())
+			break
 		}
-		var payload catalogSnapshotPayload
-		if err := json.Unmarshal(plain, &payload); err != nil {
-			lastErr = fmt.Errorf("%s 线路：剧集快照内容无法解析", route.Name)
-			continue
-		}
-		if len(payload.Items) == 0 {
-			lastErr = fmt.Errorf("%s 线路：剧集快照为空", route.Name)
-			continue
-		}
-		return payload, nil
 	}
-	if lastErr == nil {
-		lastErr = errors.New("剧集快照下载失败")
+	if len(failures) == 0 {
+		failures = append(failures, errors.New("剧集快照下载失败"))
 	}
-	return catalogSnapshotPayload{}, lastErr
+	return catalogSnapshotPayload{}, errors.Join(failures...)
 }
 
 func (engine *nativeEngine) fetchCatalogSnapshotOnce(ctx context.Context, url string, limit int64) ([]byte, error) {
@@ -441,10 +584,11 @@ func (engine *nativeEngine) fetchCatalogSnapshotOnce(ctx context.Context, url st
 	}
 	request.Header.Set("User-Agent", userAgent)
 	request.Header.Set("Accept", "application/json, */*")
-	client := engine.downloader.client
-	if client == nil {
-		client = http.DefaultClient
-	}
+	// 克隆并去掉整请求硬超时（45s）：index 由调用方 ctx 限时，
+	// 不该再被底层 client 的固定超时二次掐断。
+	cloned := *engine.downloadClient()
+	cloned.Timeout = 0
+	client := &cloned
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, err
@@ -515,13 +659,23 @@ func (engine *nativeEngine) catalogSnapshotBucketHealthy(source string, asset ca
 	return diff*10 <= asset.Count
 }
 
+// syncCatalogSnapshot 执行一轮同步：站源间并发下载（4 并发）、整轮只
+// 落盘一次、进度可经 catalogSnapshotProgress 查询、失败逐站源汇总首因
+// （含总预算超时，不再吞掉）、最新版分片全线路失败时用次新版 index
+// 的 asset 回退重试。
 func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []string, force bool) (nativeCatalogSnapshotSyncResult, error) {
+	if !engine.snapshotProgress.running.CompareAndSwap(false, true) {
+		return nativeCatalogSnapshotSyncResult{}, errors.New("剧集快照正在同步中")
+	}
+	defer engine.snapshotProgress.running.Store(false)
+	engine.snapshotProgress.reset(0)
 	ctx, cancel := context.WithTimeout(ctx, catalogSnapshotTotalTimeout)
 	defer cancel()
-	index, route, err := engine.fetchCatalogSnapshotIndex(ctx)
+	indexes, err := engine.fetchCatalogSnapshotIndexes(ctx)
 	if err != nil {
 		return nativeCatalogSnapshotSyncResult{}, err
 	}
+	index, route := indexes.best, indexes.route
 	result := nativeCatalogSnapshotSyncResult{Route: route}
 
 	available := make(map[string]bool, len(index.Sources))
@@ -557,6 +711,8 @@ func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []s
 	// 不回退：本机已灌更新版时更旧 index 不生效（force 也不降级）。
 	if applied.GeneratedAt != "" && index.GeneratedAt < applied.GeneratedAt {
 		result.UpToDate = true
+		engine.snapshotProgress.reset(len(wanted))
+		engine.snapshotProgress.done.Store(int64(len(wanted)))
 		return result, nil
 	}
 	seeded := append([]string{}, applied.Sources...)
@@ -564,12 +720,36 @@ func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []s
 	for source, sha := range applied.Assets {
 		appliedAssets[source] = sha
 	}
-	var firstErr error
+
+	// 次新版回退 asset 表：次新版不旧于本机已灌版、且与最新版 asset
+	// 不同、且本机还没灌过这份次新 asset（或桶不健康）时才回退，
+	// 避免把已灌的新版桶降级或重复下载同一份。
+	fallbackAssets := map[string]catalogSnapshotAsset{}
+	if indexes.hasSecond && indexes.second.GeneratedAt >= applied.GeneratedAt {
+		for source, asset := range indexes.second.Sources {
+			source = canonicalProviderSource(source)
+			latest, ok := assets[source]
+			if source == "" || !ok || asset.File == "" {
+				continue
+			}
+			if strings.EqualFold(asset.SHA256, latest.SHA256) {
+				continue
+			}
+			if strings.EqualFold(appliedAssets[source], asset.SHA256) &&
+				engine.catalogSnapshotBucketHealthy(source, asset) {
+				continue
+			}
+			fallbackAssets[source] = asset
+		}
+	}
+
+	type syncJob struct {
+		source string
+		asset  catalogSnapshotAsset
+	}
+	var jobs []syncJob
 	skipped := 0
 	for _, source := range wanted {
-		if ctx.Err() != nil {
-			break
-		}
 		asset := assets[source]
 		if asset.File == "" {
 			continue
@@ -590,31 +770,141 @@ func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []s
 			skipped++
 			continue
 		}
-		if err := engine.seedCatalogSnapshot(ctx, source, asset, route); err != nil {
-			result.Failed = append(result.Failed, source)
-			if firstErr == nil && ctx.Err() == nil {
-				firstErr = err
+		jobs = append(jobs, syncJob{source: source, asset: asset})
+	}
+	engine.snapshotProgress.reset(len(jobs))
+	if len(jobs) == 0 {
+		// 全部跳过（已是最新）：进度直接报满，免得 UI 显示 0/0。
+		engine.snapshotProgress.reset(len(wanted))
+		engine.snapshotProgress.done.Store(int64(len(wanted)))
+	}
+
+	type syncOutcome struct {
+		source   string
+		asset    catalogSnapshotAsset
+		fallback bool
+		err      error
+	}
+	outcomes := make(chan syncOutcome, len(jobs))
+	jobQueue := make(chan syncJob)
+	workers := catalogSnapshotSourceConcurrency
+	if workers > len(jobs) {
+		workers = len(jobs)
+	}
+	var group sync.WaitGroup
+	for range workers {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for job := range jobQueue {
+				outcome := syncOutcome{source: job.source, asset: job.asset}
+				if err := ctx.Err(); err != nil {
+					// 总预算超时也要记首因，不能让没轮到的站源无声消失。
+					outcome.err = fmt.Errorf("同步总预算超时，未能下载：%w", err)
+					engine.snapshotProgress.finishSource(false)
+					outcomes <- outcome
+					continue
+				}
+				onProgress := func(downloaded, total int64) {
+					engine.snapshotProgress.addBytes(job.source, downloaded, total)
+				}
+				tryAsset := func(asset catalogSnapshotAsset, prefer string) error {
+					payload, err := engine.fetchCatalogSnapshotPayload(ctx, asset, prefer, onProgress)
+					if err != nil {
+						return err
+					}
+					return engine.applyCatalogSnapshotPayload(job.source, payload)
+				}
+				outcome.err = tryAsset(job.asset, route)
+				if outcome.err != nil {
+					if fallbackAsset, ok := fallbackAssets[job.source]; ok && ctx.Err() == nil {
+						if fallbackErr := tryAsset(fallbackAsset, indexes.secondRoute); fallbackErr == nil {
+							outcome.asset = fallbackAsset
+							outcome.fallback = true
+							outcome.err = nil
+						} else {
+							outcome.err = fmt.Errorf("%w；次新版（%s）回退亦失败：%v",
+								outcome.err, indexes.second.GeneratedAt, fallbackErr)
+						}
+					}
+				}
+				engine.snapshotProgress.finishSource(outcome.err == nil)
+				outcomes <- outcome
+			}
+		}()
+	}
+	for _, job := range jobs {
+		jobQueue <- job
+	}
+	close(jobQueue)
+	group.Wait()
+	close(outcomes)
+	bySource := make(map[string]syncOutcome, len(jobs))
+	for outcome := range outcomes {
+		bySource[outcome.source] = outcome
+	}
+	// 按 wanted 顺序汇总，结果确定；失败逐站源记首因。
+	var firstErr error
+	for _, job := range jobs {
+		outcome := bySource[job.source]
+		if outcome.err != nil {
+			result.Failed = append(result.Failed, job.source)
+			if result.Failures == nil {
+				result.Failures = map[string]string{}
+			}
+			result.Failures[job.source] = outcome.err.Error()
+			if firstErr == nil {
+				firstErr = outcome.err
 			}
 			continue
 		}
-		result.Updated = append(result.Updated, source)
-		appliedAssets[source] = asset.SHA256
-		if !containsSource(seeded, source) {
-			seeded = append(seeded, source)
+		result.Updated = append(result.Updated, job.source)
+		if outcome.fallback {
+			result.Fallback = append(result.Fallback, job.source)
+		}
+		appliedAssets[job.source] = outcome.asset.SHA256
+		if !containsSource(seeded, job.source) {
+			seeded = append(seeded, job.source)
 		}
 	}
 	result.Changed = len(result.Updated) > 0
 	result.UpToDate = !result.Changed && len(result.Failed) == 0 && skipped > 0
-	if firstErr != nil {
-		result.Failure = firstErr.Error()
+
+	// 整轮只落盘一次：apply 阶段只改内存，这里统一写剧库。
+	// 旧实现每站源 seed 后全量 gzip 落盘，21 站源写 21 次。
+	var writeErr error
+	if result.Changed {
+		engine.mu.Lock()
+		writeErr = engine.writeCatalogDiskLocked()
+		engine.mu.Unlock()
 	}
-	if result.Changed || skipped > 0 {
+	if writeErr != nil {
+		if result.Failures == nil {
+			result.Failures = map[string]string{}
+		}
+		result.Failures["落盘"] = writeErr.Error()
+	}
+	if len(result.Failures) > 0 {
+		lines := make([]string, 0, len(result.Failures))
+		for _, source := range result.Failed {
+			lines = append(lines, source+"："+result.Failures[source])
+		}
+		if writeErr != nil {
+			lines = append(lines, "落盘："+writeErr.Error())
+		}
+		result.Failure = strings.Join(lines, "\n")
+	}
+	// 落盘失败不记状态：下轮整份重试，而不是记了已灌却没落盘。
+	if writeErr == nil && (result.Changed || skipped > 0) {
 		engine.saveCatalogSnapshotState(catalogSnapshotState{
 			GeneratedAt: index.GeneratedAt,
 			AppliedAt:   time.Now(),
 			Sources:     seeded,
 			Assets:      appliedAssets,
 		})
+	}
+	if writeErr != nil {
+		return result, writeErr
 	}
 	// 全部失败且一个都没灌进去：把首因报上去，不再假装「没有新版本」。
 	if !result.Changed && len(result.Failed) > 0 && firstErr != nil && skipped == 0 {
@@ -654,11 +944,24 @@ func coveredBy(have, wanted []string) bool {
 	return true
 }
 
+// seedCatalogSnapshot 单站源下载+灌库+落盘（保留给单源调用方）。
+// 整轮同步不走这里：sync 并发下载后逐个 apply、最后统一落盘一次。
 func (engine *nativeEngine) seedCatalogSnapshot(ctx context.Context, source string, asset catalogSnapshotAsset, preferRoute string) error {
-	payload, err := engine.fetchCatalogSnapshotPayload(ctx, asset, preferRoute)
+	payload, err := engine.fetchCatalogSnapshotPayload(ctx, asset, preferRoute, nil)
 	if err != nil {
 		return err
 	}
+	if err := engine.applyCatalogSnapshotPayload(source, payload); err != nil {
+		return err
+	}
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	return engine.writeCatalogDiskLocked()
+}
+
+// applyCatalogSnapshotPayload 把一份已下载校验的 payload 灌进内存剧库，
+// **不落盘**（整轮同步结束统一 writeCatalogDiskLocked 一次）。
+func (engine *nativeEngine) applyCatalogSnapshotPayload(source string, payload catalogSnapshotPayload) error {
 	items := make([]nativeDrama, 0, len(payload.Items))
 	mismatched, invalid := 0, 0
 	for _, item := range payload.Items {
@@ -742,8 +1045,6 @@ func (engine *nativeEngine) seedCatalogSnapshot(ctx context.Context, source stri
 	// 之后照常走原有的现场抓取 / 定时更新，快照只是把冷启动那一次省掉。
 	state.UpdatedAt = time.Now()
 	engine.catalogStates[source] = state
-	// 灌完立刻落盘，进程被杀也不会白下这一份。
-	err = engine.writeCatalogDiskLocked()
 	engine.mu.Unlock()
-	return err
+	return nil
 }

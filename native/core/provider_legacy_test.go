@@ -243,3 +243,39 @@ func TestLegacyReadableTagsPrefersNames(t *testing.T) {
 		t.Fatalf("detail tagNames not parsed: %#v %#v", detail.Tags, detail.TagNames)
 	}
 }
+
+// 2026-12-19 实测：存量访客 token 失效时详情接口回 5009 invalid token
+// （不再是 5005），必须同样触发重新登录，否则详情页报 token 异常不自愈。
+func TestLegacyInvalidToken5009RefreshesOnce(t *testing.T) {
+	var logins atomic.Int32
+	d := legacyFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		if request.URL.Path == "/api/app/mine/login/h5" {
+			logins.Add(1)
+			return legacyFixtureResponse(request, map[string]string{"token": "renewed-session"}), nil
+		}
+		if request.Header.Get("Authorization") == "expired-session" {
+			return sourceFixtureResponse(request, 200, `{"code":5009,"msg":"invalid token","tip":"用户信息已经过期，请重新登陆"}`), nil
+		}
+		return legacyFixtureResponse(request, map[string]any{"title": "样本", "chapters": []Chapter{{ID: "episode-1", VideoURL: "opaque-video-id"}}}), nil
+	})
+	state := legacySessionState{Version: 1, Scope: d.legacySessionScope(), DeviceID: "0123456789ABCDEF1789290000000", Token: "expired-session", Protocol: fixtureLegacyProtocol, UpdatedAt: time.Now()}
+	if err := d.saveLegacySession(state); err != nil {
+		t.Fatal(err)
+	}
+	_, chapters, err := d.fetchLegacyChapters(context.Background(), "current-drama")
+	if err != nil || len(chapters) != 1 {
+		t.Fatal("5009 recovery failed", err)
+	}
+	if logins.Load() != 1 {
+		t.Fatal("5009 refresh did not stay bounded")
+	}
+}
+
+func TestParseAPIHostsFromPublishedArray(t *testing.T) {
+	script := `x('[\"https://hgghts.rlkfus.cn\",\"https://d18ka9rqpfd3lo.cloudfront.net\",\"https://4a6xf.com\"]');y("https://unrelated.example.com")`
+	hosts := parseAPIHosts(script)
+	want := []string{"https://hgghts.rlkfus.cn", "https://d18ka9rqpfd3lo.cloudfront.net", "https://4a6xf.com"}
+	if strings.Join(hosts, ",") != strings.Join(want, ",") {
+		t.Fatalf("hosts = %v, want %v", hosts, want)
+	}
+}

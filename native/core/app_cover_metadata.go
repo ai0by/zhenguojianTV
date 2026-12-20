@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -82,6 +83,25 @@ func (d *Downloader) nativeCoverAddress(ctx context.Context, drama nativeDrama) 
 		}
 		fresh, err := parseHuangguoSortDetail(body, pageURL, Drama{ID: drama.ID, Source: source, SourceID: id})
 		return nativeNormalize(fresh).Cover, err
+	case sourceSenlin:
+		profile, found := maccmsAPIProfileFor(source)
+		if !found || !ai2048NumericID(id) {
+			return "", errors.New("无效的森林资源剧集 ID")
+		}
+		payload, err := d.maccmsAPIRequest(ctx, profile, url.Values{"ac": {"detail"}, "ids": {id}})
+		if err != nil {
+			return "", err
+		}
+		for _, row := range payload.List {
+			if strconv.FormatInt(row.ID, 10) != id {
+				continue
+			}
+			if !profile.allowedCategory(row.TypeID) {
+				return "", errors.New("该内容不在本站源收录范围内")
+			}
+			return providerCoverAddress(row.Pic, profile.siteBase+"/"), nil
+		}
+		return "", errors.New("森林资源详情未返回该剧集，可能已下架")
 	}
 	return "", errors.New("该站源暂无封面补齐接口")
 }

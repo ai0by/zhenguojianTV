@@ -59,6 +59,8 @@ class _SourcesScreenState extends State<SourcesScreen> {
   CatalogSnapshotInfo? _snapshot;
   bool _snapshotBusy = false;
   String _snapshotError = '';
+  CatalogSnapshotProgress? _snapshotProgress;
+  Timer? _snapshotProgressTimer;
 
   /// 正在单独同步远端快照的站源（0.8.20）。
   ///
@@ -94,6 +96,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
   @override
   void dispose() {
     _timer?.cancel();
+    _snapshotProgressTimer?.cancel();
     super.dispose();
   }
 
@@ -202,7 +205,20 @@ class _SourcesScreenState extends State<SourcesScreen> {
         _snapshotSyncing.add(only.id);
       }
       _snapshotError = '';
+      _snapshotProgress = null;
     });
+    _snapshotProgressTimer?.cancel();
+    _snapshotProgressTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) async {
+        try {
+          final progress = await widget.repository.catalogSnapshotProgress();
+          if (mounted && _snapshotAnyBusy) {
+            setState(() => _snapshotProgress = progress);
+          }
+        } catch (_) {}
+      },
+    );
     try {
       final result = await widget.repository.syncCatalogSnapshot(
         sources: sources,
@@ -243,8 +259,10 @@ class _SourcesScreenState extends State<SourcesScreen> {
       if (!mounted || epoch != widget.store.profileEpoch) return;
       setState(() => _snapshotError = '$error');
     } finally {
+      _snapshotProgressTimer?.cancel();
       if (mounted) {
         setState(() {
+          _snapshotProgress = null;
           if (only == null) {
             _snapshotBusy = false;
           } else {
@@ -670,9 +688,14 @@ class _SourcesScreenState extends State<SourcesScreen> {
     final info = _snapshot;
     final String text;
     if (_snapshotAnyBusy) {
+      final progress = _snapshotProgress;
+      final detail = progress != null && progress.total > 0
+          ? '（${progress.done}/${progress.total} 个站源'
+                '${progress.bytes > 0 ? '，已下载 ${(progress.bytes / 1048576).toStringAsFixed(1)} MB' : ''}）'
+          : '';
       text = _snapshotSyncing.isEmpty
-          ? '正在同步远端剧集，请稍候…'
-          : '正在同步「${_snapshotSyncing.map(_sourceName).join('、')}」的远端剧集…';
+          ? '正在同步远端剧集$detail，请稍候…'
+          : '正在同步「${_snapshotSyncing.map(_sourceName).join('、')}」的远端剧集$detail…';
     } else if (_snapshotError.isNotEmpty) {
       text = '远端剧集读取失败：$_snapshotError';
     } else if (info == null) {

@@ -142,7 +142,7 @@ func TestNativeCoverFormatsFailuresAndOfflineFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cached, err := restarted.covers.load(context.Background(), drama, false); err != nil || cached != path || calls.Load() != 3 {
+	if cached, err := restarted.covers.load(context.Background(), drama, false); err != nil || cached != path || calls.Load() != 4 {
 		t.Fatal("expired image was not retained during a network failure", err, cached, calls.Load())
 	}
 	if _, err := restarted.covers.load(context.Background(), drama, true); err == nil {

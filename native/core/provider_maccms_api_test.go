@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -135,5 +136,40 @@ func TestSenlinRegistration(t *testing.T) {
 	}
 	if !validNativeCategory(sourceSenlin, "22") || validNativeCategory(sourceSenlin, "29") {
 		t.Fatal("分类校验错误")
+	}
+}
+
+func TestSenlinCoverRefererAndRepair(t *testing.T) {
+	downloader := senlinFixture(t, []string{"https://api.senlin.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		if request.URL.Query().Get("ids") != "101" {
+			t.Fatalf("修复请求参数错误: %s", request.URL.RawQuery)
+		}
+		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":1,"list":[{"vod_id":101,"vod_name":"示例视频甲","type_id":22,"type_name":"国产色情","vod_pic":"https://img.test/fresh.jpg"}]}`), nil
+	})
+	if got := nativeCoverReferer(downloader, sourceSenlin, "https://img.test/old.jpg"); got != "https://senlinzy.com/" {
+		t.Fatalf("封面 Referer 应为站点域名: %q", got)
+	}
+	address, err := downloader.nativeCoverAddress(context.Background(), nativeDrama{ID: "senlin:101", Source: sourceSenlin})
+	if err != nil || address != "https://img.test/fresh.jpg" {
+		t.Fatalf("封面修复重取失败: %q %v", address, err)
+	}
+}
+
+func TestCoverDownloadRetriesOnce(t *testing.T) {
+	attempts := 0
+	downloader := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		attempts++
+		if request.Header.Get("Referer") != "https://senlinzy.com/" {
+			t.Errorf("封面 Referer 错误: %q", request.Header.Get("Referer"))
+		}
+		if attempts == 1 {
+			return sourceFixtureResponse(request, http.StatusBadGateway, "bad gateway"), nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("\xff\xd8\xff\xe0synthetic")), ContentLength: 13, Request: request}, nil
+	})
+	cache := newNativeCoverCache(t.TempDir(), downloader)
+	path, err := cache.loadAddress(context.Background(), nativeDrama{ID: "senlin:101", Source: sourceSenlin, Cover: "https://img.test/a.jpg"}, false)
+	if err != nil || path == "" || attempts != 2 {
+		t.Fatalf("封面重试失败: path=%q attempts=%d err=%v", path, attempts, err)
 	}
 }

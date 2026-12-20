@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'favorite_folders.dart';
 import 'follow_state.dart';
 import 'local_store.dart';
 import 'models.dart';
@@ -19,7 +20,16 @@ Future<void> showDramaActions(
   final choices = <(String, String, IconData)>[
     if (onContinue != null && store.watched(drama.id) != null)
       ('continue', '继续观看', Icons.play_arrow_rounded),
-    ('favorite', following == null ? '加入追剧' : '取消追剧', Icons.bookmark_outline),
+    (
+      'favorite',
+      following == null ? '加入追剧' : '取消追剧',
+      Icons.bookmark_outline,
+    ),
+    (
+      'folder',
+      following == null ? '收藏到文件夹' : '移动到收藏夹',
+      Icons.folder_outlined,
+    ),
     for (final status in FollowStatus.values)
       (
         'status:${status.name}',
@@ -89,6 +99,8 @@ Future<void> showDramaActions(
       onContinue?.call();
     case 'favorite':
       await saveUserChange(context, () => store.toggleFavorite(drama));
+    case 'folder':
+      await showFavoriteFolderPicker(context, store: store, drama: drama);
     case 'read':
       await saveUserChange(context, () => store.markUpdatesRead(drama.id));
     case 'download':
@@ -123,4 +135,128 @@ class DramaActionButton extends StatelessWidget {
       visualDensity: VisualDensity.compact,
     ),
   );
+}
+
+
+Future<String?> promptFavoriteFolderName(
+  BuildContext context, {
+  String title = '新建收藏夹',
+  String initial = '',
+}) async {
+  final controller = TextEditingController(text: initial);
+  final result = await showDialog<String>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(title),
+      content: TextField(
+        key: const ValueKey('favorite-folder-name'),
+        controller: controller,
+        autofocus: true,
+        maxLength: FavoriteFolder.maxNameRunes,
+        textInputAction: TextInputAction.done,
+        decoration: const InputDecoration(hintText: '收藏夹名称'),
+        onSubmitted: (value) => Navigator.pop(context, value),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, controller.text),
+          child: const Text('确定'),
+        ),
+      ],
+    ),
+  );
+  controller.dispose();
+  return result;
+}
+
+Future<void> showFavoriteFolderPicker(
+  BuildContext context, {
+  required LocalStore store,
+  required Drama drama,
+}) async {
+  final epoch = store.profileEpoch;
+  while (context.mounted && epoch == store.profileEpoch) {
+    final current = store.isFavorite(drama.id)
+        ? store.favoriteFolderId(drama.id)
+        : null;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('选择收藏夹'),
+        children: [
+          for (final folder in store.favoriteFolders)
+            SimpleDialogOption(
+              key: ValueKey('favorite-folder-${folder.id}'),
+              onPressed: () => Navigator.pop(context, folder.id),
+              child: Row(
+                children: [
+                  Icon(
+                    folder.isDefault
+                        ? Icons.folder_special_outlined
+                        : Icons.folder_outlined,
+                    size: 22,
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Text(
+                      '${folder.name} · ${store.favoriteFolderCount(folder.id)}',
+                    ),
+                  ),
+                  if (folder.id == current)
+                    const Icon(Icons.check_rounded, size: 20),
+                ],
+              ),
+            ),
+          SimpleDialogOption(
+            key: const ValueKey('favorite-folder-create'),
+            onPressed: () => Navigator.pop(context, '__create__'),
+            child: const Row(
+              children: [
+                Icon(Icons.create_new_folder_outlined, size: 22),
+                SizedBox(width: 14),
+                Text('新建收藏夹'),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    if (choice == null || !context.mounted || epoch != store.profileEpoch) {
+      return;
+    }
+    try {
+      if (choice == '__create__') {
+        final name = await promptFavoriteFolderName(context);
+        if (name == null || !context.mounted) return;
+        final folder = await store.createFavoriteFolder(name);
+        if (!context.mounted || epoch != store.profileEpoch) return;
+        if (store.isFavorite(drama.id)) {
+          await store.moveFavorite(drama.id, folder.id);
+        } else {
+          await store.toggleFavorite(drama, folderId: folder.id);
+        }
+        return;
+      }
+      if (store.isFavorite(drama.id)) {
+        await store.moveFavorite(drama.id, choice);
+      } else {
+        await store.toggleFavorite(drama, folderId: choice);
+      }
+      return;
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error is StateError ? error.message : '未能保存，请重试。',
+          ),
+        ),
+      );
+      if (choice != '__create__') return;
+    }
+  }
 }

@@ -197,6 +197,10 @@ extension LocalStoreSync on LocalStore {
           favorites.values.map((drama) => drama.toJson()).toList(),
         ),
         _key('followStates'): _encodeFollowStates(states),
+        _key('favoriteFolderAssignments'): _encodeFolderAssignments({
+          for (final entry in _favoriteFolderAssignments.entries)
+            if (favorites.containsKey(entry.key)) entry.key: entry.value,
+        }),
         _key('history'): jsonEncode(
           sorted.take(300).map((entry) => entry.toJson()).toList(),
         ),
@@ -257,6 +261,10 @@ extension LocalStoreSync on LocalStore {
           favorites.values.map((drama) => drama.toJson()).toList(),
         ),
         _key('followStates'): _encodeFollowStates(states),
+        _key('favoriteFolderAssignments'): _encodeFolderAssignments({
+          for (final entry in _favoriteFolderAssignments.entries)
+            if (favorites.containsKey(entry.key)) entry.key: entry.value,
+        }),
         _key('history'): jsonEncode(
           sorted.take(300).map((entry) => entry.toJson()).toList(),
         ),

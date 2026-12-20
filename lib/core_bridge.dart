@@ -234,6 +234,8 @@ abstract class AppRepository {
   /// 只拉 `index.json`（几 KB），不下载任何站源文件 —— 站源管理页每次打开
   /// 都会读一次，用来显示"远端站源数据同步时间"。不支持的环境返回 null。
   Future<CatalogSnapshotInfo?> catalogSnapshotInfo() async => null;
+  Future<CatalogSnapshotProgress> catalogSnapshotProgress() async =>
+      const CatalogSnapshotProgress();
 
   /// 首页视频流专用的目录读取。
   ///
@@ -1053,6 +1055,11 @@ class NativeRepository extends AppRepository {
   Future<CatalogSnapshotInfo?> catalogSnapshotInfo() async =>
       CatalogSnapshotInfo.fromJson(
         await _call({'action': 'catalogSnapshotInfo'}),
+      );
+  @override
+  Future<CatalogSnapshotProgress> catalogSnapshotProgress() async =>
+      CatalogSnapshotProgress.fromJson(
+        await _call({'action': 'catalogSnapshotProgress'}),
       );
   @override
   Future<String> cover(Drama drama, {bool force = false}) async {
