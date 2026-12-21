@@ -3,37 +3,38 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-/// 「关于」对话框里的作者信息条目（0.2.30 新增）。
+/// 「关于」对话框里的署名条目（0.2.30 新增，0.9.3 改造）。
 ///
-/// 需求（用户原话）：
-/// "在关于里加入原作者和我的名字，名字蓝色点击能跳转对应的 github 页面，要说清身份。"
-///
-/// 展示形式：`名字（身份）`，名字为蓝色可点击，点击用系统浏览器打开对应链接。
-///
-/// 0.9.3：支持长按 [holdDuration]（3 秒）触发 [onLongPress]（关于页彩蛋）。
+/// 展示形式：`label name`，label 为灰色小字（如 `author : `），name 为蓝色文字。
+/// 默认 name 可点击跳转 [url]；传 [onLongPress] 时改为「按钮语义、单击无效果、
+/// 长按 5 秒触发」——用于作者彩蛋。
 class AboutCredit extends StatefulWidget {
   const AboutCredit({
     super.key,
     required this.name,
-    required this.role,
     required this.url,
+    this.label = '',
+    this.labelFontSize = 12,
     this.onLongPress,
   });
 
-  /// 显示的名字（蓝色、可点击）。
+  /// 显示的名字（蓝色文字）。
   final String name;
 
-  /// 身份说明（如"开源项目 guoapp3 原作者"）。
-  final String role;
+  /// 前缀标签（灰色小字），如 `author : ` / `repository : `。
+  final String label;
+
+  /// 标签字号。
+  final double labelFontSize;
 
   /// 点击后打开的地址。
   final String url;
 
-  /// 长按 [holdDuration] 后触发（为空则不监听长按）。
+  /// 长按 [holdDuration] 触发（作者彩蛋）。传入后单击不再跳转。
   final VoidCallback? onLongPress;
 
-  /// 彩蛋的长按时长。
-  static const holdDuration = Duration(seconds: 3);
+  /// 彩蛋的长按时长（0.9.3 rc.8 起 5 秒）。
+  static const holdDuration = Duration(seconds: 5);
 
   @override
   State<AboutCredit> createState() => _AboutCreditState();
@@ -62,11 +63,61 @@ class _AboutCreditState extends State<AboutCredit> {
     super.dispose();
   }
 
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme;
+    final nameText = Text(
+      widget.name,
+      style: TextStyle(color: color.primary, fontWeight: FontWeight.w600),
+    );
+    final row = Align(
+      alignment: Alignment.centerLeft,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (widget.label.isNotEmpty)
+              Text(
+                widget.label,
+                style: TextStyle(
+                  color: color.onSurfaceVariant,
+                  fontSize: widget.labelFontSize,
+                ),
+              ),
+            if (widget.onLongPress != null)
+              // 作者：按钮语义、单击无效果、长按 5 秒触发。
+              // 用 Listener + 精确 5 秒 Timer，并且**不监听 onPointerCancel**：
+              // 真机上长按文本约 500ms 会弹系统文本选择菜单/放大镜，它发出的
+              // pointer cancel 曾把旧实现的 Timer 取消，导致「有反馈却不触发」。
+              // SelectionContainer.disabled 同时禁掉系统文本选择，双保险。
+              Semantics(
+                button: true,
+                child: SelectionContainer.disabled(
+                  child: Listener(
+                    key: ValueKey('about-credit-${widget.name}'),
+                    onPointerDown: (_) => _startHold(),
+                    onPointerUp: (_) => _cancelHold(),
+                    behavior: HitTestBehavior.opaque,
+                    child: nameText,
+                  ),
+                ),
+              )
+            else
+              InkWell(
+                key: ValueKey('about-credit-${widget.name}'),
+                onTap: () => _open(context),
+                borderRadius: BorderRadius.circular(4),
+                child: nameText,
+              ),
+          ],
+        ),
+      ),
+    );
+    return row;
+  }
+
   /// 用系统浏览器打开链接。
-  ///
-  /// 说明：失败时给出轻提示，避免"点了没反应"。
-  /// `mode: LaunchMode.externalApplication` 强制走外部浏览器，
-  /// 不用应用内 WebView（本应用无 WebView 依赖）。
   Future<void> _open(BuildContext context) async {
     final uri = Uri.tryParse(widget.url);
     final messenger = ScaffoldMessenger.maybeOf(context);
@@ -83,79 +134,26 @@ class _AboutCreditState extends State<AboutCredit> {
       messenger?.showSnackBar(const SnackBar(content: Text('未能打开浏览器')));
     }
   }
-
-  @override
-  Widget build(BuildContext context) {
-    final linkColor = Theme.of(context).colorScheme.primary;
-    final credit = Align(
-      alignment: Alignment.centerLeft,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
-        child: Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            InkWell(
-              key: ValueKey('about-credit-${widget.name}'),
-              onTap: () => _open(context),
-              // 挂了长按回调时给 InkWell 一个空的 onLongPress：长按后松手
-              // 不再被识别成 tap，避免解锁同时把浏览器弹出来。
-              onLongPress: widget.onLongPress == null ? null : () {},
-              borderRadius: BorderRadius.circular(4),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 2,
-                  vertical: 2,
-                ),
-                child: Text(
-                  widget.name,
-                  style: TextStyle(
-                    color: linkColor,
-                    fontWeight: FontWeight.w600,
-                    decoration: TextDecoration.underline,
-                    decorationColor: linkColor,
-                  ),
-                ),
-              ),
-            ),
-            Text(
-              '（${widget.role}）',
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (widget.onLongPress == null) return credit;
-    return Listener(
-      onPointerDown: (_) => _startHold(),
-      onPointerUp: (_) => _cancelHold(),
-      onPointerCancel: (_) => _cancelHold(),
-      child: credit,
-    );
-  }
 }
 
-/// 只展示仓库名的纯文本条目（0.9.3）：不带链接、不可点击、灰色。
-///
-/// 关于页只保留「项目仓库」与「作者」两个可点击链接，其它仓库只列名字。
-class AboutRepoName extends StatelessWidget {
-  const AboutRepoName(this.name, {super.key});
+/// 底部「来源仓库」单行小字（0.9.3 rc.8）：灰色、不可点。
+class AboutSourceRepos extends StatelessWidget {
+  const AboutSourceRepos({super.key, required this.text});
 
-  /// 仓库名，如 `Topkill/guoapp3`。
-  final String name;
+  final String text;
 
   @override
   Widget build(BuildContext context) {
     return Align(
       alignment: Alignment.centerLeft,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
+        padding: const EdgeInsets.only(top: 10),
         child: Text(
-          name,
+          text,
+          key: const ValueKey('about-source-repos'),
           style: TextStyle(
             color: Theme.of(context).colorScheme.onSurfaceVariant,
+            fontSize: 11,
           ),
         ),
       ),

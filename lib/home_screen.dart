@@ -3980,10 +3980,10 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
   }
 }
 
-/// 「关于」对话框（0.9.3 彩蛋改造）。
+/// 「关于」对话框（0.9.3 彩蛋改造 / rc.8 重排）。
 ///
-/// 只有两个可点击链接：项目仓库（[AboutCredit]）与作者（ai0by，长按 3 秒
-/// 触发彩蛋）；其它仓库只展示灰色仓库名、不带跳转。
+/// 作者 `ai0by` 为按钮语义、单击无效果、长按 5 秒触发彩蛋；`repository` 行
+/// 为可点击项目仓库链接；底部一行小字标注来源仓库。其它仓库不再单列。
 class _AboutAppDialog extends StatefulWidget {
   const _AboutAppDialog({
     required this.store,
@@ -4028,7 +4028,7 @@ class _AboutAppDialogState extends State<_AboutAppDialog> {
       // 还原不准，直接用美术给的成品 logo，小尺寸下也更稳。
       applicationIcon: Image.asset('assets/logo.jpg', width: 48, height: 48),
       children: [
-        const Text('独立运行，打开即可浏览和播放。观看记录与追剧收藏保存在当前设备。'),
+        const Text('好片随心看，多站源短剧聚合播放器'),
         const SizedBox(height: 12),
         // 检查更新（0.8.18）：只在用户点这里时才发请求。
         // Windows 侧没有 APK 安装通道与 duanju/device 原生实现，
@@ -4037,21 +4037,23 @@ class _AboutAppDialogState extends State<_AboutAppDialog> {
           UpdateEntry(currentVersion: widget.applicationVersion),
           const SizedBox(height: 12),
         ],
-        // 0.9.3：其它仓库只展示仓库名，不带链接、不带跳转。
-        const AboutRepoName('Topkill/guoapp3'),
-        const AboutRepoName('kuoluoss/zhenguojian'),
-        // 作者：唯一可点击的「作者」链接；长按 3 秒触发彩蛋。
+        const Divider(height: 1),
+        // 作者：按钮语义、单击无效果、长按 5 秒触发彩蛋。
         AboutCredit(
+          label: 'author : ',
           name: 'ai0by',
-          role: '作者 · TV 版适配与维护',
           url: 'https://github.com/ai0by',
           onLongPress: _holdAuthor,
         ),
-        // 项目仓库：另一个可点击链接。
+        // 项目仓库：可点击链接，跳 GitHub。
         const AboutCredit(
-          name: '项目仓库',
-          role: '真果鉴 TV GitHub',
+          label: 'repository : ',
+          name: 'ai0by/zhenguojianTV',
           url: 'https://github.com/ai0by/zhenguojianTV',
+        ),
+        // 来源仓库：基于这两个仓库修改，一行小字、不可点。
+        const AboutSourceRepos(
+          text: '来源仓库：Topkill/guoapp3 · kuoluoss/zhenguojian',
         ),
         if (_lockedHint != null) ...[
           const SizedBox(height: 10),
