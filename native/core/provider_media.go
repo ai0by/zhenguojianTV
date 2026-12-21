@@ -157,10 +157,12 @@ func providerSourceForURL(raw string) string {
 		return source155
 	case strings.HasPrefix(host, "naixxzy") && (strings.HasSuffix(host, ".com") || strings.HasSuffix(host, ".cc")):
 		return sourceNaixx
-	case host == "changzhang.tv" || host == "www.changzhang.tv" || host == "api.changzhang.tv":
+	case host == "changzhang.tv" || host == "www.changzhang.tv" || host == "api.changzhang.tv" ||
+		host == "changzhang.one" || host == "www.changzhang.one":
 		return sourceChangzhang
 	case host == "heitaodj.com" || host == "www.heitaodj.com" || host == "zy.heitaodj.com" ||
-		host == "heitaodj.cloud" || host == "www.heitaodj.cloud":
+		host == "ys.heitaodj.com" ||
+		(strings.HasPrefix(host, "heitaodj") && strings.HasSuffix(host, ".com")):
 		return sourceHeitao
 	case host == "relang66.com" || host == "www.relang66.com" ||
 		strings.HasSuffix(host, ".bcumrxvb.cc") || strings.HasSuffix(host, ".hukznunz.cc") ||

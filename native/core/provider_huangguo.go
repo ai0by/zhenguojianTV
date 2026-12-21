@@ -261,13 +261,18 @@ func canonicalProviderSource(source string) string {
 		return sourceRelang
 	case "senlin", "森林", "森林资源", "senlinzy.com", "www.senlinzy.com", "slapibf.com", "beiyong.slapibf.com":
 		return sourceSenlin
-	case "zy155", "155", "155资源", "155api.com", "www.155api.com", "155zy.com":
+	case "zy155", "155", "155资源", "155api.com", "www.155api.com", "155zy.com", "www.155zy.com",
+		"155zy1.com", "155zy2.com", "155zy3.com", "155zy4.com", "155zy5.com",
+		"155zy6.com", "155zy7.com", "155zy8.com", "155zy10.com":
 		return source155
 	case "naixx", "奶香香", "naixxzy.com", "www.naixxzy.com", "naixxzy.cc":
 		return sourceNaixx
-	case "changzhang", "厂长", "厂长资源", "changzhang.tv", "www.changzhang.tv", "api.changzhang.tv":
+	case "changzhang", "厂长", "厂长资源", "changzhang.tv", "www.changzhang.tv", "api.changzhang.tv",
+		"changzhang.one", "www.changzhang.one":
 		return sourceChangzhang
-	case "heitao", "黑桃", "黑桃短剧", "heitaodj.com", "www.heitaodj.com", "zy.heitaodj.com", "heitaodj.cloud", "www.heitaodj.cloud":
+	case "heitao", "黑桃", "黑桃短剧", "heitaodj.com", "www.heitaodj.com", "zy.heitaodj.com", "ys.heitaodj.com",
+		"heitaodj1.com", "heitaodj2.com", "heitaodj3.com", "heitaodj4.com", "heitaodj5.com",
+		"heitaodj6.com", "heitaodj7.com", "heitaodj8.com", "heitaodj9.com", "heitaodj10.com":
 		return sourceHeitao
 	// 0.8.11：苹果CMS 采集站。名字 / 域名都收进来，局域网同步与旧存档里的
 	// `huaguo:123` 才能正确回落到对应站源。

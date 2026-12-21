@@ -33,6 +33,10 @@ var providerMirrorConfigURLs = []string{
 	"https://fastly.jsdelivr.net/" + providerMirrorConfigPath,
 	providerMirrorConfigURL,
 	"https://gcore.jsdelivr.net/" + providerMirrorConfigPath,
+	// gh-proxy 直读 main 分支，不吃 jsDelivr 分支缓存：新站源地址
+	// 刚登记时 cdn/gcore 还在返回旧文档（rc.12 实测旧文档缺新四站），
+	// 靠这条线把最新地址列表顶上来。
+	"https://gh-proxy.org/https://raw.githubusercontent.com/ai0by/zhenguojianTV/main/config/source_mirrors.json",
 }
 
 type providerMirrorDocument struct {
@@ -154,7 +158,7 @@ func parseProviderMirrorDocument(body []byte) (map[string][]string, time.Duratio
 			}
 			seen[origin] = true
 			sources[source] = append(sources[source], origin)
-			if len(sources[source]) >= 16 {
+			if len(sources[source]) >= 32 {
 				break
 			}
 		}
@@ -172,20 +176,34 @@ func (d *Downloader) remoteProviderMirrors(ctx context.Context) map[string][]str
 	}
 	providerMirrorCache.Unlock()
 
-	// 依次换线路，第一条通就停。国内 cdn.jsdelivr.net 是快速 RST（不是干等超时），
-	// 所以串行兜底的代价只有几百毫秒，而且成功一次能缓存 6 小时。
-	// 这里不做并发抢：多路同时打会把限速器配额吃掉，收益也很小。
+	// 多线并行拉取，取地址最全的一份：jsDelivr 各边缘缓存新旧不一，
+	// 第一条通就停会拿到缺新站源的旧文档，远程地址自动更新形同虚设
+	// （rc.12 实测 fastly 已是新文档、cdn/gcore 仍是旧的）。
 	fetchCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
+	type mirrorOutcome struct {
+		sources map[string][]string
+		ttl     time.Duration
+	}
+	outcomes := make(chan mirrorOutcome, len(providerMirrorConfigURLs))
+	for _, endpoint := range providerMirrorConfigURLs {
+		go func(endpoint string) {
+			fetched, fetchedTTL := d.fetchProviderMirrorDocument(fetchCtx, endpoint)
+			outcomes <- mirrorOutcome{sources: fetched, ttl: fetchedTTL}
+		}(endpoint)
+	}
 	var sources map[string][]string
 	var ttl time.Duration
-	for _, endpoint := range providerMirrorConfigURLs {
-		if fetchCtx.Err() != nil {
-			break
+	best := -1
+	for range providerMirrorConfigURLs {
+		outcome := <-outcomes
+		total := 0
+		for _, origins := range outcome.sources {
+			total += len(origins)
 		}
-		sources, ttl = d.fetchProviderMirrorDocument(fetchCtx, endpoint)
-		if len(sources) > 0 {
-			break
+		if len(outcome.sources) > 0 && total > best {
+			best = total
+			sources, ttl = outcome.sources, outcome.ttl
 		}
 	}
 	if len(sources) == 0 {

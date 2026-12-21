@@ -93,10 +93,10 @@ func (d *Downloader) nativeCoverAddress(ctx context.Context, drama nativeDrama) 
 			return "", err
 		}
 		for _, row := range payload.List {
-			if strconv.FormatInt(row.ID, 10) != id {
+			if strconv.FormatInt(int64(row.ID), 10) != id {
 				continue
 			}
-			if !profile.allowedCategory(row.TypeID) {
+			if !profile.allowedCategory(int(row.TypeID)) {
 				return "", errors.New("该内容不在本站源收录范围内")
 			}
 			return providerCoverAddress(row.Pic, profile.siteBase+"/"), nil

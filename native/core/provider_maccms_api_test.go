@@ -102,8 +102,9 @@ func TestSenlinLineSwitch(t *testing.T) {
 	if err != nil || len(items) != 1 {
 		t.Fatalf("线路切换失败: %d %v", len(items), err)
 	}
-	if len(hosts) != 2 {
-		t.Fatalf("应试两条线路: %v", hosts)
+	// 首屏稀疏补页会再请求一页，线路顺序仍是坏线先失败、好线顶上。
+	if len(hosts) < 2 || !strings.HasPrefix(hosts[0], "bad.") || !strings.HasPrefix(hosts[1], "good.") {
+		t.Fatalf("线路切换顺序错误: %v", hosts)
 	}
 	downloader.providerMu.Lock()
 	remembered := downloader.providerHosts[sourceSenlin]
@@ -249,11 +250,20 @@ func TestHeitaoRegistrationAndExcludedCategory(t *testing.T) {
 		t.Fatal("校园爱情分类应排除")
 	}
 	if canonicalProviderSource("zy.heitaodj.com") != sourceHeitao ||
-		canonicalProviderSource("heitaodj.cloud") != sourceHeitao {
+		canonicalProviderSource("heitaodj10.com") != sourceHeitao {
 		t.Fatal("黑桃域名别名未注册")
 	}
-	if len(profile.builtins) != 5 || profile.builtins[0] != "https://zy.heitaodj.com" {
+	if len(profile.builtins) != 14 || profile.builtins[0] != "https://zy.heitaodj.com" {
 		t.Fatalf("黑桃线路池顺序错误: %v", profile.builtins)
+	}
+	// 四站地址池：官方公布/发布页域名全登记，采集接口在前、兜底在后。
+	for source, want := range map[string]int{
+		source155: 22, sourceNaixx: 31, sourceChangzhang: 5,
+	} {
+		pool, ok := maccmsAPIProfileFor(source)
+		if !ok || len(pool.builtins) != want {
+			t.Fatalf("%s 线路池数量错误: %d", source, len(pool.builtins))
+		}
 	}
 	downloader := senlinFixture(t, []string{"https://api.heitao.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
 		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":2,"list":[{"vod_id":201,"vod_name":"示例短剧甲","type_id":17,"type_name":"都市其他","vod_pic":"https://img.test/a.jpg"},{"vod_id":202,"vod_name":"示例短剧乙","type_id":64,"type_name":"校园爱情","vod_pic":"https://img.test/b.jpg"}]}`), nil
@@ -261,5 +271,58 @@ func TestHeitaoRegistrationAndExcludedCategory(t *testing.T) {
 	items, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceHeitao, 1, "", "")
 	if err != nil || len(items) != 1 || items[0].ID != "heitao:201" {
 		t.Fatalf("黑桃目录过滤错误: %d %v", len(items), err)
+	}
+}
+
+func TestChangzhangStringPageFields(t *testing.T) {
+	// 厂长 page/limit 返回字符串，写死 int 时整站解析失败目录恒空。
+	downloader := senlinFixture(t, []string{"https://api.cz.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"msg":"数据列表","page":"1","pagecount":1693,"limit":"20","total":33848,"list":[
+		 {"vod_id":150884,"vod_name":"示例短剧","type_id":503,"type_name":"反转爽文","vod_pic":"https://img.test/c.jpg","vod_play_url":"第1集$https://cdn.test/e1.m3u8#第2集$https://cdn.test/e2.m3u8"}]}`), nil
+	})
+	items, more, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceChangzhang, 1, "", "")
+	if err != nil || len(items) != 1 || !more {
+		t.Fatalf("厂长字符串分页解析失败: %d more=%v %v", len(items), more, err)
+	}
+}
+
+func TestHeitaoCatalogCarriesEpisodes(t *testing.T) {
+	// 黑桃目录走 ac=detail 且分集地址随条目存入快照，详情在线失败时兜底。
+	downloader := senlinFixture(t, []string{"https://api.heitao.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		if request.URL.Query().Get("ac") != "detail" {
+			t.Errorf("黑桃目录应走 ac=detail: %s", request.URL.RawQuery)
+		}
+		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":75,"limit":20,"total":1483,"list":[
+		 {"vod_id":3040,"vod_name":"示例短剧","type_id":13,"type_name":"家庭纠葛","vod_pic":"https://img.test/a.jpg","vod_play_url":"第1集$https://vod.test/ep1/index.m3u8#第2集$https://vod.test/ep2/index.m3u8#第3集$https://vod.test/ep3/index.m3u8"}]}`), nil
+	})
+	items, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceHeitao, 1, "", "")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("黑桃目录失败: %d %v", len(items), err)
+	}
+	if items[0].EpisodeCount != 3 {
+		t.Fatalf("黑桃集数未带出: %+v", items[0])
+	}
+	chapters := parseMaccmsAPIPlayURL(items[0].PlayURL)
+	if len(chapters) != 3 || chapters[1].VideoURL != "https://vod.test/ep2/index.m3u8" {
+		t.Fatalf("黑桃分集地址未随条目保存: %q %+v", items[0].PlayURL, chapters)
+	}
+}
+
+func TestMaccmsCatalogFillsSparseFirstPage(t *testing.T) {
+	// 155「全部」过滤后首屏只剩个位数时向后翻页补齐一屏。
+	pages := 0
+	downloader := senlinFixture(t, []string{"https://api.155.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		pages++
+		page := request.URL.Query().Get("pg")
+		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":`+page+`,"pagecount":100,"limit":20,"total":2000,"list":[
+		 {"vod_id":`+page+`01,"vod_name":"示例甲","type_id":38,"type_name":"女优明星"},
+		 {"vod_id":`+page+`02,"vod_name":"示例乙","type_id":36,"type_name":"网爆黑料"}]}`), nil
+	})
+	items, more, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), source155, 1, "", "")
+	if err != nil || !more {
+		t.Fatalf("155 目录失败: more=%v %v", more, err)
+	}
+	if pages != 5 || len(items) != 5 {
+		t.Fatalf("稀疏首屏未补页: pages=%d items=%d", pages, len(items))
 	}
 }

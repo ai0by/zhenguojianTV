@@ -55,6 +55,11 @@ type maccmsAPIProfile struct {
 	searchNoType bool
 	// timeFilter：h 参数实测有效才给时间筛选菜单（森林/155/奶香香）。
 	timeFilter bool
+	// storeEpisodeURLs：目录行带全部分集播放地址存进 PlayURL（黑桃）。
+	// 黑桃接口域名用户网络不可达、播放域名可达，快照必须带分集地址，
+	// 详情在线失败时才能本地兜底起播；只给分集少、快照量小的站开，
+	// 厂长那种 80+ 集的存全量会把目录缓存撑爆。
+	storeEpisodeURLs bool
 }
 
 func (p maccmsAPIProfile) titleAllowed(title string) bool {
@@ -190,9 +195,20 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 	source155: {
 		source: source155, name: "155资源", siteBase: "https://155zy.com",
 		apiPath: "/api.php/provide/vod/",
-		// 大陆探针 apex 5/5、www 2/5，apex 在前；站点镜像 zy1-6 的
-		// API 路径被关闭（503 closed），不能进池。
-		builtins:     []string{"https://155api.com", "https://www.155api.com"},
+		// 官方帮助页只公布主/备两条采集接口（大陆探针 apex 5/5 在前）；
+		// 站点镜像 155zy/1-8/10（含 www）首页与帮助页存活、API 当前
+		// 503 closed，放池尾作轮换兜底：站方若把采集开到镜像域名，
+		// 竞速自动接上，不必发版。logo 为站内相对路径，无独立域名。
+		builtins: []string{
+			"https://155api.com", "https://www.155api.com", "https://155zy.com",
+			"https://155zy1.com", "https://155zy2.com", "https://155zy3.com",
+			"https://155zy4.com", "https://155zy5.com", "https://155zy6.com",
+			"https://155zy7.com", "https://155zy8.com", "https://155zy10.com",
+			"https://www.155zy.com", "https://www.155zy1.com", "https://www.155zy2.com",
+			"https://www.155zy3.com", "https://www.155zy4.com", "https://www.155zy5.com",
+			"https://www.155zy6.com", "https://www.155zy7.com", "https://www.155zy8.com",
+			"https://www.155zy10.com",
+		},
 		categories:   zy155Categories,
 		titleDeny:    adultTitleDeny,
 		searchNoType: true, timeFilter: true,
@@ -200,13 +216,22 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 	sourceNaixx: {
 		source: sourceNaixx, name: "奶香香", siteBase: "https://naixxzy.com",
 		apiPath: "/api.php/provide/vod/",
-		// 30 个备用域名同后端，大陆探针全部 TLS 重置（同 CDN），
-		// 在线目录大陆可能不可用靠有界缓存兜底；池内顺序供轮换，6/15 已失效剔除。
+		// 官方公布 naixxzy.com/1-30 + 演示站 .cc，实测可用 31 个主机名
+		// （含 www，6/15 已失效剔除）全进内置池与远程镜像；同后端大陆
+		// 探针全部 TLS 重置，在线目录大陆可能不可用靠有界缓存兜底。
+		// 地址发布页 nxxzyuan.cc/.vip 只列旧子集且 API 404，不进池。
 		builtins: []string{
-			"https://naixxzy.com", "https://naixxzy1.com", "https://naixxzy.cc",
-			"https://naixxzy2.com", "https://naixxzy3.com", "https://naixxzy4.com",
-			"https://naixxzy5.com", "https://naixxzy7.com", "https://naixxzy8.com",
-			"https://naixxzy9.com", "https://naixxzy10.com",
+			"https://naixxzy.com", "https://www.naixxzy.com", "https://naixxzy1.com",
+			"https://naixxzy.cc", "https://naixxzy2.com", "https://naixxzy3.com",
+			"https://naixxzy4.com", "https://naixxzy5.com", "https://naixxzy7.com",
+			"https://naixxzy8.com", "https://naixxzy9.com", "https://naixxzy10.com",
+			"https://naixxzy11.com", "https://naixxzy12.com", "https://naixxzy13.com",
+			"https://naixxzy14.com", "https://naixxzy16.com", "https://naixxzy17.com",
+			"https://naixxzy18.com", "https://naixxzy19.com", "https://naixxzy20.com",
+			"https://naixxzy21.com", "https://naixxzy22.com", "https://naixxzy23.com",
+			"https://naixxzy24.com", "https://naixxzy25.com", "https://naixxzy26.com",
+			"https://naixxzy27.com", "https://naixxzy28.com", "https://naixxzy29.com",
+			"https://naixxzy30.com",
 		},
 		categories: naixxCategories, detailCatalog: true,
 		titleDeny: adultTitleDeny, searchSuggest: true, timeFilter: true,
@@ -214,10 +239,14 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 	sourceChangzhang: {
 		source: sourceChangzhang, name: "厂长资源", siteBase: "https://www.changzhang.tv",
 		apiPath: "/api.php/provide/vod/",
-		// 三域名同 Cloudflare 海外边缘，探针中位 www 最稳、api 曾失效；
-		// 分片在大陆 CDN。旧 czzy 系列 WAF 403 且同库未证，不入池。
+		// 官方 api_url=api.changzhang.tv、public_url=changzhang.tv，
+		// 三主机名同 Cloudflare 源站、接口实测全 200，www 探针最稳在前；
+		// 分片在大陆 CDN。changzhang.one 疑早期镜像（访问验证挡住、
+		// 同源未证）放池尾兜底。老观看站 czzy 集群发布页 cz01.vip
+		// 只指向 WAF 观看站、无采集接口，不入池。
 		builtins: []string{
 			"https://www.changzhang.tv", "https://api.changzhang.tv", "https://changzhang.tv",
+			"https://www.changzhang.one", "https://changzhang.one",
 		},
 		categories: changzhangCategories, defaultTypeID: "5", detailCatalog: true,
 	},
@@ -226,14 +255,20 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		name:     "黑桃短剧",
 		siteBase: "https://heitaodj.com",
 		apiPath:  "/api.php/provide/vod/",
+		// 采集接口官方只公布 zy 一条；官网/ys 当前 API 404，官方永久
+		// 域名 heitaodj1-10.com 跳随机发布页（App 入口非采集接口），
+		// 全放池尾作域名轮换兜底。heitaodj.cloud 是无关仿站，已剔除。
 		builtins: []string{
-			"https://zy.heitaodj.com",
-			"https://heitaodj.com",
-			"https://www.heitaodj.com",
-			"https://heitaodj.cloud",
-			"https://www.heitaodj.cloud",
+			"https://zy.heitaodj.com", "https://heitaodj.com", "https://www.heitaodj.com",
+			"https://ys.heitaodj.com", "https://heitaodj1.com", "https://heitaodj2.com",
+			"https://heitaodj3.com", "https://heitaodj4.com", "https://heitaodj5.com",
+			"https://heitaodj6.com", "https://heitaodj7.com", "https://heitaodj8.com",
+			"https://heitaodj9.com", "https://heitaodj10.com",
 		},
 		categories: heitaoCategories,
+		// 目录走 ac=detail 才能拿到 vod_play_url 进快照（ac=list 不带）；
+		// 分集地址随快照下发，详情不依赖接口域名可达。
+		detailCatalog: true, storeEpisodeURLs: true,
 	},
 }
 
@@ -242,20 +277,43 @@ func maccmsAPIProfileFor(source string) (maccmsAPIProfile, bool) {
 	return profile, found
 }
 
+// maccmsFlexInt 兼容数字与字符串两种 JSON 写法：厂长 page/limit
+// 返回字符串（"1"/"20"），其余站返回数字；写死 int 会让厂长整站
+// 解析失败、目录恒为空（rc.12 真机实测）。
+type maccmsFlexInt int64
+
+func (value *maccmsFlexInt) UnmarshalJSON(data []byte) error {
+	text := strings.Trim(strings.TrimSpace(string(data)), `"`)
+	if text == "" || text == "null" {
+		*value = 0
+		return nil
+	}
+	number, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		if float, floatErr := strconv.ParseFloat(text, 64); floatErr == nil {
+			*value = maccmsFlexInt(float)
+			return nil
+		}
+		return err
+	}
+	*value = maccmsFlexInt(number)
+	return nil
+}
+
 type maccmsAPIRow struct {
-	ID       int64  `json:"vod_id"`
-	Name     string `json:"vod_name"`
-	TypeID   int    `json:"type_id"`
-	TypeName string `json:"type_name"`
-	Pic      string `json:"vod_pic"`
-	Remarks  string `json:"vod_remarks"`
-	Content  string `json:"vod_content"`
-	PlayFrom string `json:"vod_play_from"`
-	PlayURL  string `json:"vod_play_url"`
-	Time     string `json:"vod_time"`
-	Year     string `json:"vod_year"`
-	Score    string `json:"vod_score"`
-	Class    string `json:"vod_class"`
+	ID       maccmsFlexInt `json:"vod_id"`
+	Name     string        `json:"vod_name"`
+	TypeID   maccmsFlexInt `json:"type_id"`
+	TypeName string        `json:"type_name"`
+	Pic      string        `json:"vod_pic"`
+	Remarks  string        `json:"vod_remarks"`
+	Content  string        `json:"vod_content"`
+	PlayFrom string        `json:"vod_play_from"`
+	PlayURL  string        `json:"vod_play_url"`
+	Time     string        `json:"vod_time"`
+	Year     string        `json:"vod_year"`
+	Score    string        `json:"vod_score"`
+	Class    string        `json:"vod_class"`
 }
 
 // parseSenlinCategory 解析在线筛选编码：`<分类id>`、`<分类id>+h:<小时>`、
@@ -295,12 +353,12 @@ var senlinTimeCategories = []nativeCategory{
 }
 
 type maccmsAPIPage struct {
-	Code      int            `json:"code"`
+	Code      maccmsFlexInt  `json:"code"`
 	Msg       string         `json:"msg"`
-	Page      int            `json:"page"`
-	PageCount int            `json:"pagecount"`
-	Limit     int            `json:"limit"`
-	Total     int            `json:"total"`
+	Page      maccmsFlexInt  `json:"page"`
+	PageCount maccmsFlexInt  `json:"pagecount"`
+	Limit     maccmsFlexInt  `json:"limit"`
+	Total     maccmsFlexInt  `json:"total"`
 	List      []maccmsAPIRow `json:"list"`
 }
 
@@ -320,24 +378,69 @@ var maccmsAPICandidateBases = func(d *Downloader, ctx context.Context, profile m
 	return bases
 }
 
+// maccmsAPIHedgeDelay 是线路竞速的对冲间隔：首条线路 3 秒没回就
+// 并行试下一条。串行换线时首条域名被墙/挂死要等满 15 秒超时，
+// 用户看到的就是「没数据」；155 只有两个接口域名、黑桃主接口
+// 用户网络不可达，都靠竞速把可用线路顶上来。
+const maccmsAPIHedgeDelay = 3 * time.Second
+
 func (d *Downloader) maccmsAPIRequest(ctx context.Context, profile maccmsAPIProfile, values url.Values) (maccmsAPIPage, error) {
 	bases := maccmsAPICandidateBases(d, ctx, profile)
 	if len(bases) == 0 {
 		return maccmsAPIPage{}, errors.New(profile.name + " 接口地址无效")
 	}
+	type outcome struct {
+		base string
+		page maccmsAPIPage
+		err  error
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan outcome, len(bases))
+	started := 0
+	start := func() {
+		base := bases[started]
+		attemptCtx := ctx
+		if started > 0 {
+			// 对冲线路跳过同站源串行门，否则会被首条挂死的请求堵住。
+			attemptCtx = context.WithValue(ctx, skipCatalogGateKey{}, true)
+		}
+		started++
+		go func() {
+			page, err := d.maccmsAPIRequestOnce(attemptCtx, profile, base, values)
+			results <- outcome{base: base, page: page, err: err}
+		}()
+	}
+	start()
 	var lastErr error
-	for _, base := range bases {
-		if err := ctx.Err(); err != nil {
-			return maccmsAPIPage{}, err
+	finished := 0
+	for finished < len(bases) {
+		var timer <-chan time.Time
+		if started < len(bases) && started-finished < 4 {
+			timer = time.After(maccmsAPIHedgeDelay)
 		}
-		page, err := d.maccmsAPIRequestOnce(ctx, profile, base, values)
-		if err == nil {
-			if parsed, parseErr := url.Parse(base); parseErr == nil && parsed.Host != "" {
-				d.rememberProviderHost(profile.source, parsed.Scheme+"://"+parsed.Host)
+		select {
+		case <-timer:
+			start()
+		case result := <-results:
+			finished++
+			if result.err == nil {
+				if parsed, parseErr := url.Parse(result.base); parseErr == nil && parsed.Host != "" {
+					d.rememberProviderHost(profile.source, parsed.Scheme+"://"+parsed.Host)
+				}
+				return result.page, nil
 			}
-			return page, nil
+			lastErr = result.err
+			if ctx.Err() != nil {
+				return maccmsAPIPage{}, ctx.Err()
+			}
+			// 一条线路明确失败就立刻顶上下一条，不等对冲间隔。
+			if started < len(bases) && finished == started {
+				start()
+			}
+		case <-ctx.Done():
+			return maccmsAPIPage{}, ctx.Err()
 		}
-		lastErr = err
 	}
 	return maccmsAPIPage{}, lastErr
 }
@@ -390,7 +493,7 @@ func (d *Downloader) maccmsAPIRequestOnce(ctx context.Context, profile maccmsAPI
 }
 
 func (p maccmsAPIProfile) dramaFromRow(row maccmsAPIRow) Drama {
-	id := strconv.FormatInt(row.ID, 10)
+	id := strconv.FormatInt(int64(row.ID), 10)
 	online := strings.TrimSpace(row.Time)
 	if len(online) > 10 {
 		online = online[:10]
@@ -405,8 +508,14 @@ func (p maccmsAPIProfile) dramaFromRow(row maccmsAPIRow) Drama {
 		}
 	}
 	playURL := ""
+	episodeCount := 1
 	if chapters := parseMaccmsAPIPlayURL(row.PlayURL); len(chapters) == 1 {
 		playURL = chapters[0].VideoURL
+	} else if len(chapters) > 1 && p.storeEpisodeURLs {
+		// 黑桃：全部分集地址原样存入（名称$地址#名称$地址），
+		// 快照/缓存条目详情失败时 parseMaccmsAPIPlayURL 还原分集。
+		playURL = strings.TrimSpace(row.PlayURL)
+		episodeCount = len(chapters)
 	}
 	return Drama{
 		PlayURL:      playURL,
@@ -416,7 +525,7 @@ func (p maccmsAPIProfile) dramaFromRow(row maccmsAPIRow) Drama {
 		Title:        strings.TrimSpace(row.Name),
 		Desc:         strings.TrimSpace(row.Content),
 		Cover:        providerCoverAddress(row.Pic, p.siteBase+"/"),
-		EpisodeCount: 1,
+		EpisodeCount: episodeCount,
 		Category:     strings.TrimSpace(row.TypeName),
 		Tags:         tags,
 		Heat:         strings.TrimSpace(row.Score),
@@ -450,7 +559,7 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 	// 「全部」与搜索会混入被排除分类，过滤后可能整页为空；
 	// 向后多翻几页补齐，避免用户看到空列表误以为没数据。
 	var items []Drama
-	seen := map[int64]bool{}
+	seen := map[maccmsFlexInt]bool{}
 	hasMore := false
 	for attempt := 0; attempt < 5; attempt++ {
 		current := page + attempt
@@ -482,22 +591,25 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 			}
 			return nil, false, err
 		}
+		before := len(items)
 		for _, row := range payload.List {
 			if row.ID <= 0 || seen[row.ID] || strings.TrimSpace(row.Name) == "" {
 				continue
 			}
-			if !profile.allowedCategory(row.TypeID) || !profile.titleAllowed(row.Name) {
+			if !profile.allowedCategory(int(row.TypeID)) || !profile.titleAllowed(row.Name) {
 				continue
 			}
 			if query != "" && profile.searchNoType && category != "" && hours == "" &&
-				strconv.Itoa(row.TypeID) != strings.Split(category, "+")[0] {
+				strconv.Itoa(int(row.TypeID)) != strings.Split(category, "+")[0] {
 				continue
 			}
 			seen[row.ID] = true
 			items = append(items, profile.dramaFromRow(row))
 		}
-		hasMore = payload.PageCount > current
-		if len(items) > 0 || !hasMore || typeID != "" {
+		hasMore = int(payload.PageCount) > current
+		// 「全部」过滤后一页可能只剩个位数（155 首屏实测 7 条），
+		// 继续向后翻补到一屏，避免看起来像没数据；分类页通常一页满。
+		if len(items) >= 20 || !hasMore || attempt > 0 && len(items) == before {
 			break
 		}
 	}
@@ -573,10 +685,10 @@ func (d *Downloader) fetchMaccmsAPIDetail(ctx context.Context, source, sourceID 
 		return Drama{}, nil, err
 	}
 	for _, row := range payload.List {
-		if strconv.FormatInt(row.ID, 10) != sourceID {
+		if strconv.FormatInt(int64(row.ID), 10) != sourceID {
 			continue
 		}
-		if !profile.allowedCategory(row.TypeID) || !profile.titleAllowed(row.Name) {
+		if !profile.allowedCategory(int(row.TypeID)) || !profile.titleAllowed(row.Name) {
 			return Drama{}, nil, errors.New("该内容不在本站源收录范围内")
 		}
 		chapters := parseMaccmsAPIPlayURL(row.PlayURL)
@@ -643,7 +755,7 @@ func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAP
 		}
 		var items []Drama
 		for _, row := range detail.List {
-			if profile.allowedCategory(row.TypeID) && profile.titleAllowed(row.Name) {
+			if profile.allowedCategory(int(row.TypeID)) && profile.titleAllowed(row.Name) {
 				items = append(items, profile.dramaFromRow(row))
 			}
 		}

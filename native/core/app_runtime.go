@@ -1099,12 +1099,23 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	default:
 		title, chapters, err = engine.downloader.GetHuangguoChapters(ctx, source, sourceID)
 	}
-	if err != nil && drama.PlayURL != "" && isProviderHTTPMediaURL(drama.PlayURL) {
-		// 奶香香接口大陆全灭：快照条目带播放地址，详情失败本地兜底。
-		chapters = []Chapter{{ID: "1", Title: "第1集", VideoURL: drama.PlayURL,
-			Source: source, Referer: maccmsAPIProfiles[source].siteBase + "/",
-			CurrentEpisode: json.RawMessage("1")}}
-		err = nil
+	if err != nil && drama.PlayURL != "" {
+		// 接口域名不可达但播放域名可达（奶香香大陆全灭、黑桃主接口
+		// 用户网络不通）：快照/缓存条目带播放地址，详情失败本地兜底。
+		// 黑桃存的是全部分集（名称$地址#…），单集站存裸地址。
+		if parsed := parseMaccmsAPIPlayURL(drama.PlayURL); len(parsed) > 0 {
+			chapters = parsed
+		} else if isProviderHTTPMediaURL(drama.PlayURL) {
+			chapters = []Chapter{{ID: "1", Title: "第1集", VideoURL: drama.PlayURL,
+				CurrentEpisode: json.RawMessage("1")}}
+		}
+		if len(chapters) > 0 {
+			for index := range chapters {
+				chapters[index].Source = source
+				chapters[index].Referer = maccmsAPIProfiles[source].siteBase + "/"
+			}
+			err = nil
+		}
 	}
 	if err != nil {
 		return nil, err
