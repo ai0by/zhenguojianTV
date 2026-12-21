@@ -84,14 +84,53 @@ void main() {
     expect(find.textContaining('真果鉴 TV GitHub'), findsNothing);
     expect(find.text('已解锁'), findsNothing);
 
+    // 两个署名各是一个独立卡片框（带圆角描边），配色走 App 主题语义色。
+    for (final key in [
+      const ValueKey('about-credit-ai0by'),
+      const ValueKey('about-credit-ai0by/zhenguojianTV'),
+    ]) {
+      final cardBox = find.descendant(
+        of: find.byKey(key),
+        matching: find.byWidgetPredicate(
+          (w) =>
+              w is DecoratedBox &&
+              w.decoration is BoxDecoration &&
+              (w.decoration as BoxDecoration).borderRadius != null,
+        ),
+      );
+      expect(cardBox, findsOneWidget,
+          reason: '$key 应是一个独立卡片框（圆角描边）');
+    }
+    // 上框（作者）是长按热区、单击无跳转；下框（仓库）整框可点击跳转。
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Listener && w.key == const ValueKey('about-credit-ai0by'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byWidgetPredicate((w) {
+        final repoKey = const ValueKey('about-credit-ai0by/zhenguojianTV');
+        return w is InkWell && w.key == repoKey && w.onTap != null;
+      }),
+      findsOneWidget,
+      reason: '仓库框点击应能跳转 GitHub',
+    );
+
+    // 作者整框热区足够大（手指好点）：高度 ≥ 56px，覆盖 label 到名字整行。
+    final author = find.byKey(const ValueKey('about-credit-ai0by'));
+    final authorRect = tester.getRect(author);
+    expect(authorRect.height, greaterThanOrEqualTo(56),
+        reason: '作者长按热区高度应 ≥ 56px，排版舒展且真机点得中');
+
     // 作者单击：无任何效果，既不解锁也不跳转。
-    await tester.tap(find.byKey(const ValueKey('about-credit-ai0by')));
+    await tester.tap(author);
     await tester.pumpAndSettle();
     expect(store.eggUnlocked, isFalse);
     expect(find.text('已解锁'), findsNothing);
 
     // 按 2 秒（不足 5 秒）松手：不算触发。
-    final author = find.byKey(const ValueKey('about-credit-ai0by'));
     final early = await tester.startGesture(tester.getCenter(author));
     await tester.pump(const Duration(seconds: 2));
     await early.up();
@@ -120,6 +159,30 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('blackhole-password')), findsOneWidget);
     }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('0.9.3：作者整行（含 author 标签）都可长按触发', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final store = await pumpApp(tester, prefs: const {});
+    addTearDown(store.dispose);
+
+    await openAbout(tester);
+    final author = find.byKey(const ValueKey('about-credit-ai0by'));
+    final rect = tester.getRect(author);
+
+    // 点整行最左侧（author 标签处），而非名字中心 —— 真实手指常点这里。
+    final leftEdge = Offset(rect.left + 6, rect.center.dy);
+    final g = await tester.startGesture(leftEdge);
+    await tester.pump(hold);
+    await g.up();
+    await tester.pumpAndSettle();
+
+    expect(store.eggUnlocked, isTrue,
+        reason: '整行热区应覆盖 author 标签，点左端也能长按触发');
+    expect(find.text('已解锁'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

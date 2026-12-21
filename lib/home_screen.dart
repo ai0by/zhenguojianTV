@@ -4038,14 +4038,16 @@ class _AboutAppDialogState extends State<_AboutAppDialog> {
           const SizedBox(height: 12),
         ],
         const Divider(height: 1),
-        // 作者：按钮语义、单击无效果、长按 5 秒触发彩蛋。
+        const SizedBox(height: 12),
+        // 作者：整框按钮语义、单击无效果、长按 5 秒触发彩蛋。
         AboutCredit(
           label: 'author : ',
           name: 'ai0by',
           url: 'https://github.com/ai0by',
           onLongPress: _holdAuthor,
         ),
-        // 项目仓库：可点击链接，跳 GitHub。
+        const SizedBox(height: 12),
+        // 项目仓库：整框可点击，跳 GitHub。
         const AboutCredit(
           label: 'repository : ',
           name: 'ai0by/zhenguojianTV',
