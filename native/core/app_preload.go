@@ -29,6 +29,8 @@ func (engine *nativeEngine) nativePreload(ctx context.Context, input nativeInput
 	stream := engine.stream
 	engine.mu.Unlock()
 	if exists && stream != nil && choice.streamSession != "" {
+		// 先钉住再预热：预热期间后台预缓存开新会话也不能把下一集挤掉。
+		stream.nativePin(choice.streamSession)
 		warming, cancel := context.WithTimeout(ctx, 6*time.Second)
 		plan.PrefetchedBytes = stream.nativePrefetch(warming, choice.streamSession, plan.URL, input.Quality)
 		cancel()

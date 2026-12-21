@@ -1722,6 +1722,20 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
   /// 这里留 3 个：够覆盖"往回切两集"，又不会把会话池吃满。
   static const int _planCacheLimit = 3;
 
+  /// 已确认成功起播过的计划会话（切集死集修复）。
+  ///
+  /// 只有起播过的计划才许进 [_planCache]：预载会话可能已被原生会话池
+  /// 淘汰（410），没起播过的计划切走时无条件存回，滑回就会反复命中
+  /// 同一份坏计划——有弹幕/时长就是不播，重启才好。
+  final Set<String> _startedPlanSessions = {};
+
+  /// 当前计划是否来自复用（本页缓存 / 预载器），而非现场解析。
+  /// 复用计划迟迟不起播时大概率是会话已失效，健康检查快速穿透重取。
+  bool _planReused = false;
+
+  /// 已对哪份会话做过「失效穿透重取」，防止同一份坏计划反复触发。
+  final Set<String> _deadPlanRetriedSessions = {};
+
   /// 弹幕（0.8.11）：只有红果的剧集有弹幕，控制器自己判断支持与否。
   late final DanmakuController _danmaku;
   bool _danmakuEnabled = true;
@@ -2225,6 +2239,12 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       drop();
       return;
     }
+    // 没成功起播过的计划不缓存：它可能正是会话已被淘汰的坏计划，
+    // 存回去滑回还会命中同一份。释放后滑回现场重新解析即可。
+    if (!_startedPlanSessions.contains(plan.session)) {
+      drop();
+      return;
+    }
     final expires = _planExpiry(plan);
     if (!expires.isAfter(DateTime.now())) {
       drop();
@@ -2488,9 +2508,15 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       return;
     }
     final position = _player?.state.position ?? Duration.zero;
+    // 从未起播的复用计划：会话失效概率最高，直接穿透缓存重新解析，
+    // 不要先切备用线路（备用线路仍挂在同一份可能已失效的会话上）。
+    final deadReused =
+        _planReused && !_startedPlanSessions.contains(current.session);
     // 本地文件没有备用线路可切，直接停止，避免无意义地反复重试。
     final action = current.local
         ? PlaybackRecoveryAction.stop
+        : deadReused
+        ? PlaybackRecoveryAction.refresh
         : _recovery.next(current);
     if (action == PlaybackRecoveryAction.stop) {
       if (!mounted || _closed) return;
@@ -2917,7 +2943,10 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
           !current.state.playing &&
           !current.state.completed) {
         _firstFrameTicks++;
-        if (_firstFrameTicks >= _firstFrameTicksLimit) {
+        // 复用计划（缓存/预载）不起播多半是会话已失效，不必等满 15 秒：
+        // 6 秒就穿透重取。现场解析的计划保持原阈值，弱网不误伤。
+        final limit = _planReused ? 6 : _firstFrameTicksLimit;
+        if (_firstFrameTicks >= limit) {
           // 重置计数：若这次恢复也没能起播，下一轮仍会再试
           // （总次数由 `_recovery` 限制，超过后会转为显示"点击重试"）。
           _firstFrameTicks = 0;
@@ -3087,6 +3116,21 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
         _applyVideoParams(parameters);
       }),
     );
+    // 会话失效（410「播放已结束」）立刻穿透三层缓存重取，不等健康检查
+    // 15 秒：预载会话被淘汰时播放器拉播放列表就拿到 410，弹幕/时长
+    // 都在就是不播。同一份会话只穿透一次，防错误流反复触发。
+    _subscriptions.add(
+      player.stream.error.listen((error) {
+        if (_closed || _playerReleased || !widget.active) return;
+        final text = error.toString();
+        if (!text.contains('410') && !text.contains('播放已结束')) return;
+        final plan = _plan;
+        if (plan == null || plan.local) return;
+        if (_startedPlanSessions.contains(plan.session)) return;
+        if (!_deadPlanRetriedSessions.add(plan.session)) return;
+        unawaited(_prepare(force: true, bypassCache: true));
+      }),
+    );
     _subscriptions.add(
       player.stream.playing.listen((playing) {
         // 0.6.3：播放状态变化必须让控件层重建。
@@ -3123,6 +3167,13 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
           _refreshFullscreen(immediate: true);
         }
         if (playing) {
+          // 真正起播才算这份计划可用：允许进计划缓存，并清恢复计数。
+          // 此前 open() 成功就清计数，坏计划恢复后又清零、滑走滑回
+          // 无限循环在同一份坏计划上，永远不穿透重取。
+          final plan = _plan;
+          if (plan != null && _startedPlanSessions.add(plan.session)) {
+            _recovery.reset();
+          }
           _scheduleHide();
           _acknowledgeHandoff();
         }
@@ -4244,6 +4295,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       // 两者返回的都是 `PlaybackPlan`，后续处理完全一致
       // （`plan.local` 为 true 时下面会走 file/crypto/data 协议白名单）。
       late final PlaybackPlan plan;
+      _planReused = prepared != null;
       if (prepared != null) {
         plan = prepared;
       } else if (widget.localOnly) {
@@ -4373,7 +4425,9 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       // 加载成功：复位健康检查与恢复计数（0.6.0）。
       // 不复位的话，上一次的失败计数会累计，导致本次偶发卡顿直接判为"停止"。
       _health.reset();
-      _recovery.reset();
+      // 恢复计数不在 open() 成功后清零（切集死集修复）：open 只代表
+      // 地址交出去了，坏计划也能 open 成功；清零会让滑走滑回在同一份
+      // 坏计划上无限循环。真正起播时在 playing 监听里清零。
       // 局域网推送（0.6.4）：内容就绪后重新注册"本机正在播什么"，
       // 并尝试回报握手（真正开始播放后才会 acknowledge）。
       _attachLanPlayback();

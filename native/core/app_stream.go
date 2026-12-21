@@ -48,6 +48,12 @@ type nativeStreamSession struct {
 	// `now`，光看它没法判断一个刚建的会话是不是马上要播；
 	// 而 `serves == 0` 说明播放器一次都没来取过，可以放心回收。
 	serves int64
+	// pinnedAt 是预载钉住时刻（切集死集修复）：预载的下一集会话播放器
+	// 还没来拉过（serves==0），旧淘汰规则恰好优先淘汰它，后台预缓存
+	// 一挤就把下一集准备结果作废，Dart 却仍拿旧 plan 切过去打到 410，
+	// 表现为有弹幕/时长就是不播，滑回仍命中坏 plan，重启才好。
+	// 钉住后 5 分钟内（与 Dart 预载槽有效期一致）视为热会话不淘汰。
+	pinnedAt time.Time
 	// source 是站源 id；森林（senlin）走长视频策略，见 app_senlin_playback.go。
 	source string
 	// segments 是媒体播放列表的分片上游地址顺序表（仅 senlin 记录），
@@ -80,7 +86,30 @@ func (stream *nativeStreamServer) nativeHot(token string, window time.Duration) 
 	stream.mu.Lock()
 	defer stream.mu.Unlock()
 	session := stream.sessions[token]
-	return session != nil && session.serves > 0 && time.Since(session.lastUsed) < window
+	if session == nil {
+		return false
+	}
+	if !session.pinnedAt.IsZero() && time.Since(session.pinnedAt) < nativePreloadPinWindow {
+		return true
+	}
+	return session.serves > 0 && time.Since(session.lastUsed) < window
+}
+
+// nativePreloadPinWindow 是预载会话的防淘汰窗口，与 Dart 预载槽 5 分钟
+// 有效期一致；过期后恢复普通淘汰，避免死会话长期占池。
+const nativePreloadPinWindow = 5 * time.Minute
+
+// nativePin 把预载会话钉住：下一集已准备好就不能被后台会话挤掉。
+func (stream *nativeStreamServer) nativePin(token string) {
+	if stream == nil || token == "" {
+		return
+	}
+	stream.mu.Lock()
+	if session := stream.sessions[token]; session != nil {
+		session.pinnedAt = time.Now()
+		session.lastUsed = time.Now()
+	}
+	stream.mu.Unlock()
 }
 
 type nativeStreamServer struct {
@@ -156,6 +185,9 @@ func (stream *nativeStreamServer) nativeOpen(media providerMedia) (string, strin
 	if len(stream.sessions) >= 12 {
 		victim := ""
 		for id, old := range stream.sessions {
+			if !old.pinnedAt.IsZero() && time.Since(old.pinnedAt) < nativePreloadPinWindow {
+				continue
+			}
 			if old.serves > 0 && time.Since(old.lastUsed) < 2*time.Minute {
 				continue
 			}

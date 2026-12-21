@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNativePlaybackCancellationRejectsDelayedCalls(t *testing.T) {
@@ -140,5 +141,50 @@ func TestNativeHLSExtensionlessPlaylistsAndRedirectBase(t *testing.T) {
 	}
 	if read(segment) != "synthetic media" {
 		t.Fatal("segment body changed")
+	}
+}
+
+func TestNativePreloadPinSurvivesSessionEviction(t *testing.T) {
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := newNativeStreamServer(engine.downloader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.server.Close()
+	media := providerMedia{URL: "https://example.test/master.m3u8", Playlist: "#EXTM3U\n#EXT-X-ENDLIST\n"}
+	// 预载的下一集：播放器还没来拉过，钉住后不能被后台会话挤掉。
+	pinnedAddress, pinnedToken := stream.nativeOpen(media)
+	stream.nativePin(pinnedToken)
+	if !stream.nativeHot(pinnedToken, 2*time.Minute) {
+		t.Fatal("pinned preload session should be hot")
+	}
+	// 把会话池顶满并继续开新会话触发淘汰。
+	for i := 0; i < 16; i++ {
+		stream.nativeOpen(media)
+	}
+	response, err := http.Get(pinnedAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("pinned preload session was evicted: %d", response.StatusCode)
+	}
+	// 钉住过期后恢复普通淘汰资格。
+	stream.mu.Lock()
+	stream.sessions[pinnedToken].pinnedAt = time.Now().Add(-nativePreloadPinWindow - time.Second)
+	stream.mu.Unlock()
+	if stream.nativeHot(pinnedToken, 2*time.Minute) {
+		// serves 已因上面的 GET 变为 >0 且 lastUsed 新，仍热属正常；
+		// 把 lastUsed 也拨旧后应不再热。
+		stream.mu.Lock()
+		stream.sessions[pinnedToken].lastUsed = time.Now().Add(-3 * time.Minute)
+		stream.mu.Unlock()
+		if stream.nativeHot(pinnedToken, 2*time.Minute) {
+			t.Fatal("expired pin should not keep session hot")
+		}
 	}
 }
