@@ -67,23 +67,35 @@ void main() {
   });
 
   test('bootstrap 只等缓存注入，联网刷新不阻塞启动', () async {
-    File(path.join(tmp.path, SigningConfig.cacheFile)).writeAsStringSync(
-      jsonEncode({'profile': 'cached-profile'}),
+    // 本地/沙箱通常无外网，但 CI runner 有真实网络——bootstrap 的后台刷新会
+    // 真的拉到线上配置并覆盖注入值，让断言在 CI 假失败。用 runZoned 把
+    // HttpClient 的代理指向不可达端口，稳定模拟网络不可达（_fetch 的 catch 吞异常）。
+    await HttpOverrides.runZoned(
+      () async {
+        File(path.join(tmp.path, SigningConfig.cacheFile)).writeAsStringSync(
+          jsonEncode({'profile': 'cached-profile'}),
+        );
+        Object? injected;
+        final watch = Stopwatch()..start();
+        final ok = await SigningConfig.bootstrap(
+          supportDir: tmp.path,
+          inject: (p) async => injected = p,
+          remoteDelay: const Duration(milliseconds: 300),
+        );
+        watch.stop();
+        expect(ok, true);
+        expect(injected, 'cached-profile');
+        // 联网刷新还在延迟中，bootstrap 已经返回。
+        expect(watch.elapsed, lessThan(const Duration(milliseconds: 300)));
+        // 让后台刷新跑完（网络不可达，不会覆盖注入）。
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        expect(injected, 'cached-profile');
+      },
+      createHttpClient: (context) {
+        final client = HttpClient(context: context);
+        client.findProxy = (_) => 'PROXY 127.0.0.1:1';
+        return client;
+      },
     );
-    Object? injected;
-    final watch = Stopwatch()..start();
-    final ok = await SigningConfig.bootstrap(
-      supportDir: tmp.path,
-      inject: (p) async => injected = p,
-      remoteDelay: const Duration(milliseconds: 300),
-    );
-    watch.stop();
-    expect(ok, true);
-    expect(injected, 'cached-profile');
-    // 联网刷新还在延迟中，bootstrap 已经返回。
-    expect(watch.elapsed, lessThan(const Duration(milliseconds: 300)));
-    // 让后台刷新跑完（测试环境 HttpClient 一律 400，不会覆盖注入）。
-    await Future<void>.delayed(const Duration(milliseconds: 600));
-    expect(injected, 'cached-profile');
   });
 }
