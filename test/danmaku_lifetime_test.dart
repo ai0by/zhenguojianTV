@@ -114,6 +114,21 @@ void main() {
     expect(planned(8), greaterThan(planned(4) + 30));
   });
 
+  test('planDanmaku 同屏上限可调（倍速时降到 24）', () {
+    final items = [
+      for (var i = 0; i < 120; i++)
+        DanmakuItem(id: '$i', text: '弹幕$i', timeMs: i * 100),
+    ];
+    int planned(int cap) => planDanmaku(
+      items,
+      width: 390,
+      rows: 8,
+      maxOnScreen: cap,
+      measure: (text) => 16.0 * text.runes.length,
+    ).length;
+    expect(planned(24), lessThan(planned(40)));
+  });
+
   test('emoji 与文字分段渲染，emoji 略小一号', () {
     // 官方表情是小图，跟文字同高；这边是展开后的 Unicode emoji，混在
     // 白色描边字里基线会跳。切成单独 span 并缩到 0.92 倍。

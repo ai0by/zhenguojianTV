@@ -3,6 +3,7 @@ import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/main.dart';
 import 'package:duanju_app/models.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,12 +11,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'fixtures.dart';
 import 'player_fixtures.dart';
 
-/// 0.9.3 彩蛋回归：
-/// - 关于页作者按钮语义、单击无效果、长按 5 秒触发；
-/// - 真机长按约 500ms 会弹系统文本选择菜单产生 pointer cancel，彩蛋不能被它打断；
+/// 0.9.3 彩蛋回归（rc.10 连点版）：
+/// - 关于页作者按钮连点 5 次触发，每次点击有按下效果与计数圆点；
+/// - 计数窗口（3 秒）内没点满清零；TV 遥控 OK 连点同样触发；
 /// - 解锁后站源弹窗才出现黑洞切换入口，点切换仍要口令（流程不变）。
 void main() {
-  const hold = Duration(seconds: 5);
 
   Future<LocalStore> pumpApp(
     WidgetTester tester, {
@@ -47,12 +47,21 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> tapAuthor(WidgetTester tester, int times) async {
+    final author = find.byKey(const ValueKey('about-credit-ai0by'));
+    for (var i = 0; i < times; i++) {
+      await tester.tap(author);
+      await tester.pump(const Duration(milliseconds: 120));
+    }
+    await tester.pumpAndSettle();
+  }
+
   Future<void> openSources(WidgetTester tester) async {
     await tester.tap(find.byKey(const ValueKey('source-switch')));
     await tester.pumpAndSettle();
   }
 
-  testWidgets('0.9.3：关于页新排版，作者单击无效果、长按 5 秒解锁切换入口', (tester) async {
+  testWidgets('0.9.3：关于页新排版，作者连点 5 次解锁切换入口', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -82,7 +91,7 @@ void main() {
     // 括号小字已移除。
     expect(find.textContaining('作者 · TV 版适配与维护'), findsNothing);
     expect(find.textContaining('真果鉴 TV GitHub'), findsNothing);
-    expect(find.text('已解锁'), findsNothing);
+    expect(find.text('已解锁黑洞站源入口'), findsNothing);
 
     // 两个署名各是一个独立卡片框（带圆角描边），配色走 App 主题语义色。
     for (final key in [
@@ -101,11 +110,11 @@ void main() {
       expect(cardBox, findsOneWidget,
           reason: '$key 应是一个独立卡片框（圆角描边）');
     }
-    // 上框（作者）是长按热区、单击无跳转；下框（仓库）整框可点击跳转。
+    // 上框（作者）是连点热区、点击无跳转；下框（仓库）整框可点击跳转。
     expect(
       find.byWidgetPredicate(
         (w) =>
-            w is Listener && w.key == const ValueKey('about-credit-ai0by'),
+            w is InkWell && w.key == const ValueKey('about-credit-ai0by'),
       ),
       findsOneWidget,
     );
@@ -122,29 +131,25 @@ void main() {
     final author = find.byKey(const ValueKey('about-credit-ai0by'));
     final authorRect = tester.getRect(author);
     expect(authorRect.height, greaterThanOrEqualTo(56),
-        reason: '作者长按热区高度应 ≥ 56px，排版舒展且真机点得中');
+        reason: '作者连点热区高度应 ≥ 56px，排版舒展且真机点得中');
 
-    // 作者单击：无任何效果，既不解锁也不跳转。
+    // 作者单击：只计数不触发，既不解锁也不跳转，计数圆点亮起。
     await tester.tap(author);
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 120));
     expect(store.eggUnlocked, isFalse);
-    expect(find.text('已解锁'), findsNothing);
+    expect(find.text('已解锁黑洞站源入口'), findsNothing);
+    expect(find.byKey(const ValueKey('about-egg-dot-0')), findsOneWidget);
 
-    // 按 2 秒（不足 5 秒）松手：不算触发。
-    final early = await tester.startGesture(tester.getCenter(author));
-    await tester.pump(const Duration(seconds: 2));
-    await early.up();
-    await tester.pumpAndSettle();
+    // 再点 3 次（共 4 次，未满 5 次）：仍不触发。
+    await tapAuthor(tester, 3);
     expect(store.eggUnlocked, isFalse);
-    expect(find.text('已解锁'), findsNothing);
+    expect(find.text('已解锁黑洞站源入口'), findsNothing);
 
-    // 长按满 5 秒：提示已解锁。
-    final holdGesture = await tester.startGesture(tester.getCenter(author));
-    await tester.pump(hold);
-    await holdGesture.up();
-    await tester.pumpAndSettle();
+    // 第 5 次：触发解锁，提示紧跟作者框下方。
+    await tapAuthor(tester, 1);
     expect(store.eggUnlocked, isTrue);
-    expect(find.text('已解锁'), findsOneWidget);
+    expect(find.text('已解锁黑洞站源入口'), findsOneWidget);
+    expect(find.byKey(const ValueKey('about-egg-unlocked')), findsOneWidget);
 
     await closeAbout(tester);
 
@@ -162,7 +167,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('0.9.3：作者整行（含 author 标签）都可长按触发', (tester) async {
+  testWidgets('0.9.3：作者整行（含 author 标签）都可连点触发', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -175,18 +180,19 @@ void main() {
 
     // 点整行最左侧（author 标签处），而非名字中心 —— 真实手指常点这里。
     final leftEdge = Offset(rect.left + 6, rect.center.dy);
-    final g = await tester.startGesture(leftEdge);
-    await tester.pump(hold);
-    await g.up();
+    for (var i = 0; i < 5; i++) {
+      await tester.tapAt(leftEdge);
+      await tester.pump(const Duration(milliseconds: 120));
+    }
     await tester.pumpAndSettle();
 
     expect(store.eggUnlocked, isTrue,
-        reason: '整行热区应覆盖 author 标签，点左端也能长按触发');
-    expect(find.text('已解锁'), findsOneWidget);
+        reason: '整行热区应覆盖 author 标签，点左端也能连点触发');
+    expect(find.text('已解锁黑洞站源入口'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('0.9.3：长按中系统文本选择菜单的 pointer cancel 不打断彩蛋', (tester) async {
+  testWidgets('0.9.3：计数窗口内没点满清零，重新连点 5 次才触发', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -194,23 +200,48 @@ void main() {
     addTearDown(store.dispose);
 
     await openAbout(tester);
-    final author = find.byKey(const ValueKey('about-credit-ai0by'));
 
-    // 模拟真机：按住约 500ms 后系统文本选择菜单弹出 —— 产生 pointer cancel，
-    // 但 Listener 不监听 onPointerCancel，5 秒 Timer 应继续走到触发。
-    final g = await tester.startGesture(tester.getCenter(author));
-    await tester.pump(const Duration(milliseconds: 500));
-    await g.cancel();
-    await tester.pump(hold);
+    // 点 4 次后等窗口（3 秒）过期：计数清零，圆点消失。
+    await tapAuthor(tester, 4);
+    expect(store.eggUnlocked, isFalse);
+    await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('about-egg-dot-0')), findsNothing);
 
-    expect(store.eggUnlocked, isTrue,
-        reason: '系统文本选择菜单的 pointer cancel 不应打断 5 秒彩蛋');
-    expect(find.text('已解锁'), findsOneWidget);
+    // 清零后再点 1 次只是重新计数，不触发；补满 5 次才解锁。
+    await tapAuthor(tester, 1);
+    expect(store.eggUnlocked, isFalse);
+    await tapAuthor(tester, 4);
+    expect(store.eggUnlocked, isTrue);
+    expect(find.text('已解锁黑洞站源入口'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('0.9.3：再次长按作者 5 秒重新锁定并自动切回红果站源', (tester) async {
+  testWidgets('0.9.3：TV 遥控 OK 连点作者 5 次触发', (tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final store = await pumpApp(tester, prefs: const {});
+    addTearDown(store.dispose);
+
+    await openAbout(tester);
+    final author = find.byKey(const ValueKey('about-credit-ai0by'));
+    // 遥控方向键把焦点移到作者框（InkWell 可聚焦），再连按 OK。
+    Focus.of(tester.element(author)).requestFocus();
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 5; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump(const Duration(milliseconds: 120));
+    }
+    await tester.pumpAndSettle();
+
+    expect(store.eggUnlocked, isTrue,
+        reason: 'TV 遥控 OK 连点应与触摸连点同样计数触发');
+    expect(find.text('已解锁黑洞站源入口'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('0.9.3：再次连点作者 5 次重新锁定并自动切回红果站源', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -228,22 +259,18 @@ void main() {
 
     await openAbout(tester);
 
-    final author = find.byKey(const ValueKey('about-credit-ai0by'));
-    final g = await tester.startGesture(tester.getCenter(author));
-    await tester.pump(hold);
-    await g.up();
-    await tester.pumpAndSettle();
+    await tapAuthor(tester, 5);
 
-    // 已解锁状态下再次长按 5 秒：重新锁定 + 提示「已锁定」+ 切回红果。
+    // 已解锁状态下再次连点 5 次：重新锁定 + 提示「已锁定」+ 切回红果。
     expect(store.eggUnlocked, isFalse);
     expect(store.scopeUnlocked, isFalse);
     expect(store.sourceScope, SourceScope.normal);
     expect(store.source, 'hongguo');
     expect(store.multiSources, isEmpty);
     expect(store.catalogView.allSources, isFalse);
-    expect(find.text('已锁定'), findsOneWidget);
+    expect(find.text('已锁定黑洞站源入口'), findsOneWidget);
     expect(find.byKey(const ValueKey('about-egg-locked')), findsOneWidget);
-    expect(find.text('已解锁'), findsNothing);
+    expect(find.text('已解锁黑洞站源入口'), findsNothing);
 
     // 关闭关于页：站源弹窗里的切换入口随之消失。
     await closeAbout(tester);

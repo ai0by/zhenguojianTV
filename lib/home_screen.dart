@@ -3982,7 +3982,7 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
 
 /// 「关于」对话框（0.9.3 彩蛋改造 / rc.8 重排）。
 ///
-/// 作者 `ai0by` 为按钮语义、单击无效果、长按 5 秒触发彩蛋；`repository` 行
+/// 作者 `ai0by` 为按钮语义、连点 5 次触发彩蛋（带按下效果与计数圆点）；`repository` 行
 /// 为可点击项目仓库链接；底部一行小字标注来源仓库。其它仓库不再单列。
 class _AboutAppDialog extends StatefulWidget {
   const _AboutAppDialog({
@@ -3996,7 +3996,7 @@ class _AboutAppDialog extends StatefulWidget {
   final String applicationName;
   final String applicationVersion;
 
-  /// 再次长按作者重新锁定彩蛋后回调，让首页切回红果站源并重载。
+  /// 再次连点作者重新锁定彩蛋后回调，让首页切回红果站源并重载。
   final Future<void> Function()? onLocked;
 
   @override
@@ -4004,15 +4004,23 @@ class _AboutAppDialog extends StatefulWidget {
 }
 
 class _AboutAppDialogState extends State<_AboutAppDialog> {
-  /// 本次长按后的提示：null 未触发过，false 已解锁，true 已锁定。
+  /// 本次连点触发后的提示：null 未触发过，false 已解锁，true 已锁定。
   bool? _lockedHint;
 
-  Future<void> _holdAuthor() async {
+  Future<void> _tapAuthorEgg() async {
     final wasUnlocked = widget.store.eggUnlocked;
-    if (wasUnlocked) {
-      await widget.store.lockEgg();
-    } else {
-      await widget.store.unlockEgg();
+    try {
+      if (wasUnlocked) {
+        await widget.store.lockEgg();
+      } else {
+        await widget.store.unlockEgg();
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('操作失败，请重试')),
+      );
+      return;
     }
     if (!mounted) return;
     setState(() => _lockedHint = wasUnlocked);
@@ -4039,30 +4047,19 @@ class _AboutAppDialogState extends State<_AboutAppDialog> {
         ],
         const Divider(height: 1),
         const SizedBox(height: 12),
-        // 作者：整框按钮语义、单击无效果、长按 5 秒触发彩蛋。
+        // 作者：整框按钮、连点 5 次触发彩蛋，每次点击有按下效果。
         AboutCredit(
           label: 'author : ',
           name: 'ai0by',
           url: 'https://github.com/ai0by',
-          onLongPress: _holdAuthor,
-        ),
-        const SizedBox(height: 12),
-        // 项目仓库：整框可点击，跳 GitHub。
-        const AboutCredit(
-          label: 'repository : ',
-          name: 'ai0by/zhenguojianTV',
-          url: 'https://github.com/ai0by/zhenguojianTV',
-        ),
-        // 来源仓库：基于这两个仓库修改，一行小字、不可点。
-        const AboutSourceRepos(
-          text: '来源仓库：Topkill/guoapp3 · kuoluoss/zhenguojian',
+          onEggTrigger: _tapAuthorEgg,
         ),
         if (_lockedHint != null) ...[
           const SizedBox(height: 10),
           Align(
             alignment: Alignment.centerLeft,
             child: Text(
-              _lockedHint! ? '已锁定' : '已解锁',
+              _lockedHint! ? '已锁定黑洞站源入口' : '已解锁黑洞站源入口',
               key: ValueKey(
                 _lockedHint! ? 'about-egg-locked' : 'about-egg-unlocked',
               ),
@@ -4075,6 +4072,17 @@ class _AboutAppDialogState extends State<_AboutAppDialog> {
             ),
           ),
         ],
+        const SizedBox(height: 12),
+        // 项目仓库：整框可点击，跳 GitHub。
+        const AboutCredit(
+          label: 'repository : ',
+          name: 'ai0by/zhenguojianTV',
+          url: 'https://github.com/ai0by/zhenguojianTV',
+        ),
+        // 来源仓库：基于这两个仓库修改，一行小字、不可点。
+        const AboutSourceRepos(
+          text: '来源仓库：Topkill/guoapp3 · kuoluoss/zhenguojian',
+        ),
       ],
     );
   }

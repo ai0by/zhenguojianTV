@@ -2450,10 +2450,9 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
   /// 返回 true 表示本次已经接管恢复流程（调用方不要再走 `_recover()`）。
   bool _escalateDecode() {
     if (_softwareDecode || _decodeEscalations >= 1) return false;
-    // 只在电视上自动降级：手机端软解更费电，而且这类盒子问题手机很少见。
-    // 用户显式打开「电视兼容模式」时 `_softwareDecode` 已经是 true，
-    // 会走不到这里，所以不需要额外判断设置。
-    if (!_television) return false;
+    // 手机与电视都降级：mediacodec 直出在个别机型可能绿屏/无画面，
+    // 连续两轮拿不到帧就切软解兜底（只降一次）。用户显式打开
+    // 「电视兼容模式」时 `_softwareDecode` 已经是 true，会走不到这里。
     if (_closed || _playerReleased || !widget.active || !_foreground) {
       return false;
     }
@@ -2744,7 +2743,12 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     // 「连播本剧」优先：还有下一集就预缓存后面几集。
     if ((widget.autoNextEpisode || !widget.autoNextDramaEnabled) &&
         _episodeIndex + 1 < detail.episodes.length) {
-      _schedulePrecache(detail);
+      // 整集预缓存延后到缓冲健康（≥12 秒）才启动，避免起播/切集后
+      // 后台下载与当前集抢带宽造成偶发丢帧；邻居预载（解析+预热）
+      // 不受影响，切集速度不降。缓冲未知（0）时不拦。
+      if (buffered == 0 || buffered >= 12000) {
+        _schedulePrecache(detail);
+      }
       return;
     }
     // 「连播下一部」：预载下一部剧的第 1 集。
@@ -2829,7 +2833,23 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     _syncPictureInPicturePlayback(player.state.playing, force: true);
     // 测试环境注入视频层时不去创建 VideoController：
     // 它会调用原生 platform channel，在测试里必然失败并污染用例结果。
-    _video = widget.videoBuilder == null ? VideoController(player) : null;
+    // 解码零拷贝：Android 显式 hwdec=mediacodec，硬解帧留 GPU 经
+    // SurfaceTexture 直出。以前不传 configuration、又在 _configurePlayer
+    // 里下发 auto-safe，libmpv 在 Texture 路径选 mediacodec-copy：每帧
+    // GPU→CPU 回读再上传，1080p 竖屏 1.25 倍速时帧产出跟不上，表现为
+    // 画面偶发卡、声音进度正常。兼容模式仍纯软解；无画面自动降级保留。
+    _video = widget.videoBuilder == null
+        ? VideoController(
+            player,
+            configuration: VideoControllerConfiguration(
+              hwdec: _softwareDecode
+                  ? 'no'
+                  : defaultTargetPlatform == TargetPlatform.android
+                  ? 'mediacodec'
+                  : 'auto-safe',
+            ),
+          )
+        : null;
     final interactions = PlayerInteractions(
       player: player,
       available: () =>
@@ -4515,13 +4535,21 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     // 一个坏掉的 MediaCodec 时，表现是**有声音没画面 / 绿屏 / 纯黑**，
     // 而应用侧一切正常（`playing == true`，只是永远拿不到帧尺寸）。
     // 这里显式下发给 libmpv：
-    // - 正常：`auto-safe`（libmpv 只在"已知安全"的硬解上启用，
-    //   失败会自动回退软解，比 `auto` 稳）；
+    // - 正常 Android：`mediacodec` 零拷贝直出（见 _ensurePlayer 注释，
+    //   auto-safe 在 Texture 路径会选 mediacodec-copy 帧回读，偶发丢帧）；
+    // - 正常非 Android：`auto-safe`；
     // - 兼容模式 / 自动降级后：`no`（纯软件解码，一定能出画面）。
     //
     // 必须在 `open()` 之前设置，播放中途改这个属性不会重建解码器。
     try {
-      await platform.setProperty('hwdec', _softwareDecode ? 'no' : 'auto-safe');
+      await platform.setProperty(
+        'hwdec',
+        _softwareDecode
+            ? 'no'
+            : defaultTargetPlatform == TargetPlatform.android
+            ? 'mediacodec'
+            : 'auto-safe',
+      );
     } catch (_) {
       // 忽略：个别平台的 libmpv 版本不认这个属性，不影响播放。
     }

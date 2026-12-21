@@ -78,6 +78,7 @@ List<DanmakuFlight> planDanmaku(
   required int rows,
   required double Function(String) measure,
   int lifetimeMs = danmakuLifetimeMs,
+  int maxOnScreen = _danmakuMaxOnScreen,
   double? pixelsPerSecond,
   int minLifetimeMs = danmakuTvLifetimeMinMs,
   int maxLifetimeMs = danmakuTvLifetimeMaxMs,
@@ -110,11 +111,11 @@ List<DanmakuFlight> planDanmaku(
       final flight = flights[index];
       final gap = item.timeMs - flight.item.timeMs;
       if (gap >= maxLifetimeMs && gap >= lifetimeMs) break;
-      if (gap < flight.lifetimeMs && ++onScreen >= _danmakuMaxOnScreen) {
+      if (gap < flight.lifetimeMs && ++onScreen >= maxOnScreen) {
         break;
       }
     }
-    if (onScreen >= _danmakuMaxOnScreen) continue;
+    if (onScreen >= maxOnScreen) continue;
     final runes = item.text.runes;
     final text = trimDanmakuText(item.text, 100) + (runes.length > 100 ? '…' : '');
     final size = measure(text).ceilToDouble() + 8;
@@ -198,7 +199,7 @@ class DanmakuOverlay extends StatefulWidget {
 ///     频率，弱网下视频再抖也不会带着弹幕层一起重建。
 class _DanmakuOverlayState extends State<DanmakuOverlay>
     with SingleTickerProviderStateMixin {
-  late final Ticker _ticker = createTicker((_) => _onTick());
+  late final Ticker _ticker = createTicker(_onTick);
   final ValueNotifier<int> _paint = ValueNotifier<int>(0);
   _DanmakuTextCache? _text;
   TextStyle? _textStyle;
@@ -214,6 +215,25 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
   /// `LayoutBuilder` 与排布重算）。只有可见性或数据版本真的变了才需要重建。
   bool _lastVisible = false;
   int _lastDataRevision = -1;
+  bool _warmupScheduled = false;
+
+  /// 分帧排版新窗口文本：每帧 12 条，排完用真实宽度重排一次。
+  void _scheduleTextWarmup() {
+    if (_warmupScheduled) return;
+    _warmupScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _warmupScheduled = false;
+      if (!mounted) return;
+      final text = _text;
+      if (text == null || !text.hasPending) return;
+      if (text.layoutPending(12)) {
+        _scheduleTextWarmup();
+      } else {
+        // 全部排完：失效排布，下一帧 build 用真实宽度重排。
+        setState(() => _layout = null);
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -258,8 +278,18 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
     }
   }
 
-  void _onTick() {
+  Duration _lastPaint = Duration.zero;
+
+  void _onTick(Duration elapsed) {
     if (!mounted || !widget.controller.visible) return;
+    // 弹幕限帧 30fps：滚动 30fps 足够顺滑，每 vsync 全量重绘在
+    // 120Hz 屏上是 120 次/秒，与视频纹理合成抢 GPU，密度峰值时
+    // 偶发越线丢帧。限到约 33ms 一帧，合成成本直接减半以上。
+    if (elapsed >= _lastPaint &&
+        elapsed - _lastPaint < const Duration(milliseconds: 33)) {
+      return;
+    }
+    _lastPaint = elapsed;
     _paint.value++;
   }
 
@@ -317,11 +347,10 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
               fontWeight: FontWeight.w700,
               color: Colors.white,
               height: 1.2,
+              // 单向阴影：四向阴影等于每条弹幕画 5 遍，满载 40 条时
+              // 重绘量翻倍。单向 + w700 粗体在视频上仍立得住。
               shadows: const [
-                Shadow(color: Color(0xCC000000), offset: Offset(-1, 0)),
-                Shadow(color: Color(0xCC000000), offset: Offset(1, 0)),
-                Shadow(color: Color(0xCC000000), offset: Offset(0, -1)),
-                Shadow(color: Color(0xCC000000), offset: Offset(0, 1)),
+                Shadow(color: Color(0xCC000000), offset: Offset(1, 1)),
               ],
             );
             // 0.9.3：文字排版缓存只跟字体/缩放有关，**不要**随 dataRevision
@@ -342,9 +371,13 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
               _textScaler = scaler;
               _layout = null;
             }
+            // 倍速 >1 时同屏上限 40→24：帧产出与弹幕周转同时 +25%，
+            // 密度峰值最容易越线；降上限保顺滑，1.0x 不受影响。
+            final maxOnScreen = controller.rate > 1.01 ? 24 : _danmakuMaxOnScreen;
             final layout = (
               controller,
               controller.dataRevision,
+              maxOnScreen,
               width,
               rows,
               fontSize,
@@ -366,6 +399,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
                       width: width,
                       rows: rows,
                       lifetimeMs: widget.lifetimeMs,
+                      maxOnScreen: maxOnScreen,
                       pixelsPerSecond: widget.pixelsPerSecond,
                       minLifetimeMs: widget.minLifetimeMs,
                       maxLifetimeMs: widget.maxLifetimeMs,
@@ -373,6 +407,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
                     );
             }
             final text = _text;
+            if (text != null && text.hasPending) _scheduleTextWarmup();
             if (text == null || _schedule.isEmpty) return const SizedBox.shrink();
             return Center(
               child: SizedBox(
@@ -413,7 +448,36 @@ class _DanmakuTextCache {
   final TextScaler scaler;
   final _cache = <String, TextPainter>{};
 
-  double measure(String text) => _obtain(text).width;
+  /// 待分帧排版的新文本（窗口加载时一次进来约 90 条）。
+  ///
+  /// 以前 planDanmaku 在 build 里对全部新文本同步 TextPainter.layout()，
+  /// 每加载一窗（1.25 倍速约每 24 秒）就卡一下。现在 measure 未命中
+  /// 先按字数估宽排布、把文本排进队列，overlay 每帧只排 12 条，
+  /// 排完再用真实宽度重排一次；在屏弹幕绘制时未命中仍立即排版
+  /// （同屏最多几十条、且只排真正画到的）。
+  final _pending = <String>{};
+
+  bool get hasPending => _pending.isNotEmpty;
+
+  double measure(String text) {
+    final cached = _cache[text];
+    if (cached != null) return cached.width;
+    _pending.add(text);
+    final fontSize = style.fontSize ?? 16;
+    return text.runes.length * fontSize * .95 + 8;
+  }
+
+  /// 分帧排版：每帧最多排 [limit] 条，返回是否还有剩余。
+  bool layoutPending(int limit) {
+    var done = 0;
+    while (_pending.isNotEmpty && done < limit) {
+      final text = _pending.first;
+      _pending.remove(text);
+      _obtain(text);
+      done++;
+    }
+    return _pending.isNotEmpty;
+  }
 
   TextPainter _obtain(String text) {
     final cached = _cache.remove(text);

@@ -28,9 +28,9 @@ const (
 	//
 	// 0.8.12 首版是全速下载：一集 20~40MB 几分钟内拉完，而它和正在播放的
 	// 那一路共用同一条出口 —— 播放器缓冲被打空，用户看到的就是
-	// "看一会儿卡一下，退出再进又好了"。这里按 1.2MB/s 让路：
-	// 短剧一集 40~120 秒，40MB 的集大约 33 秒下完，仍能在看下一集前准备好。
-	nativePrecacheRate = 1200 << 10
+	// "看一会儿卡一下，退出再进又好了"。这里按 600KB/s 让路（原 1.2MB/s 为播放码率 3~6 倍，后台突发抢带宽
+	// 时 mpv 先丢视频帧保音频，画面偶发卡）：40MB 的集大约 67 秒下完。
+	nativePrecacheRate = 600 << 10
 	// 段间最小间隔，避免小分片把上游打成连发请求（部分站源会因此限流）。
 	nativePrecacheGap = 60 * time.Millisecond
 )
@@ -55,10 +55,10 @@ func (pacer *nativePrecachePacer) wait(ctx context.Context) bool {
 	if gap < nativePrecacheGap {
 		gap = nativePrecacheGap
 	}
-	// 单个分片很大时（例如 8MB 的 m4s）差额会到好几秒，
-	// 截断到 1 秒即可：这种分片本身已经是"一大段"，不需要再严格匀速。
-	if gap > time.Second {
-		gap = time.Second
+	// 不截断到 1 秒：大分片时截断会让实际速率远超目标带宽，
+	// 正是后台突发抢带宽的来源。等待可被 ctx 取消。
+	if gap > 30*time.Second {
+		gap = 30 * time.Second
 	}
 	timer := time.NewTimer(gap)
 	defer timer.Stop()

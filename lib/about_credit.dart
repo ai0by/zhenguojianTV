@@ -1,14 +1,16 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 /// 「关于」对话框里的署名条目（0.2.30 新增，0.9.3 改造）。
 ///
 /// 展示形式：一行一个独立卡片框，`label name`——label 为灰色小字（如 `author : `），
 /// name 为品牌色文字。卡片底色 / 描边 / 圆角全部取 App 主题语义色，与海报卡片同一套。
-/// 默认整框可点击跳转 [url]；传 [onLongPress] 时改为「按钮语义、单击无效果、
-/// 长按 5 秒触发」——用于作者彩蛋。
+/// 默认整框可点击跳转 [url]；传 [onEggTrigger] 时改为「按钮语义、连点
+/// [eggTapCount] 次触发」——用于作者彩蛋。每次点击都有按下效果（水波纹 +
+/// 轻微缩放 + 震动），计数进度以小圆点显示，窗口内没点满自动清零。
 class AboutCredit extends StatefulWidget {
   const AboutCredit({
     super.key,
@@ -16,7 +18,7 @@ class AboutCredit extends StatefulWidget {
     required this.url,
     this.label = '',
     this.labelFontSize = 12,
-    this.onLongPress,
+    this.onEggTrigger,
   });
 
   /// 显示的名字（蓝色文字）。
@@ -31,36 +33,53 @@ class AboutCredit extends StatefulWidget {
   /// 点击后打开的地址。
   final String url;
 
-  /// 长按 [holdDuration] 触发（作者彩蛋）。传入后单击不再跳转。
-  final VoidCallback? onLongPress;
+  /// 连点 [eggTapCount] 次触发（作者彩蛋）。传入后点击不再跳转。
+  final VoidCallback? onEggTrigger;
 
-  /// 彩蛋的长按时长（0.9.3 rc.8 起 5 秒）。
-  static const holdDuration = Duration(seconds: 5);
+  /// 彩蛋连点次数（0.9.3 rc.10 起连点 5 次，替代长按 5 秒：
+  /// 长按无过程反馈、TV 遥控触发不了，真机上极易被判定为没生效）。
+  static const eggTapCount = 5;
+
+  /// 连点计数窗口：首点后须在窗口内点满，超时清零重新计数。
+  static const eggTapWindow = Duration(seconds: 3);
 
   @override
   State<AboutCredit> createState() => _AboutCreditState();
 }
 
 class _AboutCreditState extends State<AboutCredit> {
-  Timer? _holdTimer;
+  Timer? _windowTimer;
+  int _tapCount = 0;
+  bool _pressed = false;
 
-  void _startHold() {
-    if (widget.onLongPress == null) return;
-    _holdTimer?.cancel();
-    _holdTimer = Timer(AboutCredit.holdDuration, () {
-      _holdTimer = null;
-      widget.onLongPress?.call();
-    });
+  void _handleTap() {
+    if (widget.onEggTrigger == null) return;
+    _tapCount++;
+    if (_tapCount >= AboutCredit.eggTapCount) {
+      _windowTimer?.cancel();
+      _windowTimer = null;
+      _tapCount = 0;
+      HapticFeedback.mediumImpact();
+      widget.onEggTrigger?.call();
+    } else {
+      HapticFeedback.selectionClick();
+      // 首点开启计数窗口；后续点击不延长窗口，窗口内没点满清零。
+      _windowTimer ??= Timer(AboutCredit.eggTapWindow, () {
+        _windowTimer = null;
+        if (mounted) setState(() => _tapCount = 0);
+      });
+    }
+    if (mounted) setState(() {});
   }
 
-  void _cancelHold() {
-    _holdTimer?.cancel();
-    _holdTimer = null;
+  void _setPressed(bool value) {
+    if (_pressed == value || !mounted) return;
+    setState(() => _pressed = value);
   }
 
   @override
   void dispose() {
-    _holdTimer?.cancel();
+    _windowTimer?.cancel();
     super.dispose();
   }
 
@@ -94,7 +113,33 @@ class _AboutCreditState extends State<AboutCredit> {
         borderRadius: BorderRadius.circular(14),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-      child: content,
+      child: widget.onEggTrigger == null
+          ? content
+          : Row(
+              children: [
+                Expanded(child: content),
+                // 连点进度：点过之后亮起对应数量的小圆点，点满触发后清零。
+                if (_tapCount > 0)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var i = 0; i < AboutCredit.eggTapCount; i++)
+                        Container(
+                          key: ValueKey('about-egg-dot-$i'),
+                          width: 6,
+                          height: 6,
+                          margin: const EdgeInsets.only(left: 4),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: i < _tapCount
+                                ? color.primary
+                                : color.outlineVariant,
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
     );
     // Material 提供卡片底色并把水波纹裁到圆角内，两种框外观完全一致。
     final material = Material(
@@ -103,21 +148,35 @@ class _AboutCreditState extends State<AboutCredit> {
       clipBehavior: Clip.antiAlias,
       child: card,
     );
-    if (widget.onLongPress != null) {
-      // 作者：整框按钮语义、单击无效果、长按 5 秒触发。
-      // 用 Listener + 精确 5 秒 Timer，并且**不监听 onPointerCancel**：
-      // 真机上长按文本约 500ms 会弹系统文本选择菜单/放大镜，它发出的
-      // pointer cancel 曾把旧实现的 Timer 取消，导致「有反馈却不触发」。
-      // SelectionContainer.disabled 同时禁掉系统文本选择，双保险。
+    if (widget.onEggTrigger != null) {
+      // 作者：整框按钮、连点 5 次触发彩蛋。InkWell 自带按下水波纹/高亮，
+      // 再叠一层轻微缩放，按下效果明确；InkWell 可聚焦，TV 遥控方向键
+      // 移到作者框后连按 OK（全局 Shortcuts 把 select 映射为
+      // ActivateIntent，见 main.dart）同样计数触发。
+      // SelectionContainer.disabled 禁掉系统文本选择，避免连点选中文字。
       return Semantics(
         button: true,
         child: SelectionContainer.disabled(
-          child: Listener(
-            key: ValueKey('about-credit-${widget.name}'),
-            onPointerDown: (_) => _startHold(),
-            onPointerUp: (_) => _cancelHold(),
-            behavior: HitTestBehavior.opaque,
-            child: material,
+          child: AnimatedScale(
+            scale: _pressed ? 0.98 : 1,
+            duration: const Duration(milliseconds: 90),
+            child: Material(
+              color: color.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(14),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                key: ValueKey('about-credit-${widget.name}'),
+                onTap: _handleTap,
+                onTapDown: (_) => _setPressed(true),
+                onTapUp: (_) => _setPressed(false),
+                onTapCancel: () => _setPressed(false),
+                borderRadius: BorderRadius.circular(14),
+                splashColor: color.primary.withValues(alpha: .18),
+                highlightColor: color.primary.withValues(alpha: .10),
+                focusColor: color.primary.withValues(alpha: .14),
+                child: card,
+              ),
+            ),
           ),
         ),
       );
