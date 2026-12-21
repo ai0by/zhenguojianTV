@@ -102,15 +102,19 @@ List<DanmakuFlight> planDanmaku(
       continue;
     }
     // 同屏上限按每条弹幕自己的存活时间算，避免电视长弹幕被漏计。
-    if (flights
-            .where(
-              (flight) =>
-                  item.timeMs - flight.item.timeMs < flight.lifetimeMs,
-            )
-            .length >=
-        _danmakuMaxOnScreen) {
-      continue;
+    // 0.9.3：原来每条都对 flights 全量 where 扫一遍（O(n²)），弹幕一多
+    // 每次加载窗口都要白跑十几万次判定；倒序数到上限就停，超出最长存活
+    // 时间的更早条目也不可能还在屏上，直接跳出。
+    var onScreen = 0;
+    for (var index = flights.length - 1; index >= 0; index--) {
+      final flight = flights[index];
+      final gap = item.timeMs - flight.item.timeMs;
+      if (gap >= maxLifetimeMs && gap >= lifetimeMs) break;
+      if (gap < flight.lifetimeMs && ++onScreen >= _danmakuMaxOnScreen) {
+        break;
+      }
     }
+    if (onScreen >= _danmakuMaxOnScreen) continue;
     final runes = item.text.runes;
     final text = trimDanmakuText(item.text, 100) + (runes.length > 100 ? '…' : '');
     final size = measure(text).ceilToDouble() + 8;
@@ -197,13 +201,25 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
   late final Ticker _ticker = createTicker((_) => _onTick());
   final ValueNotifier<int> _paint = ValueNotifier<int>(0);
   _DanmakuTextCache? _text;
+  TextStyle? _textStyle;
+  TextScaler? _textScaler;
   Object? _layout;
   List<DanmakuFlight> _schedule = const [];
   double _rowHeight = 0;
 
+  /// 上次触发重建时控制器可见性与数据版本（0.9.3）。
+  ///
+  /// 弹幕控制器每次开始/结束加载、切换状态都会 notifyListeners；以前这里
+  /// 无条件 `setState`，等于每次窗口加载都重建一遍弹幕层（连带
+  /// `LayoutBuilder` 与排布重算）。只有可见性或数据版本真的变了才需要重建。
+  bool _lastVisible = false;
+  int _lastDataRevision = -1;
+
   @override
   void initState() {
     super.initState();
+    _lastVisible = widget.controller.visible;
+    _lastDataRevision = widget.controller.dataRevision;
     widget.controller.addListener(_changed);
     _syncTicker();
   }
@@ -214,6 +230,8 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_changed);
       widget.controller.addListener(_changed);
+      _lastVisible = widget.controller.visible;
+      _lastDataRevision = widget.controller.dataRevision;
       _layout = null;
       _syncTicker();
     }
@@ -222,6 +240,12 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
   void _changed() {
     if (!mounted) return;
     _syncTicker();
+    final controller = widget.controller;
+    final visible = controller.visible;
+    final revision = controller.dataRevision;
+    if (visible == _lastVisible && revision == _lastDataRevision) return;
+    _lastVisible = visible;
+    _lastDataRevision = revision;
     setState(() {});
   }
 
@@ -273,6 +297,8 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
               constraints.maxWidth / aspect,
             );
             final controller = widget.controller;
+            _lastVisible = controller.visible;
+            _lastDataRevision = controller.dataRevision;
             if (!controller.visible) return const SizedBox.shrink();
             final fontSize = widget.spacious ? 26.0 : width < 600 ? 16.0 : 20.0;
             final scaler = MediaQuery.textScalerOf(context);
@@ -298,6 +324,24 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
                 Shadow(color: Color(0xCC000000), offset: Offset(0, 1)),
               ],
             );
+            // 0.9.3：文字排版缓存只跟字体/缩放有关，**不要**随 dataRevision
+            // 一起销毁重建。
+            //
+            // 以前每次新弹幕窗口回来（dataRevision 变化）都会 new 一个
+            // `_DanmakuTextCache` 并把旧的 `TextPainter` 全 dispose 掉，接着
+            // `planDanmaku` 对全部在缓存里的弹幕（最多 6 个窗口 × 90 条）
+            // 重新 `TextPainter.layout()` 一遍 —— 这一步就在 build 里同步跑，
+            // 于是"每加载一次弹幕就卡一下"。缓存跨窗口复用后，新窗口只排版
+            // 新出现的那 ~90 条文本，旧文本直接命中宽度缓存。
+            if (_text == null ||
+                _textStyle != style ||
+                _textScaler != scaler) {
+              _text?.dispose();
+              _text = _DanmakuTextCache(style, scaler);
+              _textStyle = style;
+              _textScaler = scaler;
+              _layout = null;
+            }
             final layout = (
               controller,
               controller.dataRevision,
@@ -313,9 +357,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
             );
             if (_layout != layout) {
               _layout = layout;
-              _text?.dispose();
-              final text = _DanmakuTextCache(style, scaler);
-              _text = text;
+              final text = _text!;
               _rowHeight = rowHeight;
               _schedule = rows == 0
                   ? const []
@@ -386,14 +428,23 @@ class _DanmakuTextCache {
       maxLines: 1,
     )..layout();
     _cache[text] = painter;
-    while (_cache.length > 512) {
+    // 一集最多缓存 6 个 30 秒窗口 × 90 条 = 540 条，旧上限 512 会在满载时
+    // 反复淘汰刚排好的文本，下一次窗口加载又得重新 layout。抬到 1024。
+    while (_cache.length > 1024) {
       _cache.remove(_cache.keys.first)?.dispose();
     }
     return painter;
   }
 
+  /// 绘制热路径（0.9.3）：每帧每条在屏弹幕都会走到这里，**不要再做 LRU
+  /// 的 remove+put**（一帧几十次 map 改写纯属浪费）。只有未命中时才去排版
+  /// 并插入；命中直接画。
   void paint(Canvas canvas, String text, Offset offset) {
-    _obtain(text).paint(canvas, offset);
+    var painter = _cache[text];
+    if (painter == null) {
+      painter = _obtain(text);
+    }
+    painter.paint(canvas, offset);
   }
 
   void dispose() {

@@ -93,12 +93,19 @@ void main() {
     });
 
     test('cooling-down mirrors are skipped, then become eligible again', () {
-      final mirrors = scheduler();
+      // 只用快/慢两条镜像：失败过的镜像会被降速并带 1.5x 惩罚权重，若慢镜像
+      // 速度接近（如 2MB vs 2.2MB），冷却结束后仍会按负载分数排在前面 ——
+      // 这里要验证的是「冷却结束后重新可选」，用差距足够大的慢镜像。
+      final mirrors = UpdateMirrorScheduler([
+        UpdateMirrorState(url: 'https://a', bytesPerSecond: 4 << 20),
+        UpdateMirrorState(url: 'https://b', bytesPerSecond: 256 << 10),
+      ]);
       final fastest = mirrors.mirrors.first;
       mirrors.recordFailure(fastest);
-      expect(mirrors.pick(requireRange: true)!.url, isNot('https://a'));
+      final held = mirrors.pick(requireRange: true)!;
+      expect(held.url, 'https://b');
       final later = DateTime.now().add(const Duration(seconds: 30));
-      mirrors.release(mirrors.mirrors[1]);
+      mirrors.release(held);
       expect(mirrors.pick(requireRange: true, now: later)!.url, 'https://a');
     });
 

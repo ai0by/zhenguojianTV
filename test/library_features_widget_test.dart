@@ -324,6 +324,12 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(store.favoriteFolderCount(folder.id), 3);
+      // 批量移动后的 SnackBar 会盖住底部选择栏第二行（「取消收藏」在第二行），
+      // 先把它收掉再继续点选择栏。
+      ScaffoldMessenger.of(
+        tester.element(find.byType(FavoriteFolderScreen)),
+      ).clearSnackBars();
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('favorite-select-entry')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('favorite-select-all')));

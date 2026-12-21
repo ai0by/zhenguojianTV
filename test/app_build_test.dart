@@ -115,6 +115,92 @@ void main() {
     expect(store.sourceScope, SourceScope.normal);
   });
 
+  test('0.9.3 easter egg unlock is separate from the passphrase', () async {
+    SharedPreferences.setMockInitialValues(const <String, Object>{});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    expect(store.eggUnlocked, isFalse);
+    expect(store.scopeUnlocked, isFalse);
+    await store.unlockEgg();
+    expect(store.eggUnlocked, isTrue);
+    // 触发彩蛋只解锁入口，不代替口令：作用域没变、scopeUnlocked 仍为 false。
+    expect(store.scopeUnlocked, isFalse);
+    expect(store.sourceScope, SourceScope.normal);
+    expect(await store.unlockBlackhole('wrong-passphrase'), isFalse);
+    expect(store.sourceScope, SourceScope.normal);
+    // 备份带上彩蛋解锁位；导入后仍为已解锁。
+    final backup = await store.exportBackup();
+    final library = (jsonDecode(backup)['libraries'] as Map)['default'] as Map;
+    expect(library['eggUnlocked'], true);
+    await store.importBackup(backup);
+    expect(store.eggUnlocked, isTrue);
+    expect(store.sourceScope, SourceScope.normal);
+  });
+
+  test('0.9.3 legacy passphrase unlock implies the egg is unlocked', () async {
+    // 升级前已输过口令（scopeUnlocked == true）的老用户自动视为已触发彩蛋，
+    // 站源弹窗的切换入口不会凭空消失。
+    SharedPreferences.setMockInitialValues({'scopeUnlocked': true});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    expect(store.eggUnlocked, isTrue);
+  });
+
+  test('0.9.3 legacy blackhole boolean implies the egg is unlocked', () async {
+    SharedPreferences.setMockInitialValues({'blackhole': true});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    expect(store.eggUnlocked, isTrue);
+  });
+
+  test('0.9.3 backup without eggUnlocked restores as unlocked', () async {
+    // 老备份没有 eggUnlocked 字段：导入后按「输过口令即已触发」恢复。
+    SharedPreferences.setMockInitialValues(const <String, Object>{});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await store.setSourceScope(SourceScope.blackhole);
+    final legacy =
+        jsonDecode(await store.exportBackup()) as Map<String, dynamic>;
+    final library =
+        (legacy['libraries'] as Map)['default'] as Map<String, dynamic>;
+    library.remove('eggUnlocked');
+    await store.importBackup(jsonEncode(legacy));
+    expect(store.eggUnlocked, isTrue);
+    expect(store.sourceScope, SourceScope.blackhole);
+  });
+
+  test('0.9.3 locking the egg switches back to hongguo and needs the passphrase again', () async {
+    SharedPreferences.setMockInitialValues(const <String, Object>{});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await store.unlockEgg();
+    await store.unlockBlackhole(SourceSite.blackholePassword);
+    await store.setCatalogSource('jinguo', allSources: true);
+    await store.setMultiSources(const ['jinguo', 'huangdou']);
+    expect(store.sourceScope, SourceScope.blackhole);
+    expect(store.source, 'jinguo');
+    expect(store.catalogView.allSources, isTrue);
+
+    await store.lockEgg();
+    expect(store.eggUnlocked, isFalse);
+    expect(store.scopeUnlocked, isFalse);
+    expect(store.sourceScope, SourceScope.normal);
+    expect(store.source, 'hongguo');
+    expect(store.multiSources, isEmpty);
+    expect(store.catalogView.allSources, isFalse);
+
+    // 锁定后备份按「已锁定」导出，导入后也不会把彩蛋恢复成已解锁。
+    final backup = await store.exportBackup();
+    final library = (jsonDecode(backup)['libraries'] as Map)['default'] as Map;
+    expect(library['eggUnlocked'], false);
+    expect(library['scopeUnlocked'], false);
+    await store.unlockBlackhole(SourceSite.blackholePassword);
+    expect(store.sourceScope, SourceScope.blackhole);
+    await store.importBackup(backup);
+    expect(store.eggUnlocked, isFalse);
+    expect(store.sourceScope, SourceScope.normal);
+  });
+
   test('scope and selection are saved in one commit', () async {
     if (!allSourcesEnabled) return;
     SharedPreferences.setMockInitialValues(const <String, Object>{});

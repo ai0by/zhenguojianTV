@@ -22,8 +22,10 @@ class LibraryUpdater extends ChangeNotifier {
   final _revisions = <String, int>{};
   final _delivered = <String, String>{};
   Timer? _timer;
+  Timer? _startup;
   bool _polling = false;
   bool _disposed = false;
+  bool _dirty = false;
   int _ticks = 0;
 
   bool get _valid =>
@@ -37,23 +39,45 @@ class LibraryUpdater extends ChangeNotifier {
     if (_timer != null || !repository.supportsSourceManagement || !_valid) {
       return;
     }
-    unawaited(refresh());
+    // 0.9.3：首次轮询延后 1.5 秒再发。
+    //
+    // 以前 initState 里立刻 `refresh()`：对每个站源串行发一次原生
+    // `sourceStatus`（每次一个 Isolate + 原生单锁），抢在首屏目录 / 分类
+    // 请求前面把锁占住，是「打开 App 要等一会儿才出内容」的直接原因之一。
+    _startup = Timer(const Duration(milliseconds: 1500), () {
+      _startup = null;
+      unawaited(refresh());
+    });
     _timer = Timer.periodic(const Duration(seconds: 2), (_) {
       _ticks++;
-      if (_statuses.values.any((status) => status.running) || _ticks % 5 == 0) {
+      // 有任务在跑时保持 2 秒刷新进度；空闲时 30 秒一次就够（原来 10 秒）。
+      if (_statuses.values.any((status) => status.running) || _ticks % 15 == 0) {
         unawaited(refresh());
       }
     });
   }
 
   void _notify() {
+    _dirty = false;
     if (_valid) notifyListeners();
   }
 
+  String _statusSignature(SourceStatus status) =>
+      '${status.operation}|${status.running}|${status.stage}|${status.count}|'
+      '${status.page}|${status.completed}|${status.total}|${status.added}|'
+      '${status.error}|${status.storageError}|${status.startedAt}|'
+      '${status.finishedAt}|${status.updatedAt}|${status.hasMore}|'
+      '${status.retryAt}';
+
   void _accept(SourceStatus status, {bool submitted = false}) {
     if (!_valid || !store.allowsSource(status.source)) return;
-    _statuses[status.source] = status;
-    _errors.remove(status.source);
+    final previous = _statuses[status.source];
+    if (previous == null ||
+        _statusSignature(previous) != _statusSignature(status)) {
+      _statuses[status.source] = status;
+      _dirty = true;
+    }
+    if (_errors.remove(status.source) != null) _dirty = true;
     final revision =
         '${status.operation}|${status.startedAt}|${status.finishedAt}|'
         '${status.updatedAt}|${status.count}|${status.storageError}';
@@ -86,13 +110,22 @@ class LibraryUpdater extends ChangeNotifier {
           }
         } catch (error) {
           if (_valid && revision == (_revisions[source.id] ?? 0)) {
-            _errors[source.id] = error.toString();
+            final message = error.toString();
+            if (_errors[source.id] != message) {
+              _errors[source.id] = message;
+              _dirty = true;
+            }
           }
         }
       }
     } finally {
       _polling = false;
-      _notify();
+      // 0.9.3：状态没变化就不通知。原来每轮轮询结束都无条件 `_notify()`，
+      // `HomeScreen._updateChanged` 跟着无条件 `setState` 整页重建（空闲时
+      // 每 10 秒一次，任务进行中每 2 秒一次），界面持续掉帧。
+      if (_dirty) {
+        _notify();
+      }
     }
   }
 
@@ -164,6 +197,8 @@ class LibraryUpdater extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _timer?.cancel();
+    _startup?.cancel();
+    _startup = null;
     super.dispose();
   }
 }

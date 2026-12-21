@@ -3,8 +3,10 @@ import 'dart:math';
 import 'core_bridge.dart';
 import 'models.dart';
 
+final _whitespace = RegExp(r'\s+');
+
 String categoryName(String name) {
-  final compact = name.trim().replaceAll(RegExp(r'\s+'), '');
+  final compact = name.trim().replaceAll(_whitespace, '');
   return switch (compact) {
     'AI成人短剧' || 'AI短剧' => 'AI 短剧',
     'AI成人漫剧' || 'AI漫剧' => 'AI 漫剧',
@@ -51,6 +53,11 @@ class CatalogBrowser {
   final _sessions = <String, _CatalogSession>{};
   int _generation = 0;
 
+  /// 剧库 / 分类菜单的修订号（0.9.3）：任何会影响分类列表的写入都 ++。
+  int _revision = 0;
+  int _choiceRevision = -1;
+  final _choiceCache = <String, List<_CatalogChoice>>{};
+
   Future<void> cancel() {
     _generation++;
     for (final session in _sessions.values) {
@@ -70,6 +77,7 @@ class CatalogBrowser {
         library[drama.id] = library[drama.id]?.merge(drama) ?? drama;
       }
     }
+    _revision++;
   }
 
   void updateDrama(Drama drama) {
@@ -110,6 +118,7 @@ class CatalogBrowser {
         ];
       }
     }
+    if (updates.isNotEmpty) _revision++;
   }
 
   Future<void> _each<T>(List<T> entries, Future<void> Function(T) visit) async {
@@ -132,15 +141,19 @@ class CatalogBrowser {
     final failures = <String>[];
     await _each(group.sources, (source) async {
       try {
-        final cached = await repository.cached(source.id);
-        _remember(source.id, cached.items);
+        // 0.9.3：本地剧库已经有这个站源的数据时不再重复 `cached`。
+        // 首屏 `_load(useCache: true)` 刚拿过同一份整桶缓存，这里再取一次
+        // 等于同样的整桶克隆 + 跨 isolate 调用白做一遍。
+        if (_library[source.id]?.isNotEmpty != true) {
+          final cached = await repository.cached(source.id);
+          _remember(source.id, cached.items);
+        }
       } catch (_) {}
       if (cacheOnly) return;
       try {
-        _menus[source.id] = await repository.categories(
-          source.id,
-          force: force,
-        );
+        final menu = await repository.categories(source.id, force: force);
+        _menus[source.id] = menu;
+        _revision++;
       } catch (_) {
         failures.add(source.groupName);
       }
@@ -148,7 +161,26 @@ class CatalogBrowser {
     return failures.isEmpty ? null : '部分分类暂未加载，点击重试';
   }
 
+  /// 分类候选列表（0.9.3 加缓存）。
+  ///
+  /// 原来每次调用都要把 `_library` 里所有剧目扫一遍算 `categoryName`
+  /// （正则 + trim），而 `HomeScreen.build` 里 `_categories` / `_hasCategoryChoice`
+  /// / `_choice` 一帧就要调好几次 —— 剧库上千部时每帧白扫几千次。
+  /// 结果只跟 `_menus`、`_library` 和站源列表有关，按修订号缓存即可。
   List<_CatalogChoice> _choices(SourceGroup group) {
+    if (_choiceRevision != _revision) {
+      _choiceRevision = _revision;
+      _choiceCache.clear();
+    }
+    final key = group.sources.map((source) => source.id).join(',');
+    final cached = _choiceCache[key];
+    if (cached != null) return cached;
+    final result = _buildChoices(group);
+    _choiceCache[key] = result;
+    return result;
+  }
+
+  List<_CatalogChoice> _buildChoices(SourceGroup group) {
     final choices = <String, _CatalogChoice>{};
     for (final source in group.sources) {
       for (final category in _menus[source.id] ?? const <CatalogCategory>[]) {

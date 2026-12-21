@@ -90,6 +90,66 @@ class _StallsAfterPlay extends ScriptedPlayer {
   }
 }
 
+/// 0.9.3 回归：红果翻到某一集突然播不了、重启 App 才能播。
+///
+/// 根因是自动恢复的「切备用线路」没有走 `repository.fallback`，而是重新
+/// `resolve` 命中同一份片源缓存、从第 0 条线路重新 open，3 次恢复都撞同一
+/// 条坏地址后停在「播放已中断」。这里要求恢复时必须调 `fallback` 并打开
+/// 下一条线路的地址，且**不**重新解析。
+class _FallbackRepo extends FixtureRepository {
+  final resolves = <String>[];
+  final fallbacks = <String>[];
+  int freshCalls = 0;
+
+  @override
+  Future<CatalogPage> recommendations(
+    String genre, {
+    bool more = false,
+    bool force = false,
+  }) async => CatalogPage(const [_a]);
+
+  @override
+  Future<DramaDetail> detail(Drama drama) async => DramaDetail(drama, [
+    Episode({'id': '1', 'title': '第1集', 'currentEpisode': 1}, 1),
+  ]);
+
+  @override
+  Future<PlaybackPlan> resolve(
+    Drama drama,
+    Episode episode, {
+    int quality = 0,
+  }) async {
+    resolves.add('${episode.number}');
+    return PlaybackPlan(
+      url: 'https://example.test/bad-${episode.number}.mp4',
+      session: 'S${resolves.length}',
+      routeIndex: 0,
+      routeCount: 2,
+    );
+  }
+
+  @override
+  Future<PlaybackPlan> resolveFresh(
+    Drama drama,
+    Episode episode, {
+    int quality = 0,
+  }) async {
+    freshCalls++;
+    return resolve(drama, episode, quality: quality);
+  }
+
+  @override
+  Future<PlaybackPlan> fallback(PlaybackPlan current) async {
+    fallbacks.add(current.session);
+    return PlaybackPlan(
+      url: 'https://example.test/alt-${fallbacks.length}.mp4',
+      session: 'A${fallbacks.length}',
+      routeIndex: current.routeIndex + 1,
+      routeCount: current.routeCount,
+    );
+  }
+}
+
 Future<void> _pump(WidgetTester tester, int frames) async {
   for (var i = 0; i < frames; i++) {
     await tester.pump(const Duration(milliseconds: 20));
@@ -108,7 +168,7 @@ void main() {
 
   Future<List<_StallsAfterPlay>> mount(
     WidgetTester tester,
-    _Repo repo,
+    FixtureRepository repo,
   ) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(420, 880);
@@ -217,6 +277,54 @@ void main() {
         reason: '用户主动暂停必须保持暂停，不能被自动恢复逻辑播回去',
       );
       expect(platforms.last.state.playing, isFalse, reason: '应保持暂停');
+    },
+  );
+
+  testWidgets(
+    '0.9.3：自动恢复的「切备用线路」走 fallback 并打开下一条线路，不原地重新解析',
+    (tester) async {
+      final repo = _FallbackRepo();
+      final platforms = await mount(tester, repo);
+
+      expect(platforms, isNotEmpty);
+      expect(repo.resolves.length, 1, reason: '首播只解析一次');
+      expect(platforms.last.opened, isNotEmpty);
+      expect(
+        platforms.last.opened.last.uri.toString(),
+        'https://example.test/bad-1.mp4',
+      );
+
+      // 起播后立刻卡住（与真机一致：先 playing=true，再掉回 false）。
+      platforms.last.startPlaying();
+      await _pump(tester, 5);
+      platforms.last.stall();
+      await _pump(tester, 5);
+      expect(platforms.last.state.playing, isFalse);
+
+      // 推进 12 秒：越过兜底三的 10 秒阈值，触发 `_recover()`。
+      await _pump(tester, 600);
+
+      expect(
+        repo.fallbacks,
+        isNotEmpty,
+        reason: '切备用线路必须调用 repository.fallback，否则会命中同一份片源缓存'
+            '（resolves=${repo.resolves.length}, fresh=${repo.freshCalls}）',
+      );
+      expect(
+        repo.freshCalls,
+        0,
+        reason: '有备用线路时不该穿透缓存重新解析',
+      );
+      expect(
+        repo.resolves.length,
+        1,
+        reason: '恢复过程中不应重新 resolve',
+      );
+      expect(
+        platforms.last.opened.last.uri.toString(),
+        'https://example.test/alt-1.mp4',
+        reason: '应打开备用线路的地址',
+      );
     },
   );
 }

@@ -84,6 +84,9 @@ extension LocalStoreSync on LocalStore {
     Map<String, Object> values, {
     required Set<String> keys,
     Set<String> clearProgress = const {},
+    Map<String, Drama>? knownFavorites,
+    Map<String, FollowState>? knownStates,
+    Map<String, WatchEntry>? knownHistory,
   }) {
     if (locked ||
         !keys.any(
@@ -95,24 +98,33 @@ extension LocalStoreSync on LocalStore {
       return;
     }
     final document = lanDocument;
-    final favorites = <String, Drama>{};
-    final history = <String, WatchEntry>{};
-    final states = <String, FollowState>{};
-    for (final row in readJsonList(values[_key('favorites')] as String?)) {
-      final drama = Drama.fromJson(row);
-      favorites[drama.id] = drama;
+    // 0.9.3：调用方已经持有内存里的这几张表时（saveWatch / refreshDramas）
+    // 直接传进来，不再把整份 favorites / followStates JSON 重新解码一遍 ——
+    // 播放时每 5 秒保存一次进度，收藏多的时候这一步很可观。
+    final favorites = knownFavorites ?? <String, Drama>{};
+    if (knownFavorites == null) {
+      for (final row in readJsonList(values[_key('favorites')] as String?)) {
+        final drama = Drama.fromJson(row);
+        favorites[drama.id] = drama;
+      }
     }
-    for (final row in readJsonList(values[_key('history')] as String?)) {
-      final watch = WatchEntry.fromJson(row);
-      history[watch.drama.id] = watch;
+    final history = knownHistory ?? <String, WatchEntry>{};
+    if (knownHistory == null) {
+      for (final row in readJsonList(values[_key('history')] as String?)) {
+        final watch = WatchEntry.fromJson(row);
+        history[watch.drama.id] = watch;
+      }
     }
-    final rawStates = lanMap(
-      jsonDecode(values[_key('followStates')] as String? ?? '{}'),
-    );
-    for (final drama in favorites.values) {
-      states[drama.id] = rawStates[drama.id] == null
-          ? FollowState.initial(drama, history[drama.id])
-          : FollowState.fromJson(lanMap(rawStates[drama.id]));
+    final states = knownStates ?? <String, FollowState>{};
+    if (knownStates == null) {
+      final rawStates = lanMap(
+        jsonDecode(values[_key('followStates')] as String? ?? '{}'),
+      );
+      for (final drama in favorites.values) {
+        states[drama.id] = rawStates[drama.id] == null
+            ? FollowState.initial(drama, history[drama.id])
+            : FollowState.fromJson(lanMap(rawStates[drama.id]));
+      }
     }
     document.reconcile(
       previous: _favorites,

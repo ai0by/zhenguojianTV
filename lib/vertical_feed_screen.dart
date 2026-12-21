@@ -1929,6 +1929,10 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
   /// 上一次已保存的进度指纹，用于去重，避免频繁写盘。
   String? _savedProgressKey;
 
+  /// 上一次成功落盘的剧集键与时刻（0.9.3）：定时保存节流用。
+  String? _savedEpisodeKey;
+  DateTime? _lastProgressSavedAt;
+
   /// 观看记录保存失败提示（与旧播放器一致的容错）。
   String? _saveWarning;
 
@@ -2510,11 +2514,15 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       PlaybackRecoveryAction.stop => '',
     };
     if (mounted && !_closed && message.isNotEmpty) _toast(message);
-    // 「重新获取播放地址」才该穿透缓存；「切备用线路」用的是同一份计划里
-    // 已有的其它线路，重新取流纯属浪费（还多一次设备注册）。
+    // 0.9.3 修复：「切备用线路」必须让原生沿当前计划切到下一条线路
+    // （`fallbackFrom` → `repository.fallback`）。此前这里走 `_prepare(force: true)`，
+    // 会命中同一份片源缓存并从第 0 条线路重新 open，等于原地重试同一条坏地址，
+    // 3 次恢复耗尽后停在「播放已中断，请点击重试。」；只有「重新获取播放地址」
+    // 才穿透缓存重新解析。
     await _prepare(
       force: true,
       bypassCache: action == PlaybackRecoveryAction.refresh,
+      fallbackFrom: action == PlaybackRecoveryAction.alternative ? current : null,
     );
   }
 
@@ -2848,7 +2856,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     _saveTimer?.cancel();
     _saveTimer = Timer.periodic(
       const Duration(seconds: 5),
-      (_) => unawaited(_saveProgress()),
+      (_) => unawaited(_saveProgress(periodic: true)),
     );
     // 健康检查（0.6.0）：每秒检测是否卡住，卡住则自动恢复。
     // 只在"播放中 + 前台 + 无错误"时判定，避免把暂停/缓冲误判为卡死。
@@ -3957,7 +3965,13 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
   /// - 位置小于 0.1 秒不保存（避免点开即存）；
   /// - 用 [position] + [duration] + 集号 组成指纹去重，避免频繁写盘；
   /// - 失败时给出提示，但不打断播放。
-  Future<void> _saveProgress() async {
+  /// 定时保存节流（0.9.3）：5 秒定时器只负责「到点看看」，同一集 12 秒内
+  /// 不重复落盘（实际约 15 秒一次）。每次落盘都会整份重写本地快照 JSON，
+  /// 播放中每 5 秒写一次会周期性抢主线程。暂停 / 切集 / 滑走 / 退出仍然
+  /// 立即强制保存，最多丢十几秒进度。
+  static const _periodicSaveInterval = Duration(seconds: 12);
+
+  Future<void> _saveProgress({bool periodic = false}) async {
     if (_closed) return;
     final detail = _detail;
     final player = _player;
@@ -3967,7 +3981,16 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     final position = player.state.position.inMilliseconds / 1000;
     final duration = player.state.duration.inMilliseconds / 1000;
     if (position < .1) return;
-    final key = '${detail.drama.id}:$index:$position:$duration';
+    final episodeKey = '${detail.drama.id}:$index';
+    final lastSaved = _lastProgressSavedAt;
+    if (periodic &&
+        _savedProgressKey != null &&
+        _savedEpisodeKey == episodeKey &&
+        lastSaved != null &&
+        DateTime.now().difference(lastSaved) < _periodicSaveInterval) {
+      return;
+    }
+    final key = '$episodeKey:$position:$duration';
     if (_savedProgressKey == key && _saveWarning == null) return;
     final epoch = widget.store.profileEpoch;
     final entry = WatchEntry(
@@ -3989,6 +4012,8 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       }
       if (widget.store.profileEpoch != epoch) return;
       _savedProgressKey = key;
+      _savedEpisodeKey = episodeKey;
+      _lastProgressSavedAt = DateTime.now();
       if (mounted && !_closed && _saveWarning != null) {
         setState(() => _saveWarning = null);
       }
@@ -4055,7 +4080,14 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
   /// [bypassCache] 只给失败重试路径用：丢掉本页计划缓存 / 预载结果 /
   /// native 短缓存后现场重新取流。[force] 只是绕过 `_ready` 早退，
   /// 换集、切清晰度、软解降级都必须继续复用缓存，别把两者混为一谈。
-  Future<void> _prepare({bool force = false, bool bypassCache = false}) async {
+  ///
+  /// [fallbackFrom] 给自动恢复的「切换备用线路」用：不复用本页缓存 / 预载，
+  /// 直接向原生要**同一份播放计划里的下一条线路**（`repository.fallback`）。
+  Future<void> _prepare({
+    bool force = false,
+    bool bypassCache = false,
+    PlaybackPlan? fallbackFrom,
+  }) async {
     if (_closed) return;
     if (!_ensurePlayer()) {
       // 0.3.5：拿不到播放器时不能静默退出，否则页面会停在"既不加载也不报错"。
@@ -4074,6 +4106,9 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     if (player == null) return;
     if (_ready && !force) return;
     final generation = ++_generation;
+    // 0.9.3：失败重试与切换备用线路都不能复用本页缓存 / 预载结果 ——
+    // 那份计划很可能就是刚播不了的那一份。
+    final discardCached = bypassCache || fallbackFrom != null;
     // 0.8.15：预载命中时**不要**把"正在加载"盖上去。
     //
     // 切集本来就该是无感的。命中预载还要先闪一下遮罩、再把已经画出来的
@@ -4086,11 +4121,11 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     // 预载器只留"邻居"，播过的集早就被清掉了；而用户最常做的就是
     // 6 → 5 → 6 来回切。缓存命中同样不该闪遮罩，所以两个来源一起判。
     final cacheHit =
-        !bypassCache && !widget.localOnly && _hasCachedPlan(_episodeIndex);
+        !discardCached && !widget.localOnly && _hasCachedPlan(_episodeIndex);
     final silent =
         cacheHit ||
         (cachedDetail != null &&
-            !bypassCache &&
+            !discardCached &&
             !widget.localOnly &&
             cachedDetail.episodes.isNotEmpty &&
             _preloader.hasPlan(
@@ -4164,9 +4199,9 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
             );
       final cachedPlan = widget.localOnly ? null : _takeCachedPlan(index);
       PlaybackPlan? prepared;
-      if (bypassCache) {
-        // 0.8.30：失败重试连「刚解析好的」计划也不复用。两份都取走并
-        // 立刻释放会话，不让旧会话占着池子；`resolveFresh` 会同步作废
+      if (discardCached) {
+        // 0.8.30：失败重试 / 切备用线路连「刚解析好的」计划也不复用。两份都
+        // 取走并立刻释放会话，不让旧会话占着池子；重新解析时会同步作废
         // native 的 mediaCache，保证这一发真的重新问上游拿新地址。
         for (final stale in <PlaybackPlan?>[cachedPlan, fromPreloader]) {
           if (stale != null) {
@@ -4193,6 +4228,23 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
         plan = prepared;
       } else if (widget.localOnly) {
         plan = await _resolveLocal(detail, index);
+      } else if (fallbackFrom != null) {
+        // 0.9.3 修复：切备用线路必须走原生的下一条线路（`fallback`），不能
+        // 重新 `resolve` —— 后者会命中进程内片源缓存并重新从第 0 条线路开始，
+        // 等于原地重试同一条坏地址。三次恢复用完后页面停在「播放已中断」，
+        // 用户只能重启 App 才能看这一集。
+        try {
+          plan = await widget.repository.fallback(fallbackFrom);
+        } catch (_) {
+          if (!_attemptAlive(player)) return;
+          // 备用线路不可用（会话已过期 / 被淘汰 / 没有下一条）：直接穿透
+          // 缓存重新解析一次，别把错误抛给用户。
+          plan = await widget.repository.resolveFresh(
+            detail.drama,
+            detail.episodes[index],
+            quality: _quality,
+          );
+        }
       } else if (bypassCache) {
         plan = await widget.repository.resolveFresh(
           detail.drama,
@@ -4251,9 +4303,9 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       await _interactions?.applySpeed();
       if (!_attemptAlive(player)) return;
       if (previous != null && previous.session != plan.session) {
-        if (bypassCache) {
-          // 0.8.30：重试时「上一集」就是本集，previous 正是那份播不了的
-          // 计划。绝不能按常规把它塞回本页缓存，否则用户切走再切回来
+        if (discardCached) {
+          // 0.8.30：重试 / 切备用线路时 previous 正是那份播不了的计划。
+          // 绝不能按常规把它塞回本页缓存，否则用户切走再切回来
           // 又会命中同一个坏地址，等于修复白做；直接释放会话。
           unawaited(
             widget.repository

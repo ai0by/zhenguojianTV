@@ -26,14 +26,18 @@ void main() {
     tester,
   ) async {
     final repository = CoverFixtureRepository();
+    // 用 Center 给 SizedBox 松约束：直接作为 MaterialApp.home 时路由会给
+    // 满屏紧约束，SizedBox 的 100×150 会被忽略，解码宽度就不再是 100dp 了。
     final widget = MaterialApp(
-      home: SizedBox(
-        width: 100,
-        height: 150,
-        child: CachedCoverImage(
-          drama: FixtureRepository.free,
-          repository: repository,
-          placeholder: const SizedBox(),
+      home: Center(
+        child: SizedBox(
+          width: 100,
+          height: 150,
+          child: CachedCoverImage(
+            drama: FixtureRepository.free,
+            repository: repository,
+            placeholder: const SizedBox(),
+          ),
         ),
       ),
     );
@@ -41,10 +45,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byTooltip('重试海报'), findsOneWidget);
     Object? decodeFailure;
+    // 0.9.3：封面改成按显示宽度 × 像素比解码（100dp × dpr，夹在 160..720），
+    // 预热的 ResizeImage 宽度要和它一致才会命中同一份图片缓存。
+    final decodeWidth = (100 * tester.view.devicePixelRatio).round().clamp(
+      160,
+      720,
+    );
     await tester.runAsync(() async {
       await precacheImage(
         ResizeImage.resizeIfNeeded(
-          440,
+          decodeWidth,
           null,
           FileImage(File('test/fixtures/cover.png').absolute),
         ),
@@ -59,6 +69,7 @@ void main() {
     expect(find.byType(Image), findsOneWidget);
     final image = tester.widget<Image>(find.byType(Image));
     final provider = image.image as ResizeImage;
+    expect(provider.width, decodeWidth);
     expect(provider.imageProvider, isA<FileImage>());
     expect(tester.widget<RawImage>(find.byType(RawImage)).image, isNotNull);
     await tester.pumpWidget(widget);

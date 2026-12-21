@@ -529,11 +529,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // `LocalStore` 的监听者，而在 `_ensureStage` 里同步 setState 会让当前
       // 这帧多出一次重建 —— 回归用例（刷新按钮旋转）就是在第二次重建里
       // 多渲染出一张重复卡片而挂掉的。
+      // 0.9.3 修复：只在用户**从没配过**（`discoverSections` 为空）时把自动
+      // 挑出来的清单固化下来。用户已经保存过的配置绝不在这里回写。
+      //
+      // 以前条件写成「`_stageNames` 和已保存列表不一致就写回」：升级后首次
+      // 启动、分类菜单还没回来（`byName` 只有本地缓存里的分类）、切站源 /
+      // 作用域时，已保存分类里暂时对不上名字的那些会被 `byName.containsKey`
+      // 过滤掉，`_stageNames` 变成过滤后的子集，紧接着被当成新配置写回 ——
+      // 用户看到的就是「每次更新后原有首页分类保存丢失」。现在对不上的分类
+      // 只是这次不展示，保存的清单原样保留，等菜单 / 站源恢复后自动回来。
       final pinned = widget.store.discoverSections;
-      if (!_stagePinnedOnce &&
-          _stageNames.isNotEmpty &&
-          (_stageNames.length != pinned.length ||
-              !_stageNames.every(pinned.contains))) {
+      if (!_stagePinnedOnce && pinned.isEmpty && _stageNames.isNotEmpty) {
         _stagePinnedOnce = true;
         final names = _stageNames;
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -733,12 +739,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (mounted) _refreshStage();
   }
 
-  void _updateChanged() {
-    if (mounted) setState(() {});
-  }
+  /// 上次触发重建时的「站源更新忙碌态」签名（0.9.3）。
+  ///
+  /// 首页构建只用到 `_updater.busy()`（刷新按钮禁用态）；更新任务跑起来后
+  /// 进度字段每 2 秒都在变，以前每次通知都 `setState` 重建整页。只有忙碌态
+  /// 真的变化才需要重建。
+  String? _updaterBusySignature;
 
-  void _autoUpdateChanged() {
-    if (mounted) setState(() {});
+  void _updateChanged() {
+    if (!mounted) return;
+    final signature = [
+      for (final source in _group.sources) _updater.busy(source.id) ? '1' : '0',
+    ].join();
+    if (signature == _updaterBusySignature) return;
+    _updaterBusySignature = signature;
+    setState(() {});
   }
 
   /// 剧集快照灌进了新剧库（0.8.20：只在手动同步后触发）：按站源走一次缓存重读。
@@ -885,6 +900,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               allSources: _allScopeSites,
               scope: widget.store.sourceScope,
               onScope: _requestScopeSwitch,
+              scopeSwitchUnlocked: widget.store.eggUnlocked,
               television: true,
             ),
           ),
@@ -905,6 +921,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               allSources: _allScopeSites,
               scope: widget.store.sourceScope,
               onScope: _requestScopeSwitch,
+              scopeSwitchUnlocked: widget.store.eggUnlocked,
             ),
           ),
         ),
@@ -936,6 +953,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     await _applyMultiSources(ids);
   }
+
+  /// 打开「关于」对话框（0.9.3 彩蛋改造）。
+  ///
+  /// 关于页只保留两个可点击链接（项目仓库 + 作者），其它仓库只展示灰色
+  /// 仓库名；长按作者 3 秒触发彩蛋，解锁后站源弹窗才出现切换黑洞站源的入口。
+  Future<void> _showAbout() => showDialog<void>(
+    context: context,
+    builder: (_) => _AboutAppDialog(
+      store: widget.store,
+      applicationName: appName,
+      applicationVersion: AppLayout.versionOf(context),
+      onLocked: _eggLocked,
+    ),
+  );
 
   /// 某个作用域下**可展示**的站点全集（权限放行 + 隐藏过滤 + 作用域过滤）。
   ///
@@ -1040,6 +1071,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await _resetCatalogTags();
     });
     if (!mounted || widget.store.sourceScope != scope) return;
+    _adoptScope(single, multi);
+  }
+
+  /// 彩蛋被重新锁定（0.9.3，关于页再次长按作者 3 秒）：store 已在
+  /// [LocalStore.lockEgg] 里切回普通作用域 + 红果，这里按同一套换源流程
+  /// 把首页收敛到新作用域并重载，避免页面还停在黑洞那批站源上。
+  Future<void> _eggLocked() async {
+    if (!mounted) return;
+    await _resetCatalogTags();
+    if (!mounted || widget.store.sourceScope != SourceScope.normal) return;
+    _adoptScope(_sourceOfScope(), widget.store.multiSources);
+  }
+
+  /// 作用域 / 站源已落盘后，把首页状态切到新选择并重载列表（0.9.3 抽出，
+  /// 供 [_applyScope] 与 [_eggLocked] 共用）。
+  void _adoptScope(SourceSite single, List<String> multi) {
     _debounce?.cancel();
     _search.clear();
     setState(() {
@@ -1436,9 +1483,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _updater.startWatching();
     // 剧库自适应自动更新：打开 App 后延迟 2 分钟，默认每 2 小时一轮，
     // 连续无新剧后降级为 6 小时；设置里可完全关闭。
-    _autoUpdater = CatalogAutoUpdater(widget.repository, widget.store)
-      ..addListener(_autoUpdateChanged)
-      ..start();
+    //
+    // 0.9.3：不再监听它的通知 —— 首页构建不依赖自动更新器的任何状态，
+    // 以前每轮结束都白重建一次整页。
+    _autoUpdater = CatalogAutoUpdater(widget.repository, widget.store)..start();
     widget.repository.catalogUpdates.addListener(_metadataChanged);
     // 0.8.38：无限下拉。滚到接近底部就自动续一页，不再需要点「加载更多」。
     _scroll.addListener(_maybeLoadMore);
@@ -1550,7 +1598,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _updater.removeListener(_updateChanged);
     _updater.dispose();
-    _autoUpdater.removeListener(_autoUpdateChanged);
     _autoUpdater.dispose();
     _feedRefresh.dispose();
     _cacheRefreshTimer?.cancel();
@@ -2407,51 +2454,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             } else if (value == 'display') {
               _chooseDisplayMode();
             } else if (value == 'about') {
-              showAboutDialog(
-                context: context,
-                applicationName: appName,
-                applicationVersion: AppLayout.versionOf(context),
-                // 0.8.27：品牌图回滚成位图。SVG 直译的 Path 在渐变/遮罩上
-                // 还原不准，直接用美术给的成品 logo，小尺寸下也更稳。
-                applicationIcon: Image.asset(
-                  'assets/logo.jpg',
-                  width: 48,
-                  height: 48,
-                ),
-                children: [
-                  const Text('独立运行，打开即可浏览和播放。观看记录与追剧收藏保存在当前设备。'),
-                  const SizedBox(height: 12),
-                  // 检查更新（0.8.18）：只在用户点这里时才发请求。
-                  // Windows 侧没有 APK 安装通道与 duanju/device 原生实现，
-                  // 露出这个入口只会让用户点了没反应，所以按平台收起来。
-                  if (defaultTargetPlatform == TargetPlatform.android) ...[
-                    UpdateEntry(currentVersion: AppLayout.versionOf(context)),
-                    const SizedBox(height: 12),
-                  ],
-                  // 作者信息（0.2.30 新增，用户要求）：
-                  // 名字蓝色可点击，跳转各自 GitHub 页面，并标明身份。
-                  const AboutCredit(
-                    name: 'Topkill',
-                    role: '开源项目 guoapp3 原作者',
-                    url: 'https://github.com/Topkill/guoapp3',
-                  ),
-                  const AboutCredit(
-                    name: '软萌小正太',
-                    role: '原改版与维护',
-                    url: 'https://github.com/kuoluoss/zhenguojian',
-                  ),
-                  const AboutCredit(
-                    name: 'ai0by',
-                    role: 'TV 版适配与维护',
-                    url: 'https://github.com/ai0by',
-                  ),
-                  const AboutCredit(
-                    name: '项目仓库',
-                    role: '真果鉴 TV GitHub',
-                    url: 'https://github.com/ai0by/zhenguojianTV',
-                  ),
-                ],
-              );
+              _showAbout();
             }
           },
           itemBuilder: (_) => [
@@ -2585,10 +2588,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       // 为什么不在电视上继续用竖滑流：遥控器上下键只能"下一部"，
                       // 用户既看不到剧库里有什么，也回不到刚才看过的那部；
                       // 而且一进应用就自动播，电视上很吵。
-                      !_builtTabs.contains(_feedIndex)
-                          ? const SizedBox.shrink()
-                          : television
-                          ? TvHomeScreen(
+                      //
+                      // 0.9.3：隐藏标签页里的动画（加载转圈、骨架屏、进度条）
+                      // 以前在 IndexedStack 里照样每帧 tick，后台一直 60fps
+                      // 调度帧，拖慢整机。用 TickerMode 把非当前页的 Ticker
+                      // 静音，切回来自动恢复。
+                      TickerMode(
+                        enabled: tab == _feedIndex,
+                        child: !_builtTabs.contains(_feedIndex)
+                            ? const SizedBox.shrink()
+                            : television
+                            ? TvHomeScreen(
                               repository: widget.repository,
                               items: _visible,
                               history: widget.store.history,
@@ -2618,60 +2628,77 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               onReady: widget.onFeedReady,
                               active: tab == _feedIndex,
                             ),
+                      ),
                       // 发现页。
-                      !_builtTabs.contains(_discoverIndex)
-                          ? const SizedBox.shrink()
-                          : widget.store.sources.isEmpty
-                          ? const StatusPanel(
-                              title: '暂无可用站源',
-                              message: '请联系管理员为当前用户开放站源。',
-                            )
-                          : _catalog(
-                              selectionInBody: desktop || television,
-                              active: tab == _discoverIndex && !pip,
-                            ),
+                      TickerMode(
+                        enabled: tab == _discoverIndex,
+                        child: !_builtTabs.contains(_discoverIndex)
+                            ? const SizedBox.shrink()
+                            : widget.store.sources.isEmpty
+                            ? const StatusPanel(
+                                title: '暂无可用站源',
+                                message: '请联系管理员为当前用户开放站源。',
+                              )
+                            : _catalog(
+                                selectionInBody: desktop || television,
+                                active: tab == _discoverIndex && !pip,
+                              ),
+                      ),
                       // 追剧页。
-                      !_builtTabs.contains(_followIndex)
-                          ? const SizedBox.shrink()
-                          : SavedLibrary(
-                          key: const ValueKey('saved-tab-follow'),
-                          repository: widget.repository,
-                          store: widget.store,
-                          history: false,
-                          onOpen: _openDrama,
-                          onContinue: (drama) => _openDrama(drama, resume: true),
-                          onDownload:
-                              widget.repository.supportsDownloads &&
-                                  widget.store.canDownload
-                              ? (drama) => _openDrama(drama, download: true)
-                              : null,
-                        ),
-                      // 最近观看。
-                      !_builtTabs.contains(_historyIndex)
-                          ? const SizedBox.shrink()
-                          : SavedLibrary(
-                          key: const ValueKey('saved-tab-history'),
-                          repository: widget.repository,
-                          store: widget.store,
-                          history: true,
-                          onOpen: _openDrama,
-                          onContinue: (drama) => _openDrama(drama, resume: true),
-                          onDownload:
-                              widget.repository.supportsDownloads &&
-                                  widget.store.canDownload
-                              ? (drama) => _openDrama(drama, download: true)
-                              : null,
-                        ),
-                      // 下载。
-                      if (widget.store.canDownload)
-                        _downloadVisited
-                            ? DownloadsScreen(
+                      TickerMode(
+                        enabled: tab == _followIndex,
+                        child: !_builtTabs.contains(_followIndex)
+                            ? const SizedBox.shrink()
+                            : SavedLibrary(
+                                key: const ValueKey('saved-tab-follow'),
                                 repository: widget.repository,
                                 store: widget.store,
-                                embedded: true,
-                                active: tab == _downloadIndex,
-                              )
-                            : const SizedBox.shrink(),
+                                history: false,
+                                onOpen: _openDrama,
+                                onContinue: (drama) =>
+                                    _openDrama(drama, resume: true),
+                                onDownload:
+                                    widget.repository.supportsDownloads &&
+                                        widget.store.canDownload
+                                    ? (drama) =>
+                                          _openDrama(drama, download: true)
+                                    : null,
+                              ),
+                      ),
+                      // 最近观看。
+                      TickerMode(
+                        enabled: tab == _historyIndex,
+                        child: !_builtTabs.contains(_historyIndex)
+                            ? const SizedBox.shrink()
+                            : SavedLibrary(
+                                key: const ValueKey('saved-tab-history'),
+                                repository: widget.repository,
+                                store: widget.store,
+                                history: true,
+                                onOpen: _openDrama,
+                                onContinue: (drama) =>
+                                    _openDrama(drama, resume: true),
+                                onDownload:
+                                    widget.repository.supportsDownloads &&
+                                        widget.store.canDownload
+                                    ? (drama) =>
+                                          _openDrama(drama, download: true)
+                                    : null,
+                              ),
+                      ),
+                      // 下载。
+                      if (widget.store.canDownload)
+                        TickerMode(
+                          enabled: tab == _downloadIndex,
+                          child: _downloadVisited
+                              ? DownloadsScreen(
+                                  repository: widget.repository,
+                                  store: widget.store,
+                                  embedded: true,
+                                  active: tab == _downloadIndex,
+                                )
+                              : const SizedBox.shrink(),
+                        ),
                     ],
                   ),
                 ),
@@ -3497,6 +3524,7 @@ class _SourcePickerSheet extends StatefulWidget {
     required this.allSources,
     required this.scope,
     required this.onScope,
+    required this.scopeSwitchUnlocked,
     this.television = false,
   });
 
@@ -3506,6 +3534,10 @@ class _SourcePickerSheet extends StatefulWidget {
 
   /// 当前站源作用域（0.9.0）：普通 / 黑洞，互斥。
   final SourceScope scope;
+
+  /// 是否显示「切换到…站源」按钮（0.9.3 彩蛋）：只有触发彩蛋
+  /// （[LocalStore.eggUnlocked]）的用户才看得到这个入口。
+  final bool scopeSwitchUnlocked;
 
   /// 点「切换到…站源」时回调；参数是弹窗当前展示的作用域，返回 null 表示
   /// 用户取消（不切换）。
@@ -3684,50 +3716,56 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
           SizedBox(height: tv ? 10 : 8),
           // 0.9.0：作用域切换按钮 —— **一个按钮**，点一次切一次，
           // 不搞「普通 | 黑洞」那种分段 tab。按钮文字写的是"点了会发生什么"。
-          RemoteTarget(
-            key: const ValueKey('source-sheet-scope'),
-            onPressed: _switching ? null : _switchScope,
-            label: blackhole ? '切换到普通站源' : '切换到黑洞站源',
-            child: Container(
-              padding: EdgeInsets.symmetric(
-                horizontal: tv ? 14 : 12,
-                vertical: tv ? 10 : 9,
-              ),
-              decoration: BoxDecoration(
-                color: blackhole
-                    ? colors.primary.withValues(alpha: .16)
-                    : colors.surfaceContainerHighest.withValues(alpha: .7),
-                borderRadius: BorderRadius.circular(tv ? 12 : 10),
-                border: Border.all(
+          // 0.9.3：彩蛋未触发时整个入口不出现（普通用户看不到黑洞站源的存在）。
+          if (widget.scopeSwitchUnlocked) ...[
+            RemoteTarget(
+              key: const ValueKey('source-sheet-scope'),
+              onPressed: _switching ? null : _switchScope,
+              label: blackhole ? '切换到普通站源' : '切换到黑洞站源',
+              child: Container(
+                padding: EdgeInsets.symmetric(
+                  horizontal: tv ? 14 : 12,
+                  vertical: tv ? 10 : 9,
+                ),
+                decoration: BoxDecoration(
                   color: blackhole
-                      ? colors.primary.withValues(alpha: .55)
-                      : colors.outlineVariant.withValues(alpha: .7),
+                      ? colors.primary.withValues(alpha: .16)
+                      : colors.surfaceContainerHighest.withValues(alpha: .7),
+                  borderRadius: BorderRadius.circular(tv ? 12 : 10),
+                  border: Border.all(
+                    color: blackhole
+                        ? colors.primary.withValues(alpha: .55)
+                        : colors.outlineVariant.withValues(alpha: .7),
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      blackhole
+                          ? Icons.light_mode_outlined
+                          : Icons.blur_on_rounded,
+                      size: tv ? 20 : 18,
+                      color: blackhole
+                          ? colors.primary
+                          : colors.onSurfaceVariant,
+                    ),
+                    SizedBox(width: tv ? 10 : 8),
+                    Text(
+                      blackhole ? '切换到普通站源' : '切换到黑洞站源',
+                      style: TextStyle(
+                        fontSize: tv ? 15 : 14,
+                        fontWeight: FontWeight.w700,
+                        color: blackhole ? colors.primary : colors.onSurface,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    blackhole
-                        ? Icons.light_mode_outlined
-                        : Icons.blur_on_rounded,
-                    size: tv ? 20 : 18,
-                    color: blackhole ? colors.primary : colors.onSurfaceVariant,
-                  ),
-                  SizedBox(width: tv ? 10 : 8),
-                  Text(
-                    blackhole ? '切换到普通站源' : '切换到黑洞站源',
-                    style: TextStyle(
-                      fontSize: tv ? 15 : 14,
-                      fontWeight: FontWeight.w700,
-                      color: blackhole ? colors.primary : colors.onSurface,
-                    ),
-                  ),
-                ],
-              ),
             ),
-          ),
-          SizedBox(height: tv ? 12 : 8),
+            SizedBox(height: tv ? 12 : 8),
+          ] else
+            const SizedBox.shrink(),
           Text(
             tv
                 ? '共 ${widget.allSources.length} 个站源，可同时勾选多个聚合浏览'
@@ -3938,6 +3976,102 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 「关于」对话框（0.9.3 彩蛋改造）。
+///
+/// 只有两个可点击链接：项目仓库（[AboutCredit]）与作者（ai0by，长按 3 秒
+/// 触发彩蛋）；其它仓库只展示灰色仓库名、不带跳转。
+class _AboutAppDialog extends StatefulWidget {
+  const _AboutAppDialog({
+    required this.store,
+    required this.applicationName,
+    required this.applicationVersion,
+    this.onLocked,
+  });
+
+  final LocalStore store;
+  final String applicationName;
+  final String applicationVersion;
+
+  /// 再次长按作者重新锁定彩蛋后回调，让首页切回红果站源并重载。
+  final Future<void> Function()? onLocked;
+
+  @override
+  State<_AboutAppDialog> createState() => _AboutAppDialogState();
+}
+
+class _AboutAppDialogState extends State<_AboutAppDialog> {
+  /// 本次长按后的提示：null 未触发过，false 已解锁，true 已锁定。
+  bool? _lockedHint;
+
+  Future<void> _holdAuthor() async {
+    final wasUnlocked = widget.store.eggUnlocked;
+    if (wasUnlocked) {
+      await widget.store.lockEgg();
+    } else {
+      await widget.store.unlockEgg();
+    }
+    if (!mounted) return;
+    setState(() => _lockedHint = wasUnlocked);
+    if (wasUnlocked) widget.onLocked?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AboutDialog(
+      applicationName: widget.applicationName,
+      applicationVersion: widget.applicationVersion,
+      // 0.8.27：品牌图回滚成位图。SVG 直译的 Path 在渐变/遮罩上
+      // 还原不准，直接用美术给的成品 logo，小尺寸下也更稳。
+      applicationIcon: Image.asset('assets/logo.jpg', width: 48, height: 48),
+      children: [
+        const Text('独立运行，打开即可浏览和播放。观看记录与追剧收藏保存在当前设备。'),
+        const SizedBox(height: 12),
+        // 检查更新（0.8.18）：只在用户点这里时才发请求。
+        // Windows 侧没有 APK 安装通道与 duanju/device 原生实现，
+        // 露出这个入口只会让用户点了没反应，所以按平台收起来。
+        if (defaultTargetPlatform == TargetPlatform.android) ...[
+          UpdateEntry(currentVersion: widget.applicationVersion),
+          const SizedBox(height: 12),
+        ],
+        // 0.9.3：其它仓库只展示仓库名，不带链接、不带跳转。
+        const AboutRepoName('Topkill/guoapp3'),
+        const AboutRepoName('kuoluoss/zhenguojian'),
+        // 作者：唯一可点击的「作者」链接；长按 3 秒触发彩蛋。
+        AboutCredit(
+          name: 'ai0by',
+          role: '作者 · TV 版适配与维护',
+          url: 'https://github.com/ai0by',
+          onLongPress: _holdAuthor,
+        ),
+        // 项目仓库：另一个可点击链接。
+        const AboutCredit(
+          name: '项目仓库',
+          role: '真果鉴 TV GitHub',
+          url: 'https://github.com/ai0by/zhenguojianTV',
+        ),
+        if (_lockedHint != null) ...[
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              _lockedHint! ? '已锁定' : '已解锁',
+              key: ValueKey(
+                _lockedHint! ? 'about-egg-locked' : 'about-egg-unlocked',
+              ),
+              style: TextStyle(
+                color: _lockedHint!
+                    ? Theme.of(context).colorScheme.onSurfaceVariant
+                    : Theme.of(context).colorScheme.primary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

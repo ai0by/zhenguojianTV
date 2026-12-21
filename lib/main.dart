@@ -305,9 +305,9 @@ class DuanjuApp extends StatelessWidget {
   final ValueNotifier<bool>? shellReady;
 
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: Listenable.merge([store]),
-    builder: (_, _) => _application(),
+  Widget build(BuildContext context) => _StoreSettingsBuilder(
+    store: store,
+    builder: (_) => _application(),
   );
 
   Widget _application() => MaterialApp(
@@ -438,6 +438,74 @@ class DuanjuApp extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 只在外壳相关设置变化时重建 `MaterialApp`（0.9.3）。
+///
+/// 原来这里直接 `AnimatedBuilder(animation: store)`：`LocalStore` 任何一次
+/// `notifyListeners()`（收藏、观看进度、追剧状态、站源状态……）都会把整个
+/// `MaterialApp` 连同 `home` 整棵树重建一遍。播放时每 5 秒保存一次进度就
+/// 触发一次全应用重建，是「播放中发卡」「打开 App 不流畅」的直接原因之一。
+///
+/// 外壳真正依赖的只有：主题、界面模式、锁定态、当前用户与用户档代数
+/// （后两者决定 `HomeScreen` 的 key，切换用户必须重建）。其余通知一律跳过。
+class _StoreSettingsBuilder extends StatefulWidget {
+  const _StoreSettingsBuilder({required this.store, required this.builder});
+  final LocalStore? store;
+  final WidgetBuilder builder;
+
+  @override
+  State<_StoreSettingsBuilder> createState() => _StoreSettingsBuilderState();
+}
+
+class _StoreSettingsBuilderState extends State<_StoreSettingsBuilder> {
+  String _signature = '';
+
+  @override
+  void initState() {
+    super.initState();
+    widget.store?.addListener(_changed);
+    _signature = _current();
+  }
+
+  @override
+  void didUpdateWidget(covariant _StoreSettingsBuilder oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.store != widget.store) {
+      oldWidget.store?.removeListener(_changed);
+      widget.store?.addListener(_changed);
+      _signature = _current();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.store?.removeListener(_changed);
+    super.dispose();
+  }
+
+  String _current() {
+    final store = widget.store;
+    if (store == null) return '';
+    return [
+      store.themeMode,
+      store.displayMode,
+      store.locked ? '1' : '0',
+      store.profile.id,
+      store.profileEpoch.toString(),
+    ].join('|');
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    final next = _current();
+    if (next == _signature) return;
+    _signature = next;
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
 }
 
 /// 原生核心初始化期间垫在最底层的一块底色（0.8.38，0.8.41 起被开屏盖住）。

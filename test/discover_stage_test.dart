@@ -397,6 +397,45 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('0.9.3：已保存的首页分类不会因为暂时缺分类菜单被覆盖', (
+    tester,
+  ) async {
+    // 更新后首启：分类菜单还没回来 / 本地剧库还没补齐时，用户以前保存的
+    // 分类里有一部分暂时对不上 `byName`。旧版 `_ensureStage` 会把过滤后的
+    // 子集当成「用户的选择」回写，覆盖掉已保存的配置 —— 表现就是每次更新
+    // 后首页分类保存丢失。这里要求：已保存的清单永远不被自动覆盖。
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await store.setSource('hongguo');
+    const picked = ['真人剧', '漫剧', 'AI 剧', '都市', '逆袭', '甜宠'];
+    await store.setDiscoverSections(picked);
+    // 这个仓库的本地剧库只有 真人剧 / 漫剧 / AI 剧，后三个名字对不上。
+    final repository = StageRepository();
+    await tester.pumpWidget(
+      DuanjuApp(
+        repository: repository,
+        store: store,
+        initialTab: 1,
+        feedPlayerFactory: () => Player(platformPlayer: ScriptedPlayer()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(
+      store.discoverSections,
+      containsAll(picked),
+      reason: '暂时对不上的分类名字被过滤后，不能把子集回写覆盖用户保存的清单',
+    );
+    expect(store.discoverSections.length, picked.length);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('scrolling near the bottom pulls the next catalog page', (
     tester,
   ) async {

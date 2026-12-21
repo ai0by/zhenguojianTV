@@ -21,7 +21,11 @@ void main() {
     // 0.9.0：普通/黑洞是互斥作用域，默认普通（红果等普通站源可见）。
     // 需要黑洞站源的用例（黄豆）自己点弹窗里的切换按钮进去，不再预置作用域——
     // 预置黑洞会让红果消失，海报对齐那组用例就只剩 2 张卡。
-    SharedPreferences.setMockInitialValues(const <String, Object>{});
+    // 0.9.3 彩蛋：作用域切换入口默认隐藏，这里预置彩蛋已解锁，
+    // 让这组用例继续覆盖切换与口令流程（彩蛋本身见 egg_unlock_test.dart）。
+    SharedPreferences.setMockInitialValues(const <String, Object>{
+      'eggUnlocked': true,
+    });
     final store = LocalStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
     return store;
@@ -241,13 +245,25 @@ void main() {
           await tester.tap(destination);
           await tester.pumpAndSettle();
         }
+        // 0.9.3：追剧页改成收藏夹列表，海报网格在「全部收藏」文件夹里。
+        final inFolder = tab == 2;
+        if (inFolder) {
+          await tester.tap(
+            find.byKey(const ValueKey('favorite-folder-open-all')),
+          );
+          await tester.pumpAndSettle();
+        }
         final covers = find.byType(DramaCover);
         final tiles = find.byType(DramaTile);
         expect(covers, findsNWidgets(3));
         final first = tester.getRect(covers.first);
-        catalogSize ??= first.size;
-        expect(first.width, closeTo(catalogSize.width, .01));
-        expect(first.height, closeTo(catalogSize.height, .01));
+        // 收藏夹页的网格留白与发现页不同（不是同一套栅格），只校验夹内
+        // 三张海报彼此对齐；发现页与最近观看继续共用同一套尺寸。
+        if (!inFolder) {
+          catalogSize ??= first.size;
+          expect(first.width, closeTo(catalogSize.width, .01));
+          expect(first.height, closeTo(catalogSize.height, .01));
+        }
         for (var index = 0; index < 3; index++) {
           final rect = tester.getRect(covers.at(index));
           expect(rect.width / rect.height, closeTo(2 / 3, .001));
@@ -259,6 +275,10 @@ void main() {
           );
         }
         expect(tester.takeException(), isNull);
+        if (inFolder) {
+          await tester.tap(find.byType(BackButton));
+          await tester.pumpAndSettle();
+        }
       }
     });
   }

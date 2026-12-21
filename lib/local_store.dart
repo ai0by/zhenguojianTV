@@ -146,6 +146,64 @@ class LocalStore extends ChangeNotifier {
     return _bool(_key('blackhole')) ?? false;
   }
 
+  /// 彩蛋是否已解锁（0.9.3）。
+  ///
+  /// 只有触发彩蛋（关于页长按作者 3 秒）的用户，站源弹窗里才会出现
+  /// 「切换到黑洞站源」入口；入口点进去仍要确认 + 口令（[unlockBlackhole]）。
+  /// 与 [scopeUnlocked]（输过口令）分开存；老用户升级前已经输过口令 /
+  /// 切过黑洞的（`scopeUnlocked == true`）自动视为已触发彩蛋，入口不消失。
+  bool get eggUnlocked {
+    final stored = _bool(_key('eggUnlocked'));
+    if (stored != null) return stored;
+    return scopeUnlocked;
+  }
+
+  /// 触发彩蛋（0.9.3）：落一个独立的解锁位，只影响站源弹窗里切换入口的显示。
+  Future<void> unlockEgg() {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked || epoch != _epoch) throw StateError('当前用户已变更，请重试');
+      if (eggUnlocked) return;
+      await _commit({_key('eggUnlocked'): true});
+      _notify();
+    });
+  }
+
+  /// 再次长按作者 3 秒（0.9.3）：重新锁上彩蛋，并自动切回普通站源的红果。
+  ///
+  /// 同时清掉 [scopeUnlocked]：「已锁定」后下次再触发彩蛋、切进黑洞仍要
+  /// 重新输口令。作用域、站源、多选与「全部站源」合并成一次提交、一次
+  /// 通知，和弹窗里切作用域走同一条落盘路径。
+  Future<void> lockEgg() {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked || epoch != _epoch) throw StateError('当前用户已变更，请重试');
+      // 红果是默认普通站源；受限用户没有红果权限时退到其可用的第一个普通源。
+      String? target;
+      if (allowsSource(SourceSite.hongguo.id)) {
+        target = SourceSite.hongguo.id;
+      } else {
+        for (final site in SourceSite.displayValues) {
+          if (!SourceSite.isBlackhole(site.id) && allowsSource(site.id)) {
+            target = site.id;
+            break;
+          }
+        }
+      }
+      await _commit({
+        _key('eggUnlocked'): false,
+        _key('scopeUnlocked'): false,
+        _key('sourceScope'): SourceScope.normal.id,
+        _key('source'): ?target,
+        _key('multiSources'): '[]',
+        _key('catalogView'): jsonEncode(
+          catalogView.copyWith(allSources: false).toJson(),
+        ),
+      });
+      _notify();
+    });
+  }
+
   /// 已废弃（0.9.0），仅为兼容旧调用方保留：等价 `sourceScope == blackhole`。
   bool get blackholeEnabled => sourceScope == SourceScope.blackhole;
 
@@ -504,6 +562,9 @@ class LocalStore extends ChangeNotifier {
     bool trackSync = true,
     bool syncUrgent = true,
     Set<String> clearSyncProgress = const {},
+    Map<String, Drama>? syncFavorites,
+    Map<String, FollowState>? syncStates,
+    Map<String, WatchEntry>? syncHistory,
   }) async {
     final snapshot = _snapshot;
     if (snapshot == null) throw StateError('请先恢复本地配置');
@@ -517,6 +578,9 @@ class LocalStore extends ChangeNotifier {
         values,
         keys: {...changes.keys, ...remove},
         clearProgress: clearSyncProgress,
+        knownFavorites: syncFavorites,
+        knownStates: syncStates,
+        knownHistory: syncHistory,
       );
     }
     values.putIfAbsent(
@@ -938,7 +1002,8 @@ class LocalStore extends ChangeNotifier {
     final epoch = _epoch;
     return _queue(() async {
       if (!allowsSource(entry.drama.source) || epoch != _epoch) return;
-      final previous = _history[entry.drama.id]?.drama;
+      final previousEntry = _history[entry.drama.id];
+      final previous = previousEntry?.drama;
       final current = previous == null
           ? entry
           : WatchEntry(
@@ -951,6 +1016,9 @@ class LocalStore extends ChangeNotifier {
       final entries = Map.of(_history)..[entry.drama.id] = current;
       final sorted = entries.values.toList()
         ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      final written = {
+        for (final row in sorted.take(300)) row.drama.id: row,
+      };
       final following = _followStates[entry.drama.id];
       final states = Map.of(_followStates);
       final favorites = Map.of(_favorites);
@@ -970,9 +1038,34 @@ class LocalStore extends ChangeNotifier {
             favorites.values.map((entry) => entry.toJson()).toList(),
           ),
         },
-      }, syncUrgent: false);
-      _loadLibrary();
-      _notify();
+      },
+        syncUrgent: false,
+        syncFavorites: favorites,
+        syncStates: states,
+        syncHistory: written,
+      );
+      // 0.9.3：直接同步内存态，**不再 `_loadLibrary()` 整库重解析**。
+      //
+      // 播放时 `vertical_feed_screen` 每 5 秒存一次进度，以前每次都要把
+      // 全部历史 / 收藏 / 追剧状态从 JSON 重新解析一遍（收藏上限两万条），
+      // 再 `notifyListeners()` 让整个应用重建 —— 用户感知就是"看着看着
+      // 卡一下"，切集、弹幕加载撞上这一拍更明显。
+      _history
+        ..clear()
+        ..addAll(written);
+      if (following != null) {
+        _followStates[entry.drama.id] = states[entry.drama.id]!;
+        _favorites[entry.drama.id] = favorites[entry.drama.id]!;
+      }
+      _lanDocumentCache = null;
+      // 纯进度更新（每 5 秒一次）不通知界面：最近观看里的进度条在切到该页时
+      // 自然会重算。只有新进一条记录、换集、或隔了很久重新开始看（updatedAt
+      // 变化会影响「最近观看」的排序）才通知。
+      final changed =
+          previousEntry == null ||
+          previousEntry.episode != current.episode ||
+          entry.updatedAt.difference(previousEntry.updatedAt).inSeconds >= 30;
+      if (changed) _notify();
     });
   }
 
@@ -1089,8 +1182,23 @@ class LocalStore extends ChangeNotifier {
         changes[_key('followStates')] = statesJson;
       }
       if (changes.isEmpty) return;
-      await _commit(changes);
-      _loadLibrary();
+      await _commit(
+        changes,
+        syncFavorites: favorites,
+        syncStates: states,
+        syncHistory: history,
+      );
+      // 0.9.3：内存态直接换成刚提交的那几份，不再整库 JSON 重解析。
+      _favorites
+        ..clear()
+        ..addAll(favorites);
+      _history
+        ..clear()
+        ..addAll(history);
+      _followStates
+        ..clear()
+        ..addAll(states);
+      _lanDocumentCache = null;
       _notify();
     });
   }
@@ -1279,6 +1387,12 @@ class LocalStore extends ChangeNotifier {
             'scopeUnlocked':
                 _bool(_key('scopeUnlocked', profile.id)) ??
                 (_bool(_key('blackhole', profile.id)) ?? false),
+            // 0.9.3：彩蛋解锁位也随备份走；老备份没有这一项时按「输过口令
+            // 即已触发」推断，与本地读取保持同一套兼容逻辑。
+            'eggUnlocked':
+                _bool(_key('eggUnlocked', profile.id)) ??
+                _bool(_key('scopeUnlocked', profile.id)) ??
+                (_bool(_key('blackhole', profile.id)) ?? false),
           },
       },
     });
@@ -1444,6 +1558,11 @@ class LocalStore extends ChangeNotifier {
           library['sourceScope'] as String?,
         ).id,
         _key('scopeUnlocked', profile.id):
+            library['scopeUnlocked'] == true ||
+            library['blackhole'] == true,
+        // 0.9.3：彩蛋解锁位；老备份缺这一项时按「已输过口令」兼容。
+        _key('eggUnlocked', profile.id):
+            library['eggUnlocked'] == true ||
             library['scopeUnlocked'] == true ||
             library['blackhole'] == true,
       });

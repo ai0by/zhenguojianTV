@@ -39,7 +39,13 @@ void main() {
 
     // 空闲预构建逐页完成后，追剧 / 最近观看已在树中待命，
     // 首次点击不再等首帧构建。
-    await tester.pump(const Duration(seconds: 4));
+    //
+    // 预构建是「1 秒后起，每页一帧 + 400ms 间隔」的定时器链：定时器回调
+    // 里注册帧后回调，帧跑完才排下一个 400ms。单次 `pump(4s)` 只会把
+    // 第一页的帧跑完，后面的定时器还没到点，所以要分多拍推进时间。
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+    }
     await tester.pump();
     expect(
       find.byKey(const ValueKey('saved-tab-follow'), skipOffstage: false),

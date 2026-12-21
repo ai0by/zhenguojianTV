@@ -24,6 +24,9 @@ class LocalSnapshot {
     // （布尔）取代旧的 `blackhole` 布尔；旧键保留在名单里只为兼容老存档读取。
     'sourceScope',
     'scopeUnlocked',
+    // 0.9.3：关于页彩蛋解锁位（长按作者 3 秒），决定站源弹窗是否出现
+    // 「切换到黑洞站源」入口；与 `scopeUnlocked`（输过口令）分开存。
+    'eggUnlocked',
     'blackhole',
     'playback',
     'precache',
@@ -49,12 +52,29 @@ class LocalSnapshot {
   final SharedPreferences preferences;
   Map<String, Object> _values = {};
 
+  /// 每个用户各自一份的键（0.9.3：正则提到静态，`owns` 以前每次调用都新建）。
+  static final _profileKey = RegExp(
+    r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|favoriteFolders|favoriteFolderAssignments|followStates|mediaHistory|source|multiSources|hideVip|sourceScope|scopeUnlocked|eggUnlocked|blackhole|playback|precache|downloadPreferences|catalogView|recentSearches|discoverSections|lanRecords|lanSettings|lanReceipts)$',
+  );
+  static const _booleanKeys = {
+    'hideVip',
+    // 0.9.0：`scopeUnlocked` 是布尔；`sourceScope` 是字符串，走 else 分支。
+    'scopeUnlocked',
+    // 0.9.3：彩蛋解锁位也是布尔。
+    'eggUnlocked',
+    // 0.8.15 第二批的旧键：老存档里是布尔，读进来还要能过校验，
+    // 否则升级后直接抛「本地配置字段无效」把老用户锁在门外。
+    'blackhole',
+    'autoExport',
+    'exportPosters',
+    'autoUpdateCatalog',
+    'autoPlayOnMobile',
+  };
+
   static bool owns(String key) =>
       globalKeys.contains(key) ||
       libraryKeys.contains(key) ||
-      RegExp(
-        r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|favoriteFolders|favoriteFolderAssignments|followStates|mediaHistory|source|multiSources|hideVip|sourceScope|scopeUnlocked|blackhole|playback|precache|downloadPreferences|catalogView|recentSearches|discoverSections|lanRecords|lanSettings|lanReceipts)$',
-      ).hasMatch(key);
+      _profileKey.hasMatch(key);
 
   Map<String, Object> get values => Map.of(_values);
   String? getString(String key) => _values[key] as String?;
@@ -84,18 +104,7 @@ class LocalSnapshot {
 
   void _validate(Map<String, Object> values) {
     for (final entry in values.entries) {
-      final boolean = {
-        'hideVip',
-        // 0.9.0：`scopeUnlocked` 是布尔；`sourceScope` 是字符串，走 else 分支。
-        'scopeUnlocked',
-        // 0.8.15 第二批的旧键：老存档里是布尔，读进来还要能过校验，
-        // 否则升级后直接抛「本地配置字段无效」把老用户锁在门外。
-        'blackhole',
-        'autoExport',
-        'exportPosters',
-        'autoUpdateCatalog',
-        'autoPlayOnMobile',
-      }.contains(entry.key.split('.').last);
+      final boolean = _booleanKeys.contains(entry.key.split('.').last);
       if (!owns(entry.key) ||
           (boolean ? entry.value is! bool : entry.value is! String)) {
         throw const FormatException('本地配置字段无效');
@@ -116,7 +125,12 @@ class LocalSnapshot {
   Future<void> commit(Map<String, Object> values) async {
     if (values.keys.any((key) => !owns(key))) throw StateError('无效的本地配置字段');
     final content = jsonEncode({'version': 1, 'values': values});
-    if (utf8.encode(content).length > 16 * 1024 * 1024) {
+    // 0.9.3：原来每次提交都额外 `utf8.encode(content)` 一整份只为量长度 ——
+    // 播放时每 5 秒保存一次进度，就等于每 5 秒把整库快照多编码一遍。
+    // UTF-8 每个 UTF-16 码元最多 3 字节，`length * 3` 没超上限就一定没超；
+    // 只有接近上限（> 5.3M 字符）时才真去编码量字节数。
+    const limit = 16 * 1024 * 1024;
+    if (content.length > limit ~/ 3 && utf8.encode(content).length > limit) {
       throw StateError('本地记录超过保存上限，请先导出备份并清理记录');
     }
     final previous = preferences.get(storageKey);

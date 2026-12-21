@@ -16,7 +16,11 @@ void main() {
     // 0.9.0：普通/黑洞互斥作用域，默认普通。这里保持默认（不预置作用域）：
     // 首屏要断言红果的「测试短剧」，而红果属于普通作用域；黄豆在黑洞作用域，
     // 用例里点「切换到黑洞站源」进去。
-    SharedPreferences.setMockInitialValues(const <String, Object>{});
+    // 0.9.3 彩蛋：作用域切换入口默认隐藏，只有触发彩蛋（关于页长按作者 3 秒）
+    // 才出现。这里预置已解锁，专注测切换流程；彩蛋本身见 egg_unlock_test.dart。
+    SharedPreferences.setMockInitialValues(const <String, Object>{
+      'eggUnlocked': true,
+    });
     return LocalStore(await SharedPreferences.getInstance());
   }
 

@@ -175,9 +175,16 @@ class SourceSite {
           cloudfront,
         ]
       : [hongguo];
-  static bool isAvailable(String id) => values.any((site) => site.id == id);
-  static SourceSite byId(String id) =>
-      knownValues.firstWhere((site) => site.id == id, orElse: () => hongguo);
+  /// 0.9.3：`allowsSource` / 列表过滤会在每次 build 里被调上千次，原来每次
+  /// 都线性扫一遍 `values` / `knownValues`。改成预建集合与映射，O(1) 命中。
+  static final Set<String> _availableIds = {
+    for (final site in values) site.id,
+  };
+  static final Map<String, SourceSite> _knownById = {
+    for (final site in knownValues) site.id: site,
+  };
+  static bool isAvailable(String id) => _availableIds.contains(id);
+  static SourceSite byId(String id) => _knownById[id] ?? hongguo;
 
   /// 「黑洞」站源（0.8.15 第二批）。
   ///
@@ -227,8 +234,12 @@ class SourceSite {
   /// 展示侧（站源列表 / 首页弹窗 / 分组 / 站源管理）统一用它，
   /// 权限判定与存档解析仍用 [values] / [knownValues] —— 否则隐藏会把
   /// 历史记录、收藏与已下载剧集一起吞掉。
-  static List<SourceSite> get displayValues =>
-      values.where((site) => !isHidden(site.id)).toList();
+  /// 0.9.3：结果固定，建一次复用（只读）。`LocalStore.sources` / 首页每次
+  /// build 都会取它，原来每次都现过滤一个新 List。
+  static final List<SourceSite> _displayValues = List.unmodifiable(
+    values.where((site) => !isHidden(site.id)),
+  );
+  static List<SourceSite> get displayValues => _displayValues;
 
   /// 开启「黑洞」站源需要的口令（0.8.16）。
   ///

@@ -372,6 +372,36 @@ class NativeRepository extends AppRepository {
   int _readSequence = 0;
   final _activeReads = <String, int>{};
 
+  /// 封面请求的并发闸门（0.9.3）。
+  ///
+  /// 首屏海报墙一次会挂出十几二十张封面，每张都走 `Isolate.run` + 原生单锁：
+  /// 全放出去会把原生请求队列塞满，目录 / 分类 / 播放取流全排在后面，表现
+  /// 就是「打开 App 很卡、封面一张张慢慢冒」。这里在 Dart 侧限到 4 路并发，
+  /// 并合并同一部剧的在途请求，其余排队但不会丢。
+  static const _coverConcurrency = 4;
+  int _coverActive = 0;
+  final _coverQueue = <Completer<void>>[];
+  final _coverInFlight = <String, Future<String>>{};
+
+  Future<void> _acquireCoverSlot() {
+    if (_coverActive < _coverConcurrency && _coverQueue.isEmpty) {
+      _coverActive++;
+      return Future<void>.value();
+    }
+    final completer = Completer<void>();
+    _coverQueue.add(completer);
+    return completer.future;
+  }
+
+  void _releaseCoverSlot() {
+    if (_coverQueue.isNotEmpty) {
+      // 名额直接转交给队首等待者，_coverActive 不变。
+      _coverQueue.removeAt(0).complete();
+    } else {
+      _coverActive--;
+    }
+  }
+
   /// 详情（分集列表）内存缓存。
   /// 详情抓取 + 解析是首页与播放页的主要耗时点，缓存后重复进入可秒开。
   final _detailCache = <String, _DetailCacheEntry>{};
@@ -1068,24 +1098,50 @@ class NativeRepository extends AppRepository {
         await _call({'action': 'catalogSnapshotProgress'}),
       );
   @override
-  Future<String> cover(Drama drama, {bool force = false}) async {
-    final epoch = access?.profileEpoch;
-    final result = await _call({
-      'action': 'cover',
-      'drama': drama.toJson(),
-      'force': force,
-    });
-    final file = result['path'] as String? ?? '';
-    if (file.isEmpty) throw AppFailure('海报暂不可用');
-    if (result['heic'] != true) return file;
-    final converted = await _coverDecoder.convert(
-      file,
-      () => _call({'action': 'prepareCover', 'drama': drama.toJson()}),
-      force: force,
-    );
-    _authorize(drama.source);
-    if (epoch != access?.profileEpoch) throw AppFailure('用户已切换，请重新操作');
-    return converted;
+  Future<String> cover(Drama drama, {bool force = false}) {
+    final key =
+        '${access?.profileEpoch}|${drama.source}|${drama.id}|${drama.cover}';
+    if (!force) {
+      final pending = _coverInFlight[key];
+      if (pending != null) return pending;
+    }
+    final request = _coverRequest(drama, force: force);
+    if (!force) {
+      _coverInFlight[key] = request;
+      unawaited(
+        request.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
+          if (identical(_coverInFlight[key], request)) {
+            _coverInFlight.remove(key);
+          }
+        }),
+      );
+    }
+    return request;
+  }
+
+  Future<String> _coverRequest(Drama drama, {required bool force}) async {
+    await _acquireCoverSlot();
+    try {
+      final epoch = access?.profileEpoch;
+      final result = await _call({
+        'action': 'cover',
+        'drama': drama.toJson(),
+        'force': force,
+      });
+      final file = result['path'] as String? ?? '';
+      if (file.isEmpty) throw AppFailure('海报暂不可用');
+      if (result['heic'] != true) return file;
+      final converted = await _coverDecoder.convert(
+        file,
+        () => _call({'action': 'prepareCover', 'drama': drama.toJson()}),
+        force: force,
+      );
+      _authorize(drama.source);
+      if (epoch != access?.profileEpoch) throw AppFailure('用户已切换，请重新操作');
+      return converted;
+    } finally {
+      _releaseCoverSlot();
+    }
   }
 
   @override
