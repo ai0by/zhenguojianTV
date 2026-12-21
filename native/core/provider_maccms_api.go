@@ -24,7 +24,11 @@ import (
 // 名称暗示未成年 / 非自愿的分类在 profile 层明确排除：不出现在
 // 筛选面板，目录与搜索结果按分类 id 后过滤，详情也拒绝。
 const (
-	sourceSenlin = "senlin"
+	sourceSenlin     = "senlin"
+	source155        = "zy155"
+	sourceNaixx      = "naixx"
+	sourceChangzhang = "changzhang"
+	sourceHeitao     = "heitao"
 
 	maccmsAPIRequestTTL = 15 * time.Second
 	maccmsAPIMaxRows    = 500
@@ -38,6 +42,28 @@ type maccmsAPIProfile struct {
 	apiPath    string
 	builtins   []string
 	categories []nativeCategory
+	// defaultTypeID：目录/搜索未选分类时向站方查询的父分类
+	// （厂长只接短剧 t=5，含未分子类的 5,431 条）。
+	defaultTypeID string
+	// detailCatalog：ac=list 不带封面的站（厂长/奶香香）目录走 ac=detail。
+	detailCatalog bool
+	// titleDeny：保留分类内仍混入的违规标题词，目录/搜索/详情全挡。
+	titleDeny []string
+	// searchSuggest：wd 搜索被站方禁用（奶香香），改走 suggest 接口。
+	searchSuggest bool
+	// searchNoType：wd+t 返回空（155），分类内搜索只能全局搜后本地过滤。
+	searchNoType bool
+	// timeFilter：h 参数实测有效才给时间筛选菜单（森林/155/奶香香）。
+	timeFilter bool
+}
+
+func (p maccmsAPIProfile) titleAllowed(title string) bool {
+	for _, word := range p.titleDeny {
+		if word != "" && strings.Contains(title, word) {
+			return false
+		}
+	}
+	return true
 }
 
 func (p maccmsAPIProfile) allowedCategory(id int) bool {
@@ -87,6 +113,68 @@ var senlinCategories = []nativeCategory{
 	{ID: "63", Name: "恋腿狂魔"},
 }
 
+var zy155Categories = []nativeCategory{
+	{ID: "38", Name: "女优明星"}, {ID: "6", Name: "中文字幕"},
+	{ID: "1", Name: "无码专区"}, {ID: "15", Name: "美乳巨乳"},
+	{ID: "8", Name: "欧美系列"}, {ID: "3", Name: "制服诱惑"},
+	{ID: "11", Name: "熟女人妻"}, {ID: "14", Name: "多人群交"},
+	{ID: "2", Name: "麻豆传媒"}, {ID: "13", Name: "女同性爱"},
+	{ID: "40", Name: "AV解说"}, {ID: "39", Name: "SM调教"},
+	{ID: "4", Name: "三级伦理"}, {ID: "37", Name: "欧美无码"},
+}
+
+var naixxCategories = []nativeCategory{
+	{ID: "29", Name: "中文字幕"}, {ID: "28", Name: "日韩无码"},
+	{ID: "33", Name: "女优明星"}, {ID: "30", Name: "AV解说"},
+	{ID: "26", Name: "传媒剧情"}, {ID: "25", Name: "抖阴短片"},
+	{ID: "20", Name: "国产自拍"}, {ID: "21", Name: "主播诱惑"},
+	{ID: "27", Name: "日韩主播"}, {ID: "40", Name: "VR视角"},
+	{ID: "39", Name: "女同性恋"}, {ID: "34", Name: "欧美激情"},
+	{ID: "36", Name: "三级伦理"},
+}
+
+var changzhangCategories = []nativeCategory{
+	{ID: "501", Name: "都市脑洞"}, {ID: "502", Name: "古装仙侠"},
+	{ID: "503", Name: "反转爽文"}, {ID: "504", Name: "重生民国"},
+	{ID: "505", Name: "穿越年代"}, {ID: "506", Name: "现代言情"},
+	{ID: "507", Name: "闪婚离婚"}, {ID: "508", Name: "女恋总裁"},
+	{ID: "5", Name: "未分类短剧"},
+}
+
+var adultTitleDeny = []string{"萝莉", "未成年", "幼女", "学生", "校园", "校服", "JK", "强奸", "迷奸", "下药", "偷拍", "偷窥", "流出", "黑料", "换脸", "乱伦", "母子", "父女", "网曝", "网爆"}
+
+var heitaoCategories = []nativeCategory{
+	{ID: "11", Name: "情感爱恋"},
+	{ID: "12", Name: "职场权色"},
+	{ID: "13", Name: "家庭纠葛"},
+	{ID: "14", Name: "逆袭打脸"},
+	{ID: "15", Name: "群芳后宫"},
+	{ID: "16", Name: "年代风月"},
+	{ID: "17", Name: "都市其他"},
+	{ID: "21", Name: "宫廷权谋"},
+	{ID: "22", Name: "武侠江湖"},
+	{ID: "23", Name: "古装言情"},
+	{ID: "24", Name: "后宫争宠"},
+	{ID: "25", Name: "古装其他"},
+	{ID: "31", Name: "宗门情仇"},
+	{ID: "32", Name: "双修升级"},
+	{ID: "33", Name: "系统逆袭"},
+	{ID: "34", Name: "仙侠其他"},
+	{ID: "41", Name: "未来科幻"},
+	{ID: "42", Name: "游戏副本"},
+	{ID: "43", Name: "异能超能"},
+	{ID: "44", Name: "身体奇谭"},
+	{ID: "45", Name: "末世求生"},
+	{ID: "46", Name: "科幻其他"},
+	{ID: "51", Name: "都市怪谈"},
+	{ID: "52", Name: "鬼艳志怪"},
+	{ID: "53", Name: "悬疑反转"},
+	{ID: "54", Name: "灵异其他"},
+	{ID: "61", Name: "综合脑洞"},
+	{ID: "62", Name: "未分类型"},
+	{ID: "65", Name: "耽美"},
+}
+
 var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 	sourceSenlin: {
 		source:   sourceSenlin,
@@ -97,7 +185,55 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 			"https://slapibf.com",
 			"https://beiyong.slapibf.com",
 		},
-		categories: senlinCategories,
+		categories: senlinCategories, timeFilter: true,
+	},
+	source155: {
+		source: source155, name: "155资源", siteBase: "https://155zy.com",
+		apiPath: "/api.php/provide/vod/",
+		// 大陆探针 apex 5/5、www 2/5，apex 在前；站点镜像 zy1-6 的
+		// API 路径被关闭（503 closed），不能进池。
+		builtins:     []string{"https://155api.com", "https://www.155api.com"},
+		categories:   zy155Categories,
+		titleDeny:    adultTitleDeny,
+		searchNoType: true, timeFilter: true,
+	},
+	sourceNaixx: {
+		source: sourceNaixx, name: "奶香香", siteBase: "https://naixxzy.com",
+		apiPath: "/api.php/provide/vod/",
+		// 30 个备用域名同后端，大陆探针全部 TLS 重置（同 CDN），
+		// 在线目录大陆可能不可用靠有界缓存兜底；池内顺序供轮换，6/15 已失效剔除。
+		builtins: []string{
+			"https://naixxzy.com", "https://naixxzy1.com", "https://naixxzy.cc",
+			"https://naixxzy2.com", "https://naixxzy3.com", "https://naixxzy4.com",
+			"https://naixxzy5.com", "https://naixxzy7.com", "https://naixxzy8.com",
+			"https://naixxzy9.com", "https://naixxzy10.com",
+		},
+		categories: naixxCategories, detailCatalog: true,
+		titleDeny: adultTitleDeny, searchSuggest: true, timeFilter: true,
+	},
+	sourceChangzhang: {
+		source: sourceChangzhang, name: "厂长资源", siteBase: "https://www.changzhang.tv",
+		apiPath: "/api.php/provide/vod/",
+		// 三域名同 Cloudflare 海外边缘，探针中位 www 最稳、api 曾失效；
+		// 分片在大陆 CDN。旧 czzy 系列 WAF 403 且同库未证，不入池。
+		builtins: []string{
+			"https://www.changzhang.tv", "https://api.changzhang.tv", "https://changzhang.tv",
+		},
+		categories: changzhangCategories, defaultTypeID: "5", detailCatalog: true,
+	},
+	sourceHeitao: {
+		source:   sourceHeitao,
+		name:     "黑桃短剧",
+		siteBase: "https://heitaodj.com",
+		apiPath:  "/api.php/provide/vod/",
+		builtins: []string{
+			"https://zy.heitaodj.com",
+			"https://heitaodj.com",
+			"https://www.heitaodj.com",
+			"https://heitaodj.cloud",
+			"https://www.heitaodj.cloud",
+		},
+		categories: heitaoCategories,
 	},
 }
 
@@ -268,7 +404,12 @@ func (p maccmsAPIProfile) dramaFromRow(row maccmsAPIRow) Drama {
 			tags = append(tags, tag)
 		}
 	}
+	playURL := ""
+	if chapters := parseMaccmsAPIPlayURL(row.PlayURL); len(chapters) == 1 {
+		playURL = chapters[0].VideoURL
+	}
 	return Drama{
+		PlayURL:      playURL,
 		ID:           p.source + ":" + id,
 		Source:       p.source,
 		SourceID:     id,
@@ -300,6 +441,12 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 	if !valid || (typeID != "" && !profile.allowedCategory(mustAtoi(typeID))) {
 		return nil, false, errors.New(profile.name + "分类无效")
 	}
+	if query != "" && profile.searchSuggest {
+		return d.fetchMaccmsAPISuggest(ctx, profile, query)
+	}
+	if typeID == "" && profile.defaultTypeID != "" {
+		typeID = profile.defaultTypeID
+	}
 	// 「全部」与搜索会混入被排除分类，过滤后可能整页为空；
 	// 向后多翻几页补齐，避免用户看到空列表误以为没数据。
 	var items []Drama
@@ -310,8 +457,16 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 		// 目录/搜索用 ac=list：不带 vod_play_url 与简介，单页体积
 		// 约为 ac=detail 的 1/3（2026-12 实测 13KB vs 38KB），
 		// 详情才用 ac=detail+ids。筛选参数 t/h/wd 都向站方查询。
-		values := url.Values{"ac": {"list"}, "pg": {strconv.Itoa(current)}}
-		if typeID != "" {
+		ac := "list"
+		if profile.detailCatalog {
+			ac = "detail"
+		}
+		values := url.Values{"ac": {ac}, "pg": {strconv.Itoa(current)}}
+		if query != "" {
+			// 155 搜索 pagesize<20 时 total 是假数，固定 100。
+			values.Set("pagesize", "100")
+		}
+		if typeID != "" && !(query != "" && profile.searchNoType) {
 			values.Set("t", typeID)
 		}
 		if hours != "" {
@@ -331,7 +486,11 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 			if row.ID <= 0 || seen[row.ID] || strings.TrimSpace(row.Name) == "" {
 				continue
 			}
-			if !profile.allowedCategory(row.TypeID) {
+			if !profile.allowedCategory(row.TypeID) || !profile.titleAllowed(row.Name) {
+				continue
+			}
+			if query != "" && profile.searchNoType && category != "" && hours == "" &&
+				strconv.Itoa(row.TypeID) != strings.Split(category, "+")[0] {
 				continue
 			}
 			seen[row.ID] = true
@@ -417,7 +576,7 @@ func (d *Downloader) fetchMaccmsAPIDetail(ctx context.Context, source, sourceID 
 		if strconv.FormatInt(row.ID, 10) != sourceID {
 			continue
 		}
-		if !profile.allowedCategory(row.TypeID) {
+		if !profile.allowedCategory(row.TypeID) || !profile.titleAllowed(row.Name) {
 			return Drama{}, nil, errors.New("该内容不在本站源收录范围内")
 		}
 		chapters := parseMaccmsAPIPlayURL(row.PlayURL)
@@ -433,4 +592,65 @@ func (d *Downloader) fetchMaccmsAPIDetail(ctx context.Context, source, sourceID 
 		return drama, chapters, nil
 	}
 	return Drama{}, nil, errors.New(profile.name + "详情未返回该剧集，可能已下架")
+}
+
+// fetchMaccmsAPISuggest：奶香香 wd 搜索被站方禁用（返回 err not serarch），
+// suggest 接口固定前 20 条且混入排除类，须批量 detail 后按白名单+
+// 标题词过滤。大陆接口域名全灭时由上层回落有界本地缓存搜索。
+func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAPIProfile, query string) ([]Drama, bool, error) {
+	bases := maccmsAPICandidateBases(d, ctx, profile)
+	var lastErr error
+	for _, base := range bases {
+		origin := strings.TrimSuffix(base, profile.apiPath)
+		address := origin + "/index.php/ajax/suggest?mid=1&wd=" + url.QueryEscape(query)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+		if err != nil {
+			continue
+		}
+		request.Header.Set("Accept", "application/json, text/plain, */*")
+		request.Header.Set("User-Agent", soraniUserAgent)
+		request.Header.Set("Referer", origin+"/")
+		response, err := d.doCatalogRequestWithTimeout(request, maccmsAPIRequestTTL)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(response.Body, providerMaxBodyBytes))
+		response.Body.Close()
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			lastErr = errors.New(profile.name + "搜索失败")
+			continue
+		}
+		var payload struct {
+			List []struct {
+				ID int64 `json:"id"`
+			} `json:"list"`
+		}
+		if json.Unmarshal(body, &payload) != nil || len(payload.List) == 0 {
+			return nil, false, nil
+		}
+		ids := make([]string, 0, len(payload.List))
+		for _, entry := range payload.List {
+			if entry.ID > 0 {
+				ids = append(ids, strconv.FormatInt(entry.ID, 10))
+			}
+		}
+		detail, err := d.maccmsAPIRequest(ctx, profile, url.Values{
+			"ac": {"detail"}, "ids": {strings.Join(ids, ",")},
+		})
+		if err != nil {
+			return nil, false, err
+		}
+		var items []Drama
+		for _, row := range detail.List {
+			if profile.allowedCategory(row.TypeID) && profile.titleAllowed(row.Name) {
+				items = append(items, profile.dramaFromRow(row))
+			}
+		}
+		return items, false, nil
+	}
+	if lastErr != nil {
+		return nil, false, lastErr
+	}
+	return nil, false, errors.New(profile.name + "搜索失败")
 }

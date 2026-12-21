@@ -37,25 +37,27 @@ type Drama struct {
 	Episodes          any    `json:"episodes"`
 	// 0.8.10 第三批：不同站源给集数用的键名不统一，这里把见过的别名都收进来，
 	// 由 nativeEpisodeCount 统一取数（`更新至80集` 这类文本也能解出来）。
-	EpisodeNum         any      `json:"episodeNum"`
-	EpisodeNumSnake    any      `json:"episode_num"`
-	TotalEpisodes      any      `json:"totalEpisodes"`
-	TotalEpisodesSnake any      `json:"total_episodes"`
-	Duration           any      `json:"duration"`
-	ChannelName        string   `json:"channelName"`
-	Category           string   `json:"category"`
-	CategoryName       string   `json:"categoryName"`
-	CategoryNameSnake  string   `json:"category_name"`
-	TypeName           string   `json:"typeName"`
-	TypeNameSnake      string   `json:"type_name"`
-	SortName           string   `json:"sortName"`
-	SortNameSnake      string   `json:"sort_name"`
-	Remark             string   `json:"remark,omitempty"`
-	Score              string   `json:"score,omitempty"`
-	Views              string   `json:"views,omitempty"`
-	Heat               string   `json:"heat,omitempty"`
-	OnlineDate         string   `json:"onlineDate,omitempty"`
-	Tags               []string `json:"tags,omitempty"`
+	EpisodeNum         any    `json:"episodeNum"`
+	EpisodeNumSnake    any    `json:"episode_num"`
+	TotalEpisodes      any    `json:"totalEpisodes"`
+	TotalEpisodesSnake any    `json:"total_episodes"`
+	Duration           any    `json:"duration"`
+	ChannelName        string `json:"channelName"`
+	// PlayURL：奶香香接口大陆全灭，快照条目带单集播放地址供详情兜底。
+	PlayURL           string   `json:"playUrl,omitempty"`
+	Category          string   `json:"category"`
+	CategoryName      string   `json:"categoryName"`
+	CategoryNameSnake string   `json:"category_name"`
+	TypeName          string   `json:"typeName"`
+	TypeNameSnake     string   `json:"type_name"`
+	SortName          string   `json:"sortName"`
+	SortNameSnake     string   `json:"sort_name"`
+	Remark            string   `json:"remark,omitempty"`
+	Score             string   `json:"score,omitempty"`
+	Views             string   `json:"views,omitempty"`
+	Heat              string   `json:"heat,omitempty"`
+	OnlineDate        string   `json:"onlineDate,omitempty"`
+	Tags              []string `json:"tags,omitempty"`
 	// TagNames 是黄果旧版接口里与 Tags（ObjectId 列表）一一对应的可读标签名
 	// （0.9.2）。只用于解析阶段换出可读标签，不直接输出给 App。
 	TagNames      []string           `json:"tagNames,omitempty"`

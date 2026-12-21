@@ -173,3 +173,93 @@ func TestCoverDownloadRetriesOnce(t *testing.T) {
 		t.Fatalf("封面重试失败: path=%q attempts=%d err=%v", path, attempts, err)
 	}
 }
+
+func TestNewMaccmsProfilesFilterAndDefaults(t *testing.T) {
+	// 155：排除分类与违规标题全挡，wd+t 不透传 t。
+	downloader := senlinFixture(t, []string{"https://api.155.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		query := request.URL.Query()
+		if query.Get("wd") != "" && query.Get("t") != "" {
+			t.Errorf("155 搜索不应带 t: %s", request.URL.RawQuery)
+		}
+		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":3,"list":[
+		 {"vod_id":1,"vod_name":"示例甲","type_id":38,"type_name":"女优明星"},
+		 {"vod_id":2,"vod_name":"示例乙","type_id":12,"type_name":"萝莉少女"},
+		 {"vod_id":3,"vod_name":"学生示例丙","type_id":38,"type_name":"女优明星"}]}`), nil
+	})
+	items, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), source155, 1, "38", "示例")
+	if err != nil || len(items) != 1 || items[0].ID != "zy155:1" {
+		t.Fatalf("155 过滤失败: %v %v", items, err)
+	}
+	// 厂长：未选分类默认 t=5 且目录走 ac=detail（list 无封面）。
+	downloader = senlinFixture(t, []string{"https://api.cz.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		query := request.URL.Query()
+		if query.Get("t") != "5" || query.Get("ac") != "detail" {
+			t.Errorf("厂长默认参数错误: %s", request.URL.RawQuery)
+		}
+		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":1,"list":[
+		 {"vod_id":9,"vod_name":"示例短剧","type_id":5,"type_name":"短剧","vod_pic":"https://img.test/c.jpg"}]}`), nil
+	})
+	items, _, err = downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceChangzhang, 1, "", "")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("厂长目录失败: %v %v", items, err)
+	}
+	// 奶香香：搜索走 suggest + detail 后过滤排除类。
+	downloader = senlinFixture(t, []string{"https://api.nxx.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		if strings.Contains(request.URL.Path, "suggest") {
+			return sourceFixtureResponse(request, http.StatusOK, `{"list":[{"id":7},{"id":8}]}`), nil
+		}
+		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":2,"list":[
+		 {"vod_id":7,"vod_name":"示例甲","type_id":29,"type_name":"中文字幕"},
+		 {"vod_id":8,"vod_name":"示例乙","type_id":32,"type_name":"强奸乱伦"}]}`), nil
+	})
+	items, _, err = downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceNaixx, 1, "", "示例")
+	if err != nil || len(items) != 1 || items[0].ID != "naixx:7" {
+		t.Fatalf("奶香香 suggest 过滤失败: %v %v", items, err)
+	}
+	// 快照源：厂长/155/奶香香按森林原则在线不进快照，只有黑桃进。
+	for _, source := range CatalogSnapshotSources() {
+		if source == source155 || source == sourceNaixx || source == sourceChangzhang {
+			t.Fatalf("%s 不应进快照", source)
+		}
+	}
+}
+
+func TestStripForeignAdSegments(t *testing.T) {
+	var builder strings.Builder
+	builder.WriteString("#EXTM3U\n#EXT-X-TARGETDURATION:6\n")
+	for i := 0; i < 3; i++ {
+		builder.WriteString("#EXT-X-DISCONTINUITY\n#EXTINF:5.0,\nhttps://cdn.test/ad/10080kb/a.ts\n")
+	}
+	for i := 0; i < 20; i++ {
+		builder.WriteString("#EXTINF:3.0,\nhttps://cdn.test/main/3000k/b.ts\n")
+	}
+	builder.WriteString("#EXT-X-ENDLIST\n")
+	out := stripSenlinSpliceSegments(builder.String())
+	if strings.Contains(out, "10080kb") || strings.Count(out, "b.ts") != 20 {
+		t.Fatalf("异目录广告段未剥离: %s", out)
+	}
+}
+
+func TestHeitaoRegistrationAndExcludedCategory(t *testing.T) {
+	profile, found := maccmsAPIProfileFor(sourceHeitao)
+	if !found || len(profile.categories) != 29 {
+		t.Fatalf("黑桃分类注册错误: %d", len(profile.categories))
+	}
+	if profile.allowedCategory(64) || validNativeCategory(sourceHeitao, "64") {
+		t.Fatal("校园爱情分类应排除")
+	}
+	if canonicalProviderSource("zy.heitaodj.com") != sourceHeitao ||
+		canonicalProviderSource("heitaodj.cloud") != sourceHeitao {
+		t.Fatal("黑桃域名别名未注册")
+	}
+	if len(profile.builtins) != 5 || profile.builtins[0] != "https://zy.heitaodj.com" {
+		t.Fatalf("黑桃线路池顺序错误: %v", profile.builtins)
+	}
+	downloader := senlinFixture(t, []string{"https://api.heitao.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":2,"list":[{"vod_id":201,"vod_name":"示例短剧甲","type_id":17,"type_name":"都市其他","vod_pic":"https://img.test/a.jpg"},{"vod_id":202,"vod_name":"示例短剧乙","type_id":64,"type_name":"校园爱情","vod_pic":"https://img.test/b.jpg"}]}`), nil
+	})
+	items, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceHeitao, 1, "", "")
+	if err != nil || len(items) != 1 || items[0].ID != "heitao:201" {
+		t.Fatalf("黑桃目录过滤错误: %d %v", len(items), err)
+	}
+}

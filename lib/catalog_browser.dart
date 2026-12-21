@@ -37,13 +37,14 @@ class _CatalogSession {
   int generation = 0;
 }
 
-/// 在线筛选站源：只有森林。森林有有界本地目录缓存（上限 + LRU，
+/// 在线筛选站源：森林/155/奶香香/厂长（黑桃走快照不在此列）。
+/// 这些站有有界本地目录缓存（上限 + LRU，
 /// 原生层封顶），但筛选不走本地：分类 / 时间 / 搜索一律走接口
 /// 参数（t/h/wd）向站方查询，不从本地缓存拼分类、不把本地条目
 /// 混进在线结果，缓存只作首屏秒开与断网兜底。
 /// 2048 相反：可以本地缓存并用本地缓存筛选（分类 / 搜索先本地
 /// 过滤），在线请求负责补新数据，所以不在这个集合里。
-const onlineFilterSources = {'senlin'};
+const onlineFilterSources = {'senlin', 'zy155', 'naixx', 'changzhang'};
 
 class CatalogBrowser {
   CatalogBrowser(this.repository);

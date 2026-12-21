@@ -27,6 +27,11 @@ class SourceSite {
       id == 'relang' ||
       // 森林资源（2026-12）：成人向采集站，搜索走 wd 参数。
       id == 'senlin' ||
+      id == 'zy155' ||
+      // 奶香香 wd 被禁用，搜索走 suggest 在线接口（仅前 20 条，不翻页）。
+      id == 'naixx' ||
+      id == 'changzhang' ||
+      id == 'heitao' ||
       // 苹果CMS 采集站（0.8.11）：网果的搜索页被 WAF 拦死（返回"安全验证"），
       // 只走本地缓存搜索，所以不在这个列表里。
       id == 'huaguo' ||
@@ -48,6 +53,9 @@ class SourceSite {
     '91dj' ||
     'relang' ||
     'senlin' ||
+    'zy155' ||
+    'changzhang' ||
+    'heitao' ||
     'faguo' ||
     'wuguo' ||
     'jcydm' => true,
@@ -84,6 +92,14 @@ class SourceSite {
   static const relang = SourceSite('relang', '热浪', '短剧 · 成人向');
   // 森林资源（2026-12）：成人向采集站，只做在线目录不进快照，黑洞默认不展示。
   static const senlin = SourceSite('senlin', '森林资源', '视频 · 成人向');
+  // 155 / 奶香香（2026-12）：成人向采集站，黑洞默认不展示。
+  // 155/奶香香按森林原则在线目录+在线筛选+有界LRU缓存，不进快照；
+  // 奶香香接口大陆全灭，在线目录大陆可能不可用，靠本地缓存兜底。
+  static const zy155 = SourceSite('zy155', '155资源', '视频 · 成人向');
+  static const naixx = SourceSite('naixx', '奶香香', '视频 · 成人向');
+  // 厂长资源（2026-12）：普通短剧采集站，只接短剧分类，逐集。
+  static const changzhang = SourceSite('changzhang', '厂长资源', '短剧 · 全集免费');
+  static const heitao = SourceSite('heitao', '黑桃短剧', '短剧 · 成人向');
   // 苹果CMS 采集站（0.8.11）。四个站都是整部剧一个视频，只有发果按集拆开。
   static const huaguo = SourceSite('huaguo', '花果', '短剧 · 花生短剧');
   static const wangguo = SourceSite('wangguo', '网果', '短剧 · 短剧网');
@@ -131,6 +147,10 @@ class SourceSite {
     dj91,
     relang,
     senlin,
+    zy155,
+    naixx,
+    changzhang,
+    heitao,
     huaguo,
     wangguo,
     faguo,
@@ -164,6 +184,10 @@ class SourceSite {
           dj91,
           relang,
           senlin,
+          zy155,
+          naixx,
+          changzhang,
+    heitao,
           huaguo,
           wangguo,
           faguo,
@@ -206,6 +230,9 @@ class SourceSite {
     '91dj',
     'relang',
     'senlin',
+    'zy155',
+    'naixx',
+    'heitao',
     // 黄果三入口（剧场 / AI / 旧版）都算黑洞；0.8.36 起它们展示上已拆开，
     // 但开关仍共用一个「黑洞」口令，避免用户只开一个却漏掉另外两个。
     'huangguo-video',

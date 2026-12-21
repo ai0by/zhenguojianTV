@@ -249,7 +249,7 @@ func (stream *nativeStreamServer) nativeAsset(token string, session *nativeStrea
 }
 
 func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStreamSession, body, base string) (string, error) {
-	if session.source == sourceSenlin {
+	if isLongVideoSource(session.source) {
 		body = stripSenlinSpliceSegments(body)
 	}
 	isMediaPlaylist := strings.Contains(body, "#EXTINF:")
@@ -286,7 +286,7 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 			if nextPlaylist {
 				contentType = "application/vnd.apple.mpegurl"
 			}
-			if session.source == sourceSenlin && isMediaPlaylist && !nextPlaylist {
+			if isLongVideoSource(session.source) && isMediaPlaylist && !nextPlaylist {
 				if parsedBase, err := url.Parse(base); err == nil {
 					if relative, err := url.Parse(text); err == nil {
 						segments = append(segments, parsedBase.ResolveReference(relative).String())
@@ -398,7 +398,7 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		return
 	}
 	senlinSegmentIndex := -1
-	if session.source == sourceSenlin && request.Method == http.MethodGet {
+	if isLongVideoSource(session.source) && request.Method == http.MethodGet {
 		session.mu.Lock()
 		index, isSegment := session.segmentIndex[asset.address]
 		if isSegment {
@@ -591,7 +591,7 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		}
 		// 森林长视频：播放时下载的完整分片顺手落盘，拖回去命中缓存。
 		// 只收 200 全量响应（Range 片段不存），超上限放弃捕获不影响播放。
-		if session.source == sourceSenlin &&
+		if isLongVideoSource(session.source) &&
 			response.StatusCode == http.StatusOK &&
 			request.Header.Get("Range") == "" {
 			capture := &senlinCaptureWriter{limit: nativeMediaAssetMaxBytes}
@@ -600,7 +600,7 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 				stored := asset
 				stored.data = capture.data
 				stored.total = int64(len(capture.data))
-				stored.source = sourceSenlin
+				stored.source = session.source
 				if stored.contentType == "" {
 					stored.contentType = contentType
 				}

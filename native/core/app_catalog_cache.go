@@ -207,6 +207,9 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 	if fresh.Description == "" {
 		fresh.Description = previous.Description
 	}
+	if fresh.PlayURL == "" {
+		fresh.PlayURL = previous.PlayURL
+	}
 	if fresh.Cover == "" {
 		fresh.Cover = previous.Cover
 	}
@@ -410,7 +413,7 @@ func (engine *nativeEngine) saveDetailMetadata(drama nativeDrama) error {
 // 返回被刷新过字段的条目数，供调用方判断要不要通知 UI。
 func (engine *nativeEngine) absorbDramas(source string, items []nativeDrama) (changed int, err error) {
 	source = canonicalProviderSource(source)
-	if source == "" || len(items) == 0 || source == sourceSenlin {
+	if source == "" || len(items) == 0 || source == sourceSenlin || source == source155 {
 		return 0, nil
 	}
 	engine.mu.Lock()

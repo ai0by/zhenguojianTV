@@ -206,7 +206,7 @@ func isHuangguoProviderSource(source string) bool {
 	switch canonicalProviderSource(source) {
 	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceDuanju51, sourceYeguo, sourceXiangjiao, sourceCloudFront, sourceEZDMW,
 		sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo, sourceSorani, sourceHema,
-		sourceJinguo, sourceMxdm, sourceJcydm, sourceAI2048, source91DJ, sourceRelang, sourceSenlin:
+		sourceJinguo, sourceMxdm, sourceJcydm, sourceAI2048, source91DJ, sourceRelang, sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao:
 		return true
 	default:
 		return false
@@ -261,6 +261,14 @@ func canonicalProviderSource(source string) string {
 		return sourceRelang
 	case "senlin", "森林", "森林资源", "senlinzy.com", "www.senlinzy.com", "slapibf.com", "beiyong.slapibf.com":
 		return sourceSenlin
+	case "zy155", "155", "155资源", "155api.com", "www.155api.com", "155zy.com":
+		return source155
+	case "naixx", "奶香香", "naixxzy.com", "www.naixxzy.com", "naixxzy.cc":
+		return sourceNaixx
+	case "changzhang", "厂长", "厂长资源", "changzhang.tv", "www.changzhang.tv", "api.changzhang.tv":
+		return sourceChangzhang
+	case "heitao", "黑桃", "黑桃短剧", "heitaodj.com", "www.heitaodj.com", "zy.heitaodj.com", "heitaodj.cloud", "www.heitaodj.cloud":
+		return sourceHeitao
 	// 0.8.11：苹果CMS 采集站。名字 / 域名都收进来，局域网同步与旧存档里的
 	// `huaguo:123` 才能正确回落到对应站源。
 	case "huaguo", "花果", "花生", "www.zywest263.com", "zywest263.com":

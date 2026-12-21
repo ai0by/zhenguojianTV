@@ -97,6 +97,7 @@ type nativeDrama struct {
 	OnlineDate     string   `json:"onlineDate,omitempty"`
 	Tags           []string `json:"tags,omitempty"`
 	ReleaseStatus  string   `json:"releaseStatus,omitempty"`
+	PlayURL        string   `json:"playUrl,omitempty"`
 }
 
 type nativeInput struct {
@@ -295,7 +296,7 @@ func nativeNormalize(drama Drama) nativeDrama {
 		Description: firstNonEmpty(drama.Desc, drama.Intro), Cover: cover, Episodes: episodes,
 		Category: nativeDramaCategory(drama), VIP: drama.VIP,
 		Heat: drama.Heat, Views: drama.Views, OnlineDate: providerReleaseDate(drama.OnlineDate),
-		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus}
+		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, PlayURL: drama.PlayURL}
 }
 
 // nativeEpisodeCount 从"集数"候选字段里取集数（0.8.10 第三批）。
@@ -1011,7 +1012,7 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		items, result.HasMore, err = d.fetchAI2048CatalogPage(ctx, page, category, "")
 	case source91DJ, sourceRelang:
 		items, result.HasMore, err = d.fetchPlayletCatalogPage(ctx, source, page, category, "")
-	case sourceSenlin:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao:
 		items, result.HasMore, err = d.fetchMaccmsAPICatalogPage(ctx, source, page, category, "")
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
@@ -1090,13 +1091,20 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchAI2048Detail(ctx, sourceID)
 	case source91DJ, sourceRelang:
 		raw, chapters, err = engine.downloader.fetchPlayletDetail(ctx, source, sourceID)
-	case sourceSenlin:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao:
 		raw, chapters, err = engine.downloader.fetchMaccmsAPIDetail(ctx, source, sourceID)
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
 		raw, chapters, err = engine.downloader.fetchMaccmsDetail(ctx, source, sourceID)
 	default:
 		title, chapters, err = engine.downloader.GetHuangguoChapters(ctx, source, sourceID)
+	}
+	if err != nil && drama.PlayURL != "" && isProviderHTTPMediaURL(drama.PlayURL) {
+		// 奶香香接口大陆全灭：快照条目带播放地址，详情失败本地兜底。
+		chapters = []Chapter{{ID: "1", Title: "第1集", VideoURL: drama.PlayURL,
+			Source: source, Referer: maccmsAPIProfiles[source].siteBase + "/",
+			CurrentEpisode: json.RawMessage("1")}}
+		err = nil
 	}
 	if err != nil {
 		return nil, err

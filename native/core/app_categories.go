@@ -67,7 +67,7 @@ func validNativeCategory(source, category string) bool {
 		return validSoraniCategory(category)
 	case sourceHema:
 		return validHemaCategory(category)
-	case sourceSenlin:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao:
 		profile, found := maccmsAPIProfileFor(source)
 		typeID, _, valid := parseSenlinCategory(category)
 		return found && valid && (typeID == "" || profile.allowedCategory(mustAtoi(typeID)))
@@ -134,9 +134,11 @@ func (engine *nativeEngine) nativeCategoriesFull(ctx context.Context, source str
 	case sourceYeguo, sourceXiangjiao, sourceEZDMW, sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
 		return all, nil
-	case sourceSenlin:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao:
 		profile, _ := maccmsAPIProfileFor(source)
-		all = append(all, senlinTimeCategories...)
+		if profile.timeFilter {
+			all = append(all, senlinTimeCategories...)
+		}
 		return append(all, profile.categories...), nil
 	}
 	engine.mu.Lock()

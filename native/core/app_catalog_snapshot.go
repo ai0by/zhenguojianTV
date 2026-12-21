@@ -319,6 +319,9 @@ func CatalogSnapshotSources() []string {
 		sourceAI2048,
 		source91DJ,
 		sourceRelang,
+		// 厂长/155/奶香香按森林原则在线目录+在线筛选+有界LRU缓存，不进快照；
+		// 只有黑桃进快照采集缓存。
+		sourceHeitao,
 	}
 	sources := make([]string, 0, len(candidates))
 	for _, source := range candidates {

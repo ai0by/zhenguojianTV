@@ -28,6 +28,12 @@ import (
 // （见 vertical_feed_screen.dart）；代理层 singleflight 让
 // 播放器请求与预取共享同一份下载，seek 取消旧窗口预取，
 // 预取让路播放器在途请求（首帧优先）。
+// isLongVideoSource：单集长视频站源（森林/155/奶香香），共用窗口预取、
+// singleflight 与拼接广告剥离。厂长是逐集短剧，不在此列。
+func isLongVideoSource(source string) bool {
+	return source == sourceSenlin || source == source155 || source == sourceNaixx
+}
+
 const (
 	senlinSpliceMarker      = "9622kb"
 	senlinWindowSegments    = 16
@@ -98,6 +104,31 @@ func (session *nativeStreamSession) senlinFinishFetch(address string, call *senl
 // 返回原列表，避免把能播的流改成空列表。
 func stripSenlinSpliceSegments(body string) string {
 	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+	// 奶香香广告段目录与正片不同（片头/中插/片尾同一支），155/森林
+	// 广告段带 9622kb 标记。先统计分片目录，正片目录为众数；
+	// 异目录段只在占少数时剔除，避免正片多 CDN 时误删。
+	dirOf := func(text string) string {
+		if idx := strings.LastIndex(text, "/"); idx >= 0 {
+			return text[:idx]
+		}
+		return ""
+	}
+	dirCount := map[string]int{}
+	segmentTotal := 0
+	for _, line := range lines {
+		text := strings.TrimSpace(line)
+		if text != "" && !strings.HasPrefix(text, "#") {
+			dirCount[dirOf(text)]++
+			segmentTotal++
+		}
+	}
+	mainDir, mainCount := "", 0
+	for dir, count := range dirCount {
+		if count > mainCount {
+			mainDir, mainCount = dir, count
+		}
+	}
+	stripForeign := segmentTotal >= 10 && mainCount*10 >= segmentTotal*7
 	var output []string
 	var pending []string
 	kept, dropped := 0, 0
@@ -130,7 +161,8 @@ func stripSenlinSpliceSegments(body string) string {
 			pending = append(pending, line)
 			continue
 		}
-		if strings.Contains(text, senlinSpliceMarker) {
+		if strings.Contains(text, senlinSpliceMarker) ||
+			(stripForeign && dirOf(text) != mainDir) {
 			dropped++
 			flushPending(false)
 			continue
@@ -176,7 +208,7 @@ func (session *nativeStreamSession) senlinCancelPrefetchOutsideLocked(keepStart,
 // worker 下载前让路播放器在途请求（首帧与当前片优先），
 // 最多让 senlinPrefetchYieldMax 防饿死；单片下载带超时。
 func (stream *nativeStreamServer) senlinPrefetchWindow(session *nativeStreamSession, start int) {
-	if stream == nil || session == nil || session.source != sourceSenlin {
+	if stream == nil || session == nil || !isLongVideoSource(session.source) {
 		return
 	}
 	session.mu.Lock()
@@ -282,7 +314,7 @@ func (stream *nativeStreamServer) senlinPrefetchOne(session *nativeStreamSession
 		session.senlinFinishFetch(address, call, nativeStreamAsset{}, false)
 		return
 	}
-	asset.source = sourceSenlin
+	asset.source = session.source
 	stream.media.store(asset)
 	session.mu.Lock()
 	session.senlinStats.prefetchStored++
