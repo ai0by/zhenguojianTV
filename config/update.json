@@ -2,28 +2,28 @@
   "version": 1,
   "ttlSeconds": 21600,
   "latest": {
-    "version": "0.9.3-rc.11",
-    "build": 145,
-    "tag": "v0.9.3-rc.11",
-    "notes": "0.9.3 · 切集死集修复（rc.11）",
+    "version": "0.9.3-rc.12",
+    "build": 146,
+    "tag": "v0.9.3-rc.12",
+    "notes": "0.9.3 · 新增厂长/黑桃/155/奶香香站源（rc.12）",
     "assets": [
       {
         "abi": "all",
-        "name": "zhenguojianTV-0.9.3+145-all.apk",
-        "size": 73710390,
-        "sha256": "97c1f8606ea8d582de28b5072f6af53eb99d7842f3de29486114e08a3f86f87d"
+        "name": "zhenguojianTV-0.9.3+146-all.apk",
+        "size": 73732530,
+        "sha256": "4f1eb843507ada0d530cbb0f1181b1c2044c3c92861ff65d586ec63aabffeb8c"
       },
       {
         "abi": "arm64-v8a",
-        "name": "zhenguojianTV-0.9.3+145-arm64-v8a.apk",
-        "size": 33379486,
-        "sha256": "ff0d0a2ff2c69c63864f794cd7ad0fa45485a72d525065c23eb4b5b037989743"
+        "name": "zhenguojianTV-0.9.3+146-arm64-v8a.apk",
+        "size": 33391387,
+        "sha256": "1a11882f5a91f36c0dbfaf59064c374a1ad9320435cee0731145bd2c66b25bfa"
       },
       {
         "abi": "armeabi-v7a",
-        "name": "zhenguojianTV-0.9.3+145-armeabi-v7a.apk",
-        "size": 41968274,
-        "sha256": "7d2bf24278c134f1bbf42eadcc62389571874ef96bc73bde2cb82a1b7aab3253"
+        "name": "zhenguojianTV-0.9.3+146-armeabi-v7a.apk",
+        "size": 41978491,
+        "sha256": "3f183b2d9b08cb689ec7b91ba80ceaa2e689fb6f2a7c94156c233c616bd411bf"
       }
     ]
   },
