@@ -2,28 +2,28 @@
   "version": 1,
   "ttlSeconds": 21600,
   "latest": {
-    "version": "0.9.3-rc.8",
-    "build": 142,
-    "tag": "v0.9.3-rc.8",
-    "notes": "0.9.3 · 关于页焕新 + 彩蛋长按修复（rc.8）",
+    "version": "0.9.3-rc.9",
+    "build": 143,
+    "tag": "v0.9.3-rc.9",
+    "notes": "0.9.3 · 关于页署名卡片框（rc.9）",
     "assets": [
       {
         "abi": "all",
-        "name": "zhenguojianTV-0.9.3+142-all.apk",
-        "size": 73702376,
-        "sha256": "b89a6bae59a0996c507a55dfcb768f0bae292f1601390e8dae06d994735d1327"
+        "name": "zhenguojianTV-0.9.3+143-all.apk",
+        "size": 73702390,
+        "sha256": "ec1b20798b2a61d17c8b6d825e97a5632abb959eefa84c25040e275f1b439e6a"
       },
       {
         "abi": "arm64-v8a",
-        "name": "zhenguojianTV-0.9.3+142-arm64-v8a.apk",
-        "size": 33375851,
-        "sha256": "98c1cfa7091de511607e5bfd307bda9cb5f78d3ca57b00963c87ee5fd0074216"
+        "name": "zhenguojianTV-0.9.3+143-arm64-v8a.apk",
+        "size": 33375763,
+        "sha256": "9ea16115ebebc89c648b9fe278b5c912dc352929e33bf618877187b02328f26d"
       },
       {
         "abi": "armeabi-v7a",
-        "name": "zhenguojianTV-0.9.3+142-armeabi-v7a.apk",
-        "size": 41963875,
-        "sha256": "e40abdd7320db743e7d2c36294d1eb95903d069313ae202f4d93810faa13c075"
+        "name": "zhenguojianTV-0.9.3+143-armeabi-v7a.apk",
+        "size": 41963978,
+        "sha256": "35874711217b9e97670b83eb8b3c505b62548b9e02e37deb76d8b5f40eeaaa32"
       }
     ]
   },
