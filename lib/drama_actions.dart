@@ -319,7 +319,15 @@ Future<bool> showFavoriteFolderBatchPicker(
         folderId = (await store.createFavoriteFolder(name)).id;
         if (!context.mounted || epoch != store.profileEpoch) return false;
       }
-      await store.moveFavorites(dramaIds, folderId);
+      final moved = await store.moveFavorites(dramaIds, folderId);
+      if (moved == 0) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('未能移动，请重试。')));
+        }
+        return false;
+      }
       return true;
     } catch (error) {
       if (!context.mounted) return false;

@@ -372,7 +372,7 @@ func (d *Downloader) fetchPlayletCatalogPage(ctx context.Context, source string,
 		if id <= 0 {
 			id = row.ID
 		}
-		if id <= 0 || seen[id] || strings.TrimSpace(row.Title) == "" {
+		if id <= 0 || seen[id] || strings.TrimSpace(row.Title) == "" || !ai2048TitleAllowed(row.Title) {
 			continue
 		}
 		seen[id] = true
@@ -403,6 +403,9 @@ func (d *Downloader) fetchPlayletDetail(ctx context.Context, source, sourceID st
 	}
 	if id <= 0 || strconv.FormatInt(id, 10) != sourceID {
 		return Drama{}, nil, errors.New("站源详情与请求剧集不符")
+	}
+	if !ai2048TitleAllowed(payload.Title) {
+		return Drama{}, nil, errContentExcluded
 	}
 	if len(payload.Episodes) == 0 || len(payload.Episodes) > 10000 {
 		return Drama{}, nil, errors.New("站源分集目录格式无效")

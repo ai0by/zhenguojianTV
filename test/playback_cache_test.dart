@@ -297,4 +297,24 @@ void main() {
     expect(parsed.bytesLabel, '5.0 MB');
     expect(parsed.files, 12);
   });
+
+  test('缓冲余量用绝对时间戳减位置，过 12 秒不再恒真', () {
+    // 播到 60 秒、缓冲到 65 秒：余量只有 5 秒，必须让路。
+    final margin = playbackBufferMarginMs(bufferedMs: 65000, positionMs: 60000);
+    expect(margin, 5000);
+    expect(shouldPausePreloadForBuffer(margin), isTrue);
+    expect(shouldStartPrecacheForBuffer(margin), isFalse);
+    // 余量 20 秒：可启动预缓存。
+    final healthy = playbackBufferMarginMs(bufferedMs: 80000, positionMs: 60000);
+    expect(shouldStartPrecacheForBuffer(healthy), isTrue);
+    expect(shouldPausePreloadForBuffer(healthy), isFalse);
+    // 迟滞带 8–12 秒：不暂停、也不新启动。
+    final band = playbackBufferMarginMs(bufferedMs: 70000, positionMs: 60000);
+    expect(shouldPausePreloadForBuffer(band), isFalse);
+    expect(shouldStartPrecacheForBuffer(band), isFalse);
+    // 未知缓冲不拦；缓冲落后位置钳到 0。
+    expect(playbackBufferMarginMs(bufferedMs: 0, positionMs: 60000), -1);
+    expect(shouldStartPrecacheForBuffer(-1), isTrue);
+    expect(playbackBufferMarginMs(bufferedMs: 50000, positionMs: 60000), 0);
+  });
 }

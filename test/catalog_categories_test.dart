@@ -53,7 +53,7 @@ class CategoryRepository extends FixtureRepository {
     ],
     '2048ai' => const [
       CatalogCategory.all,
-      CatalogCategory('v:13', '原创精选·清纯少女'),
+      CatalogCategory('v:27', '原创精选·每日更新'),
     ],
     'senlin' => const [
       CatalogCategory.all,
@@ -391,7 +391,7 @@ void main() {
         id: '2048ai:old1',
         source: '2048ai',
         title: '缓存示例甲',
-        category: '原创精选·清纯少女',
+        category: '原创精选·每日更新',
       ),
       Drama(
         id: '2048ai:old2',
@@ -413,20 +413,20 @@ void main() {
     // 菜单分类：在线请求 + 本地缓存同分类条目补充。
     final page = await browser.load(
       group,
-      category: 'category:原创精选·清纯少女',
+      category: 'category:原创精选·每日更新',
     );
-    expect(repository.categoryRequests, contains('2048ai|v:13|1|'));
+    expect(repository.categoryRequests, contains('2048ai|v:27|1|'));
     expect(page.items.map((drama) => drama.id), contains('2048ai:old1'));
     // 搜索时本地补充也要匹配关键词，不混入无关条目。
     final search = await browser.load(
       group,
-      category: 'category:原创精选·清纯少女',
+      category: 'category:原创精选·每日更新',
       query: '甲',
     );
     expect(search.items.map((drama) => drama.id), contains('2048ai:old1'));
     final miss = await browser.load(
       group,
-      category: 'category:原创精选·清纯少女',
+      category: 'category:原创精选·每日更新',
       query: '不存在的词',
     );
     expect(miss.items.map((drama) => drama.id), isNot(contains('2048ai:old1')));

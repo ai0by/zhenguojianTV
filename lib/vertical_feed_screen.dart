@@ -2069,6 +2069,11 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
   /// 上次刷新全屏层的时间，用于节流（0.3.1）。
   DateTime _lastFullscreenRefresh = DateTime.fromMillisecondsSinceEpoch(0);
 
+  /// 上次评估预载的时间（弹幕卡顿修复）：五条播放器流每条事件都跑
+  /// `_syncPreload` 是重复劳动，节流到最多 1 次/秒；暂停/缓冲时
+  /// 仍立即评估，保证预缓存及时让路。
+  DateTime _lastPreloadSync = DateTime.fromMillisecondsSinceEpoch(0);
+
   /// 播放器操作串行队列（0.3.1 性能修复）。
   ///
   /// 与旧播放器 `player_screen.dart` 的 `_serialize` 语义一致：
@@ -2745,8 +2750,12 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     //
     // 现在放宽到 8 秒：只在缓冲**真的快见底**时才让路给当前播放，
     // 正常挂 VPN 也能启动预载。
-    final buffered = state.buffer.inMilliseconds;
-    if (buffered > 0 && buffered < 8000) {
+    // 缓冲余量 = 已缓冲绝对时间戳 - 当前位置（见 playbackBufferMarginMs）。
+    final bufferMargin = playbackBufferMarginMs(
+      bufferedMs: state.buffer.inMilliseconds,
+      positionMs: position,
+    );
+    if (shouldPausePreloadForBuffer(bufferMargin)) {
       _preloader.pause();
       // 0.8.13：缓冲不足 8 秒时同样让路（预缓存不抢带宽）。
       _preloader.pausePrecache();
@@ -2772,7 +2781,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       // 整集预缓存延后到缓冲健康（≥12 秒）才启动，避免起播/切集后
       // 后台下载与当前集抢带宽造成偶发丢帧；邻居预载（解析+预热）
       // 不受影响，切集速度不降。缓冲未知（0）时不拦。
-      if (buffered == 0 || buffered >= 12000) {
+      if (shouldStartPrecacheForBuffer(bufferMargin)) {
         _schedulePrecache(detail);
       }
       return;
@@ -3053,12 +3062,14 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
         _stalledTicks = 0;
       }
     });
-    for (final stream in [
-      player.stream.position,
-      player.stream.duration,
-      player.stream.buffer,
-      player.stream.playing,
-      player.stream.buffering,
+    // (流, 是否驱动进度条 tick)：buffer/buffering 事件不重建进度条，
+    // 缓冲条随 position tick 一起刷新即可，少一半重建。
+    for (final (stream, drivesTick) in <(Stream<dynamic>, bool)>[
+      (player.stream.position, true),
+      (player.stream.duration, true),
+      (player.stream.buffer, false),
+      (player.stream.playing, true),
+      (player.stream.buffering, false),
     ]) {
       _subscriptions.add(
         stream.listen((_) {
@@ -3086,7 +3097,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
           // 此前无条件 `setState(() {})` 会重建整页（含手势层、选集按钮、
           // 选集网格等），是卡顿的直接来源之一。
           _refreshFullscreen();
-          _tick.value++;
+          if (drivesTick) _tick.value++;
           // 弹幕（0.8.11）：跟着播放位置推进时间窗。
           _syncDanmaku();
           // 0.8.16 第三批：缓冲卡顿超过半秒就亮加载动效。
@@ -3096,7 +3107,15 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
           // 这里每秒会进来好几次，内部用 `_pipPlaying` 挡掉重复调用。
           _syncPictureInPicturePlayback(player.state.playing);
           // 预载（0.2.31）：位置/缓冲变化时评估是否需要提前准备下一集/下一部。
-          _syncPreload();
+          // 节流 1 次/秒；暂停/缓冲立即评估以便预缓存让路。
+          final now = DateTime.now();
+          if (!player.state.playing ||
+              player.state.buffering ||
+              now.difference(_lastPreloadSync) >=
+                  const Duration(seconds: 1)) {
+            _lastPreloadSync = now;
+            _syncPreload();
+          }
           // 局域网推送（0.6.4）：**位置推进后**才回报握手。
           //
           // 这是握手的关键钩子：`acknowledge` 的判定要求
@@ -4241,7 +4260,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
           await widget.repository.detail(widget.drama);
       // 0.3.5：除代次外还要确认播放器实例没被替换/释放
       // （滑走页面会释放播放器，此时继续加载就是在操作已释放的实例）。
-      if (!_attemptAlive(player)) return;
+      if (!_attemptAlive(player) || generation != _generation) return;
       if (detail.episodes.isEmpty) {
         throw AppFailure('该剧暂无可用剧集');
       }
@@ -4330,8 +4349,8 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
           quality: _quality,
         );
       }
-      if (!_attemptAlive(player)) {
-        // 页面已不可用：把刚解析出来的会话还回去，避免会话泄漏。
+      if (!_attemptAlive(player) || generation != _generation) {
+        // 页面已不可用/已被更新切集取代：释放会话，避免覆盖新计划。
         unawaited(widget.repository.release(plan.session));
         return;
       }
@@ -4344,7 +4363,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       // 0.8.19：拆成"静态属性（每个播放器实例一次）"与"逐集属性（解密密钥）"，
       // 见 [_configurePlayer]。
       await _serialize(() => _configurePlayer(player, plan));
-      if (!_attemptAlive(player)) return;
+      if (!_attemptAlive(player) || generation != _generation) return;
       _detail = detail;
       _plan = plan;
       // 记住这一集现在用的是哪份计划（下次换集时按这个集号存进缓存）。
@@ -4363,6 +4382,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       // 0.7.5：该快照现在只用于决定**竖屏**是否显示控件（全屏用 `_autoAdvancing`）。
       // 0.7.3（XQ-0107）：移动网络下不自动播放（除非开关开启或本次已手动播过）。
       _autoPlayBlocked = await _resolveAutoPlayBlocked();
+      if (generation != _generation) return;
       await _openMedia(
         player,
         plan,
@@ -4371,9 +4391,9 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       );
       // 0.3.5：open 之后再次确认播放器仍然有效
       // （用户可能在加载中滑走页面，此时播放器已被释放）。
-      if (!_attemptAlive(player)) return;
+      if (!_attemptAlive(player) || generation != _generation) return;
       await _interactions?.applySpeed();
-      if (!_attemptAlive(player)) return;
+      if (!_attemptAlive(player) || generation != _generation) return;
       if (previous != null && previous.session != plan.session) {
         if (discardCached) {
           // 0.8.30：重试 / 切备用线路时 previous 正是那份播不了的计划。
@@ -5123,12 +5143,18 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
 
   Future<void> _setQuality(int value) async {
     if (_closed || value == _quality) return;
+    _resumeFrom = _player?.state.position ?? Duration.zero;
+    final wasPaused = _userPaused;
     _quality = value;
     await widget.store.setPlaybackPreferences(
       widget.store.playbackPreferences.copyWith(quality: value),
     );
     _ready = false;
     await _prepare(force: true);
+    if (wasPaused && !_closed) {
+      _userPaused = true;
+      await _player?.pause();
+    }
   }
 
   /// 打开倍速 / 清晰度 / 选集弹窗。

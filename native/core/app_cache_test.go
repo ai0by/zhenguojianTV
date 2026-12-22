@@ -6,6 +6,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -285,5 +286,98 @@ func TestNativeCatalogCacheMigratesAndKeepsHongguoCursorItems(t *testing.T) {
 	restarted, err := newNativeEngine(directory)
 	if err != nil || !restarted.nativeCached(sourceHongguo).Fresh {
 		t.Fatal("upgraded cache could not be reopened", err)
+	}
+}
+
+func TestNativeCoverRepairOnlyForAddressFailures(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{errNativeCoverInvalid, true},
+		{errNativeCoverAddressInvalid, true},
+		{nativeCoverHTTPError{status: http.StatusForbidden}, true},
+		{nativeCoverHTTPError{status: http.StatusNotFound}, true},
+		{nativeCoverHTTPError{status: http.StatusGone}, true},
+		{nativeCoverHTTPError{status: http.StatusTooManyRequests}, false},
+		{nativeCoverHTTPError{status: http.StatusServiceUnavailable}, false},
+		{context.DeadlineExceeded, false},
+		{errors.New("connection reset"), false},
+	} {
+		if got := nativeCoverNeedsRepair(tc.err); got != tc.want {
+			t.Fatalf("nativeCoverNeedsRepair(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		status  int
+		repairs int
+	}{
+		{http.StatusServiceUnavailable, 0},
+		{http.StatusNotFound, 1},
+	} {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+		}))
+		engine, err := newNativeEngine(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		drama := nativeDrama{ID: "invalid", Source: sourceHuangguoAI, Cover: upstream.URL + "/cover"}
+		if _, err := engine.covers.load(context.Background(), drama, false); err == nil {
+			t.Fatal("cover load unexpectedly succeeded")
+		}
+		if len(engine.covers.repairs) != tc.repairs {
+			t.Fatalf("status %d created %d repairs, want %d", tc.status, len(engine.covers.repairs), tc.repairs)
+		}
+		upstream.Close()
+	}
+}
+
+func TestNativeCoverCancelReleasesFetch(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entered <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer upstream.Close()
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := engine.covers.load(ctx, nativeDrama{ID: "huangguoai:cancel", Source: sourceHuangguoAI, Cover: upstream.URL + "/cover"}, false)
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cover download did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal("cancelled cover load returned", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled cover load did not return")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		engine.covers.mu.Lock()
+		pending := len(engine.covers.pending)
+		engine.covers.mu.Unlock()
+		if pending == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("cancelled cover fetch stayed pending")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(engine.covers.slots) != 0 {
+		t.Fatal("cancelled cover fetch kept its slot")
 	}
 }

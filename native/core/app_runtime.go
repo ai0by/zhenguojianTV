@@ -484,6 +484,8 @@ func nativeDispatchDuration(action string) time.Duration {
 		// 弹幕是"当下就要"的数据：一个 30 秒窗口的弹幕晚到 20 秒已经没有意义，
 		// 与其让它拖满 60 秒、期间一直占着请求名额，不如早点失败让前端重试。
 		return 20 * time.Second
+	case "cover", "prepareCover":
+		return 35 * time.Second
 	default:
 		return 60 * time.Second
 	}
@@ -1099,7 +1101,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	default:
 		title, chapters, err = engine.downloader.GetHuangguoChapters(ctx, source, sourceID)
 	}
-	if err != nil && drama.PlayURL != "" {
+	if err != nil && !errors.Is(err, errContentExcluded) && drama.PlayURL != "" && maccmsFallbackAllowed(source, drama) {
 		// 接口域名不可达但播放域名可达（奶香香大陆全灭、黑桃主接口
 		// 用户网络不通）：快照/缓存条目带播放地址，详情失败本地兜底。
 		// 黑桃存的是全部分集（名称$地址#…），单集站存裸地址。
@@ -1157,6 +1159,35 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		warning = err.Error()
 	}
 	return map[string]any{"drama": drama, "chapters": chapters, "warning": warning}, nil
+}
+
+// maccmsFallbackAllowed 本地兜底前按当前 profile 复检标题与分类名，
+ // 旧快照/缓存中的排除类条目不能借兜底复活。非 MacCMS 源不拦。
+func maccmsFallbackAllowed(source string, drama nativeDrama) bool {
+	profile, found := maccmsAPIProfileFor(source)
+	if !found {
+		return true
+	}
+	if !profile.titleAllowed(drama.Title) {
+		return false
+	}
+	// 分类名精确白名单只对黑桃启用：其菜单名与 TypeName 已实测一致，
+	// 且校园爱情是明确排除类；其他站 TypeName 可能与菜单名不一致，
+	// 精确匹配会误拒正常兜底，只做标题复检。
+	if source != sourceHeitao {
+		return true
+	}
+	if drama.Category == "" || drama.Category == "未分类" || drama.Category == "短剧" {
+		return true
+	}
+	for _, entry := range profile.categories {
+		if entry.Name == drama.Category {
+			return true
+		}
+	}
+	// 厂长父分类条目 Category 是子分类名，已在 categories 内；
+	// 分类名不在白名单（如黑桃校园爱情）拒绝兜底。
+	return false
 }
 
 // nativeForgetPlaybackCache 把「失败重试」的穿透语义落到取流层。

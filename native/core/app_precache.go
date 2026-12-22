@@ -43,6 +43,72 @@ const (
 type nativePrecachePacer struct {
 	started time.Time
 	written int64
+	// rate 为 0 时用整集预缓存目标带宽；邻居预热用更高的 rate，
+	// 但同样分块匀速，不再整段全速突发。
+	rate int64
+}
+
+func (pacer *nativePrecachePacer) limit() int64 {
+	if pacer != nil && pacer.rate > 0 {
+		return pacer.rate
+	}
+	return nativePrecacheRate
+}
+
+// throttle 在**下载中**按已读字节数让路：每读一小块就等到
+// "该花的时间"，把突发摊匀。旧做法整段全速下完再睡，突发那
+// 几百毫秒与当前集分片抢出口，mpv 先丢视频帧保音频。
+// 与 wait 的区别：不强制段间最小间隔（小块频繁调用会叠加）。
+func (pacer *nativePrecachePacer) throttle(ctx context.Context) bool {
+	if pacer == nil || pacer.written <= 0 {
+		return ctx.Err() == nil
+	}
+	due := time.Duration(float64(pacer.written) / float64(pacer.limit()) * float64(time.Second))
+	gap := due - time.Since(pacer.started)
+	if gap <= 0 {
+		return ctx.Err() == nil
+	}
+	if gap > 30*time.Second {
+		gap = 30 * time.Second
+	}
+	timer := time.NewTimer(gap)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// readThrottled 分块读取正文，每块过 pacer 限速。
+// pacer 为 nil 时等价 io.ReadAll。超过 max 返回错误哨兵由调用方判长。
+const nativePacedChunkBytes = 256 << 10
+
+func readThrottled(ctx context.Context, body io.Reader, max int64, pacer *nativePrecachePacer) ([]byte, error) {
+	var out []byte
+	buf := make([]byte, nativePacedChunkBytes)
+	for {
+		n, err := body.Read(buf)
+		if n > 0 {
+			out = append(out, buf[:n]...)
+			if int64(len(out)) > max {
+				return out, nil
+			}
+			if pacer != nil {
+				pacer.written += int64(n)
+				if !pacer.throttle(ctx) {
+					return out, ctx.Err()
+				}
+			}
+		}
+		if err == io.EOF {
+			return out, nil
+		}
+		if err != nil {
+			return out, err
+		}
+	}
 }
 
 // wait 让路到"该花的时间"。返回 false 表示等待期间被取消。
@@ -50,7 +116,7 @@ func (pacer *nativePrecachePacer) wait(ctx context.Context) bool {
 	if pacer == nil || pacer.written <= 0 {
 		return ctx.Err() == nil
 	}
-	due := time.Duration(float64(pacer.written) / float64(nativePrecacheRate) * float64(time.Second))
+	due := time.Duration(float64(pacer.written) / float64(pacer.limit()) * float64(time.Second))
 	gap := due - time.Since(pacer.started)
 	if gap < nativePrecacheGap {
 		gap = nativePrecacheGap
@@ -183,12 +249,11 @@ func (stream *nativeStreamServer) nativePrecacheStream(ctx context.Context, toke
 			}
 		}
 		if !complete {
-			fetched, finalURL, ok := stream.nativeFetchFull(ctx, session, asset)
+			fetched, finalURL, ok := stream.nativeFetchFull(ctx, session, asset, pacer)
 			if !ok {
 				return false
 			}
 			asset, base = fetched, finalURL
-			pacer.written += int64(len(asset.data))
 			asset.source = source
 			if stream.media.store(asset) {
 				written += int64(len(asset.data))
@@ -251,7 +316,7 @@ func (stream *nativeStreamServer) nativePrecacheStream(ctx context.Context, toke
 //
 // 只接受 200：206 说明只拿到片段，存下来没有意义。返回值里第二个是
 // **跳转后的最终地址**，仅用于给播放列表做相对地址基准。
-func (stream *nativeStreamServer) nativeFetchFull(ctx context.Context, session *nativeStreamSession, asset nativeStreamAsset) (nativeStreamAsset, string, bool) {
+func (stream *nativeStreamServer) nativeFetchFull(ctx context.Context, session *nativeStreamSession, asset nativeStreamAsset, pacer *nativePrecachePacer) (nativeStreamAsset, string, bool) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.address, nil)
 	if err != nil {
 		return asset, asset.address, false
@@ -268,7 +333,7 @@ func (stream *nativeStreamServer) nativeFetchFull(ctx context.Context, session *
 	if response.StatusCode != http.StatusOK {
 		return asset, asset.address, false
 	}
-	body, readErr := io.ReadAll(io.LimitReader(response.Body, nativeMediaAssetMaxBytes+1))
+	body, readErr := readThrottled(ctx, response.Body, nativeMediaAssetMaxBytes+1, pacer)
 	if readErr != nil || len(body) == 0 || len(body) > nativeMediaAssetMaxBytes {
 		return asset, asset.address, false
 	}

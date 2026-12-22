@@ -89,17 +89,17 @@ func TestAI2048SearchWithinCategoryOnline(t *testing.T) {
 	var rawQuery string
 	downloader := ai2048Fixture(t, func(request *http.Request) (*http.Response, error) {
 		rawQuery = request.URL.RawQuery
-		body := `{"code":200,"data":{"items":[{"id":202,"contentType":"video","title":"示例单视频","categoryId":13,"categoryName":"清纯少女"}],"total":1,"page":1,"size":24,"totalPages":1}}`
+		body := `{"code":200,"data":{"items":[{"id":202,"contentType":"video","title":"示例单视频","categoryId":27,"categoryName":"每日更新"}],"total":1,"page":1,"size":24,"totalPages":1}}`
 		return sourceFixtureResponse(request, http.StatusOK, body), nil
 	})
-	items, _, err := downloader.fetchAI2048CatalogPage(context.Background(), 1, "v:13", "示例")
+	items, _, err := downloader.fetchAI2048CatalogPage(context.Background(), 1, "v:27", "示例")
 	if err != nil || len(items) != 1 {
 		t.Fatalf("分类内搜索失败 %v", err)
 	}
-	if !strings.Contains(rawQuery, "contentType=video") || !strings.Contains(rawQuery, "categoryId=13") {
+	if !strings.Contains(rawQuery, "contentType=video") || !strings.Contains(rawQuery, "categoryId=27") {
 		t.Errorf("分类参数未透传接口: %s", rawQuery)
 	}
-	if items[0].Category != "原创精选·清纯少女" {
+	if items[0].Category != "原创精选·每日更新" {
 		t.Errorf("分类名未对齐菜单: %q", items[0].Category)
 	}
 	if !validNativeCategory(sourceAI2048, "drama:latest") {
@@ -187,4 +187,15 @@ func TestSenlinBoundedLocalCatalogCacheLRUAndFallback(t *testing.T) {
 	if changed, err := engine.absorbDramas(sourceSenlin, result.Items); err != nil || changed != 0 {
 		t.Fatalf("森林条目不应吸入本地剧库 changed=%d err=%v", changed, err)
 	}
+}
+
+func TestSnapshotBaseBucketNotPruned(t *testing.T) {
+	engine := &nativeEngine{catalogs: map[string][]nativeDrama{}, catalogStates: map[string]nativeCatalogState{}}
+	items := make([]nativeDrama, 1500)
+	for i := range items { items[i] = nativeDrama{ID: fmt.Sprintf("heitao:%d", i), Source: sourceHeitao, Title: "示例"} }
+	engine.catalogs[sourceHeitao] = items
+	engine.pruneLocalCatalogCacheLocked()
+	if len(engine.catalogs[sourceHeitao]) != 1500 { t.Fatalf("黑桃快照基础桶被截断 %d", len(engine.catalogs[sourceHeitao])) }
+	if maccmsFallbackAllowed(sourceHeitao, nativeDrama{Title: "示例", Category: "校园爱情"}) { t.Fatal("排除类不应兜底") }
+	if ai2048VideoCategoryAllowed(20) || ai2048VideoCategoryAllowed(29) || !ai2048VideoCategoryAllowed(27) { t.Fatal("2048白名单错误") }
 }

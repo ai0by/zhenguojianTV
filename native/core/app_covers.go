@@ -40,6 +40,18 @@ func nativeCoverTransient(err error) bool {
 }
 
 var errNativeCoverInvalid = errors.New("站源未返回有效海报")
+var errNativeCoverAddressInvalid = errors.New("海报地址无效")
+
+func nativeCoverNeedsRepair(err error) bool {
+	if errors.Is(err, errNativeCoverInvalid) || errors.Is(err, errNativeCoverAddressInvalid) {
+		return true
+	}
+	var httpErr nativeCoverHTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.status == http.StatusForbidden || httpErr.status == http.StatusNotFound || httpErr.status == http.StatusGone
+	}
+	return false
+}
 
 type nativeCoverEntry struct {
 	size      int64
@@ -48,9 +60,12 @@ type nativeCoverEntry struct {
 }
 
 type nativeCoverCall struct {
-	done chan struct{}
-	path string
-	err  error
+	done     chan struct{}
+	path     string
+	err      error
+	waiters  int
+	cancel   context.CancelFunc
+	finished bool
 }
 
 type nativeCoverCache struct {
@@ -130,7 +145,7 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 	drama.Cover = repairLegacyCoverURL(drama)
 	address, err := url.Parse(drama.Cover)
 	if err != nil || !validNativeCoverURL(address) {
-		return "", errors.New("海报地址无效")
+		return "", errNativeCoverAddressInvalid
 	}
 	source := canonicalProviderSource(drama.Source)
 	if source == "" {
@@ -165,35 +180,55 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 			cache.mu.Unlock()
 			return "", errors.New("海报正在加载，请稍后重试")
 		}
-		call = &nativeCoverCall{done: make(chan struct{})}
+		fetchCtx, cancel := context.WithCancel(context.Background())
+		call = &nativeCoverCall{done: make(chan struct{}), cancel: cancel}
 		cache.pending[key] = call
-		go cache.fetch(key, drama, referer, fallback, call)
+		go cache.fetch(fetchCtx, key, drama, referer, fallback, call)
 	}
+	call.waiters++
 	cache.mu.Unlock()
 	select {
 	case <-ctx.Done():
+		cache.mu.Lock()
+		call.waiters--
+		if call.waiters == 0 && !call.finished && call.cancel != nil {
+			call.cancel()
+		}
+		cache.mu.Unlock()
 		return "", ctx.Err()
 	case <-call.done:
+		cache.mu.Lock()
+		call.waiters--
+		cache.mu.Unlock()
 		return call.path, call.err
 	}
 }
 
-func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer, fallback string, call *nativeCoverCall) {
+func (cache *nativeCoverCache) fetch(fetchCtx context.Context, key string, drama nativeDrama, referer, fallback string, call *nativeCoverCall) {
 	var data []byte
 	var err error
-	queueCtx, queueCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	queueCtx, queueCancel := context.WithTimeout(fetchCtx, 15*time.Second)
 	select {
 	case cache.slots <- struct{}{}:
 		queueCancel()
 		for attempt := 0; attempt < 2; attempt++ {
-			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			ctx, cancel := context.WithTimeout(fetchCtx, 12*time.Second)
 			data, err = cache.download(ctx, drama.Cover, referer)
 			cancel()
-			if err == nil || !nativeCoverTransient(err) {
+			if err == nil || !nativeCoverTransient(err) || fetchCtx.Err() != nil {
 				break
 			}
 			if attempt == 0 {
-				time.Sleep(500 * time.Millisecond)
+				timer := time.NewTimer(300 * time.Millisecond)
+				select {
+				case <-fetchCtx.Done():
+					timer.Stop()
+					err = fetchCtx.Err()
+				case <-timer.C:
+				}
+				if fetchCtx.Err() != nil {
+					break
+				}
 			}
 		}
 		<-cache.slots
@@ -221,6 +256,10 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer, fal
 		}
 	}
 	call.err = err
+	call.finished = true
+	if call.cancel != nil {
+		call.cancel()
+	}
 	delete(cache.pending, key)
 	close(call.done)
 	if err != nil {

@@ -92,28 +92,21 @@ var ai2048Categories = []nativeCategory{
 	{ID: "drama", Name: "短剧·热门"},
 	{ID: "drama:latest", Name: "短剧·最新"},
 	{ID: "v:27", Name: "原创精选·每日更新"},
-	{ID: "v:13", Name: "原创精选·清纯少女"},
 	{ID: "v:10", Name: "原创精选·联合原创"},
 	{ID: "v:6", Name: "原创精选·麻豆原创AI"},
 	{ID: "v:14", Name: "原创精选·重口调教"},
-	{ID: "v:19", Name: "原创精选·黑料吃瓜"},
 	{ID: "v:15", Name: "原创精选·直播大秀"},
 	{ID: "v:9", Name: "原创精选·麻豆传媒"},
 	{ID: "v:16", Name: "原创精选·网红主播"},
 	{ID: "v:17", Name: "原创精选·媚黑母狗"},
-	{ID: "v:18", Name: "原创精选·白虎少女"},
 	{ID: "v:1", Name: "国产视频·国产自拍"},
 	{ID: "v:21", Name: "国产视频·反差母狗"},
-	{ID: "v:4", Name: "国产视频·探花大神"},
 	{ID: "v:7", Name: "国产视频·91大神"},
-	{ID: "v:20", Name: "国产视频·破解偷拍"},
 	{ID: "v:28", Name: "国产视频·世界杯专栏"},
 	{ID: "v:22", Name: "国产视频·白虎嫩妹"},
-	{ID: "v:23", Name: "国产视频·家庭乱伦"},
 	{ID: "v:24", Name: "国产视频·熟女偷情"},
 	{ID: "v:25", Name: "国产视频·网黄原创"},
 	{ID: "v:2", Name: "中文AV·中文字幕"},
-	{ID: "v:8", Name: "中文AV·无码流出"},
 }
 
 func validAI2048Category(category string) bool {
@@ -123,6 +116,28 @@ func validAI2048Category(category string) bool {
 		}
 	}
 	return false
+}
+
+func ai2048VideoCategoryAllowed(id int) bool {
+	return validAI2048Category("v:" + strconv.Itoa(id))
+}
+func ai2048TitleAllowed(title string) bool {
+	lower := strings.ToLower(title)
+	for _, word := range adultTitleDeny {
+		if strings.Contains(lower, strings.ToLower(word)) {
+			return false
+		}
+	}
+	return true
+}
+func ai2048RowAllowed(row ai2048Drama, kind string) bool {
+	if !ai2048TitleAllowed(row.Title) {
+		return false
+	}
+	if kind == "v" {
+		return ai2048VideoCategoryAllowed(row.CategoryID)
+	}
+	return true
 }
 
 func ai2048ParseSourceID(value string) (kind, numeric string, ok bool) {
@@ -303,7 +318,7 @@ func ai2048RowsToDramas(rows []ai2048Drama, kind string) []Drama {
 		if row.ID <= 0 || seen[row.ID] || strings.TrimSpace(row.Title) == "" {
 			continue
 		}
-		if kind == "v" && row.CategoryID == ai2048ExcludedVideoCategory {
+		if !ai2048RowAllowed(row, kind) {
 			continue
 		}
 		seen[row.ID] = true
@@ -362,7 +377,7 @@ func (d *Downloader) fetchAI2048CatalogPage(ctx context.Context, page int, categ
 			if row.ID <= 0 || strings.TrimSpace(row.Title) == "" {
 				continue
 			}
-			if kind == "v" && row.CategoryID == ai2048ExcludedVideoCategory {
+			if !ai2048RowAllowed(row, kind) {
 				continue
 			}
 			key := kind + strconv.FormatInt(row.ID, 10)
@@ -389,7 +404,7 @@ func (d *Downloader) fetchAI2048CatalogPage(ctx context.Context, page int, categ
 	}
 	if strings.HasPrefix(category, "v:") {
 		categoryID := strings.TrimPrefix(category, "v:")
-		if !ai2048NumericID(categoryID) {
+		if !ai2048NumericID(categoryID) || !validAI2048Category(category) {
 			return nil, false, errors.New("2048AI 分类无效")
 		}
 		values := ai2048PageValues(page)
@@ -416,13 +431,13 @@ func (d *Downloader) fetchAI2048CatalogPage(ctx context.Context, page int, categ
 	}
 	merged := make([]datedDrama, 0, len(videoPayload.Items)+len(dramaPayload.Items))
 	for _, row := range videoPayload.Items {
-		if row.ID <= 0 || strings.TrimSpace(row.Title) == "" || row.CategoryID == ai2048ExcludedVideoCategory {
+		if row.ID <= 0 || strings.TrimSpace(row.Title) == "" || !ai2048RowAllowed(row, "v") {
 			continue
 		}
 		merged = append(merged, datedDrama{ai2048DramaFromRow(row, "v"), row.PublishedAt})
 	}
 	for _, row := range dramaPayload.Items {
-		if row.ID <= 0 || strings.TrimSpace(row.Title) == "" {
+		if row.ID <= 0 || strings.TrimSpace(row.Title) == "" || !ai2048TitleAllowed(row.Title) {
 			continue
 		}
 		merged = append(merged, datedDrama{ai2048DramaFromRow(row, "d"), row.PublishedAt})
@@ -463,6 +478,9 @@ func (d *Downloader) fetchAI2048Detail(ctx context.Context, sourceID string) (Dr
 	}
 	if payload.ID <= 0 || strconv.FormatInt(payload.ID, 10) != numericID {
 		return Drama{}, nil, errors.New("2048AI 详情与请求剧集不符")
+	}
+	if !ai2048TitleAllowed(payload.Title) {
+		return Drama{}, nil, errContentExcluded
 	}
 	if len(payload.Episodes) == 0 || len(payload.Episodes) > 10000 {
 		return Drama{}, nil, errors.New("2048AI 分集目录格式无效")
@@ -528,6 +546,9 @@ func (d *Downloader) fetchAI2048VideoDetail(ctx context.Context, numericID strin
 	}
 	if payload.ID <= 0 || strconv.FormatInt(payload.ID, 10) != numericID {
 		return Drama{}, nil, errors.New("2048AI 详情与请求视频不符")
+	}
+	if !ai2048RowAllowed(payload, "v") {
+		return Drama{}, nil, errContentExcluded
 	}
 	if strings.TrimSpace(payload.VideoURL) == "" && len(payload.BackupURLs) == 0 {
 		return Drama{}, nil, errors.New("该视频暂无可用播放地址")
@@ -601,6 +622,9 @@ func (d *Downloader) resolveAI2048Playback(ctx context.Context, task Task) (prov
 		var payload ai2048Drama
 		if err := json.Unmarshal(data, &payload); err != nil {
 			return providerMedia{}, errors.New("2048AI 详情数据格式无效")
+		}
+		if !ai2048RowAllowed(payload, "v") {
+			return providerMedia{}, errContentExcluded
 		}
 		for _, candidate := range append([]string{payload.VideoURL}, payload.BackupURLs...) {
 			address := ai2048PlaybackURL(candidate)

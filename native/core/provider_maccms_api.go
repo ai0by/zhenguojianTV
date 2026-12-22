@@ -63,8 +63,9 @@ type maccmsAPIProfile struct {
 }
 
 func (p maccmsAPIProfile) titleAllowed(title string) bool {
+	lower := strings.ToLower(title)
 	for _, word := range p.titleDeny {
-		if word != "" && strings.Contains(title, word) {
+		if word != "" && strings.Contains(lower, strings.ToLower(word)) {
 			return false
 		}
 	}
@@ -259,6 +260,10 @@ func encodeMaccmsAPIPlayURL(chapters []Chapter) string {
 	return strings.Join(parts, "#")
 }
 
+// errContentExcluded 内容被分类/标题规则明确拒绝（非网络失败）：
+ // 本地 PlayURL 兜底与缓存回落必须识别它，不能放行。
+var errContentExcluded = errors.New("该内容不在本站源收录范围内")
+
 var adultTitleDeny = []string{"萝莉", "未成年", "幼女", "学生", "校园", "校服", "JK", "强奸", "迷奸", "下药", "偷拍", "偷窥", "流出", "黑料", "换脸", "乱伦", "母子", "父女", "网曝", "网爆"}
 
 var heitaoCategories = []nativeCategory{
@@ -303,7 +308,7 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 			"https://slapibf.com",
 			"https://beiyong.slapibf.com",
 		},
-		categories: senlinCategories, timeFilter: true,
+		categories: senlinCategories, timeFilter: true, titleDeny: adultTitleDeny,
 	},
 	source155: {
 		source: source155, name: "155资源", siteBase: "https://155zy.com",
@@ -389,7 +394,7 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		categories: heitaoCategories,
 		// 目录走 ac=detail 才能拿到 vod_play_url 进快照（ac=list 不带）；
 		// 分集地址随快照下发，详情不依赖接口域名可达。
-		detailCatalog: true, storeEpisodeURLs: true,
+		detailCatalog: true, storeEpisodeURLs: true, titleDeny: adultTitleDeny,
 	},
 }
 
@@ -874,7 +879,7 @@ func (d *Downloader) fetchMaccmsAPIDetail(ctx context.Context, source, sourceID 
 			continue
 		}
 		if !profile.allowedCategory(int(row.TypeID)) || !profile.titleAllowed(row.Name) {
-			return Drama{}, nil, errors.New("该内容不在本站源收录范围内")
+			return Drama{}, nil, errContentExcluded
 		}
 		chapters := parseMaccmsAPIPlayURL(row.PlayURL)
 		if len(chapters) == 0 {

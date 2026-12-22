@@ -348,3 +348,31 @@ func TestNativePrecacheFillsInPrefetchedPrefix(t *testing.T) {
 		t.Fatalf("playback did not use the disk cache: got %d bytes", len(payload))
 	}
 }
+
+// 分块限速：读 512KB 按 600KB/s 匀速应耗时接近 0.85s，
+// 而不是整段瞬间读完再睡（突发抢当前播放带宽）。
+func TestReadThrottledPacesDuringDownload(t *testing.T) {
+	body := strings.NewReader(strings.Repeat("x", 512<<10))
+	pacer := &nativePrecachePacer{started: time.Now()}
+	started := time.Now()
+	data, err := readThrottled(context.Background(), body, 1<<20, pacer)
+	if err != nil || len(data) != 512<<10 {
+		t.Fatalf("readThrottled err=%v len=%d", err, len(data))
+	}
+	if elapsed := time.Since(started); elapsed < 600*time.Millisecond {
+		t.Fatalf("download burst not paced: %v", elapsed)
+	}
+	if pacer.written != 512<<10 {
+		t.Fatalf("pacer written=%d", pacer.written)
+	}
+}
+
+func TestReadThrottledCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	body := strings.NewReader(strings.Repeat("x", 512<<10))
+	pacer := &nativePrecachePacer{started: time.Now()}
+	if _, err := readThrottled(ctx, body, 1<<20, pacer); err == nil {
+		t.Fatal("cancelled read should error")
+	}
+}

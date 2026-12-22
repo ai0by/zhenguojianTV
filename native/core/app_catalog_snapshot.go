@@ -535,7 +535,7 @@ func (engine *nativeEngine) fetchCatalogSnapshotIndexes(ctx context.Context) (ca
 // 续传、stall 判死、整文件 sha256 校验（不符整文件换线，见引擎文件头
 // 的版本错配说明）。解密/解析失败同样换线重试（index 无 sha 时的兜底），
 // 全部失败返回逐线路汇总的首因。
-func (engine *nativeEngine) fetchCatalogSnapshotPayload(ctx context.Context, asset catalogSnapshotAsset, prefer string, onProgress func(downloaded, total int64)) (catalogSnapshotPayload, error) {
+func (engine *nativeEngine) fetchCatalogSnapshotPayload(ctx context.Context, source string, asset catalogSnapshotAsset, prefer string, onProgress func(downloaded, total int64)) (catalogSnapshotPayload, error) {
 	ordered := orderedCatalogSnapshotRoutes(prefer)
 	routes := make([]downloadRoute, 0, len(ordered))
 	for _, route := range ordered {
@@ -563,6 +563,8 @@ func (engine *nativeEngine) fetchCatalogSnapshotPayload(ctx context.Context, ass
 				err = errors.New("剧集快照内容无法解析")
 			} else if len(payload.Items) == 0 {
 				err = errors.New("剧集快照为空")
+			} else if payload.Source != "" && canonicalProviderSource(payload.Source) != canonicalProviderSource(source) {
+				err = errors.New("剧集快照站源不符")
 			} else {
 				return payload, nil
 			}
@@ -755,6 +757,11 @@ func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []s
 	for _, source := range wanted {
 		asset := assets[source]
 		if asset.File == "" {
+			result.Failed = append(result.Failed, source)
+			if result.Failures == nil {
+				result.Failures = map[string]string{}
+			}
+			result.Failures[source] = "快照索引缺少文件"
 			continue
 		}
 		// 只下变更站源：已灌 sha 与 index 一致且本地桶健康就跳过；
@@ -812,7 +819,7 @@ func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []s
 					engine.snapshotProgress.addBytes(job.source, downloaded, total)
 				}
 				tryAsset := func(asset catalogSnapshotAsset, prefer string) error {
-					payload, err := engine.fetchCatalogSnapshotPayload(ctx, asset, prefer, onProgress)
+					payload, err := engine.fetchCatalogSnapshotPayload(ctx, job.source, asset, prefer, onProgress)
 					if err != nil {
 						return err
 					}
@@ -950,7 +957,7 @@ func coveredBy(have, wanted []string) bool {
 // seedCatalogSnapshot 单站源下载+灌库+落盘（保留给单源调用方）。
 // 整轮同步不走这里：sync 并发下载后逐个 apply、最后统一落盘一次。
 func (engine *nativeEngine) seedCatalogSnapshot(ctx context.Context, source string, asset catalogSnapshotAsset, preferRoute string) error {
-	payload, err := engine.fetchCatalogSnapshotPayload(ctx, asset, preferRoute, nil)
+	payload, err := engine.fetchCatalogSnapshotPayload(ctx, source, asset, preferRoute, nil)
 	if err != nil {
 		return err
 	}

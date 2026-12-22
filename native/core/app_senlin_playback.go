@@ -309,7 +309,7 @@ func (stream *nativeStreamServer) senlinPrefetchOne(session *nativeStreamSession
 		session.senlinFinishFetch(address, call, cached, true)
 		return
 	}
-	asset, _, ok := stream.nativeFetchFull(call.ctx, session, nativeStreamAsset{address: address})
+	asset, _, ok := stream.nativeFetchFull(call.ctx, session, nativeStreamAsset{address: address}, nil)
 	if !ok {
 		session.senlinFinishFetch(address, call, nativeStreamAsset{}, false)
 		return

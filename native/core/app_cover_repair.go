@@ -25,7 +25,7 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 	}
 	cache.mu.Unlock()
 	path, err := cache.loadAddress(ctx, drama, force)
-	if err == nil || ctx.Err() != nil {
+	if err == nil || ctx.Err() != nil || !nativeCoverNeedsRepair(err) {
 		return path, err
 	}
 	address, repairErr := cache.repair(ctx, drama, force)
@@ -68,7 +68,7 @@ func (cache *nativeCoverCache) repair(ctx context.Context, drama nativeDrama, fo
 	call := &nativeCoverRepair{done: make(chan struct{})}
 	cache.repairs[drama.ID] = call
 	cache.mu.Unlock()
-	work, cancel := context.WithTimeout(ctx, 15*time.Second)
+	work, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	var address string
 	var err error

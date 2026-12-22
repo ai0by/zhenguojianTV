@@ -245,8 +245,9 @@ class LocalStore extends ChangeNotifier {
     for (final row in readJsonList(_string(_key('favoriteFolders')))) {
       try {
         final folder = FavoriteFolder.fromJson(row);
-        if (folderIds.add(folder.id) &&
+        if (!folderIds.contains(folder.id) &&
             _favoriteFolders.length < FavoriteFolder.maxFolders) {
+          folderIds.add(folder.id);
           _favoriteFolders.add(folder);
         }
       } catch (_) {}
@@ -302,8 +303,10 @@ class LocalStore extends ChangeNotifier {
   String favoriteFolderId(String dramaId) =>
       _favoriteFolderAssignments[dramaId] ?? FavoriteFolder.defaultId;
 
-  FavoriteFolder favoriteFolderOf(String dramaId) => favoriteFolders
-      .firstWhere((folder) => folder.id == favoriteFolderId(dramaId));
+  FavoriteFolder favoriteFolderOf(String dramaId) => favoriteFolders.firstWhere(
+    (folder) => folder.id == favoriteFolderId(dramaId),
+    orElse: () => FavoriteFolder.defaultFolder,
+  );
 
   List<Drama> favoritesInFolder(String? folderId) => folderId == null
       ? favorites

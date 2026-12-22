@@ -379,9 +379,12 @@ class NativeRepository extends AppRepository {
   /// 就是「打开 App 很卡、封面一张张慢慢冒」。这里在 Dart 侧限到 4 路并发，
   /// 并合并同一部剧的在途请求，其余排队但不会丢。
   static const _coverConcurrency = 4;
+  static const _coverQueueTimeout = Duration(seconds: 25);
+  static const _coverPathCacheLimit = 600;
   int _coverActive = 0;
   final _coverQueue = <Completer<void>>[];
   final _coverInFlight = <String, Future<String>>{};
+  final _coverPaths = <String, String>{};
 
   Future<void> _acquireCoverSlot() {
     if (_coverActive < _coverConcurrency && _coverQueue.isEmpty) {
@@ -390,15 +393,46 @@ class NativeRepository extends AppRepository {
     }
     final completer = Completer<void>();
     _coverQueue.add(completer);
-    return completer.future;
+    return completer.future.timeout(
+      _coverQueueTimeout,
+      onTimeout: () {
+        _coverQueue.remove(completer);
+        throw AppFailure('海报正在加载，请稍后重试');
+      },
+    );
   }
 
   void _releaseCoverSlot() {
-    if (_coverQueue.isNotEmpty) {
-      // 名额直接转交给队首等待者，_coverActive 不变。
-      _coverQueue.removeAt(0).complete();
-    } else {
-      _coverActive--;
+    while (_coverQueue.isNotEmpty) {
+      final next = _coverQueue.removeLast();
+      if (!next.isCompleted) {
+        next.complete();
+        return;
+      }
+    }
+    _coverActive--;
+  }
+
+  String? _rememberedCoverPath(String key) {
+    final path = _coverPaths.remove(key);
+    if (path == null) return null;
+    try {
+      final file = File(path);
+      if (file.existsSync() && file.lengthSync() > 0) {
+        _coverPaths[key] = path;
+        return path;
+      }
+    } on FileSystemException {
+      return null;
+    }
+    return null;
+  }
+
+  void _rememberCoverPath(String key, String path) {
+    _coverPaths.remove(key);
+    _coverPaths[key] = path;
+    while (_coverPaths.length > _coverPathCacheLimit) {
+      _coverPaths.remove(_coverPaths.keys.first);
     }
   }
 
@@ -466,7 +500,7 @@ class NativeRepository extends AppRepository {
       throw AppFailure('本集暂不支持弹幕');
     }
     return DanmakuPage.fromJson(
-      await _read('danmaku', {
+      await _read('danmaku-${plan.danmakuId}-$startMs', {
         'action': 'danmaku',
         'playbackSession': plan.session,
         // 0.8.19：把视频 id 一起带下去。原生侧现在按它查弹幕坐标，
@@ -625,7 +659,7 @@ class NativeRepository extends AppRepository {
     //
     // 拆成 `preload-<集号>` 之后两路互不干扰；`cancelPreload()` 走的是
     // 前缀匹配（`_cancelReads('preload')`），照样一次全停。
-    await _read('preload-${episode.number}', {
+    await _read('preload-${drama.source}-${drama.id}-${episode.number}-$quality', {
       'action': 'preload',
       'drama': drama.toJson(),
       'chapter': episode.raw,
@@ -934,6 +968,8 @@ class NativeRepository extends AppRepository {
             ? 55
             : action == 'preload'
             ? 20
+            : action == 'cover' || action == 'prepareCover'
+            ? 40
             : 70,
       );
       final encoded = await Isolate.run(
@@ -1103,25 +1139,30 @@ class NativeRepository extends AppRepository {
   Future<String> cover(Drama drama, {bool force = false}) {
     final key =
         '${access?.profileEpoch}|${drama.source}|${drama.id}|${drama.cover}';
+    final pending = _coverInFlight[key];
+    if (pending != null) return pending;
     if (!force) {
-      final pending = _coverInFlight[key];
-      if (pending != null) return pending;
+      _authorize(drama.source);
+      final remembered = _rememberedCoverPath(key);
+      if (remembered != null) return Future<String>.value(remembered);
     }
-    final request = _coverRequest(drama, force: force);
-    if (!force) {
-      _coverInFlight[key] = request;
-      unawaited(
-        request.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
-          if (identical(_coverInFlight[key], request)) {
-            _coverInFlight.remove(key);
-          }
-        }),
-      );
-    }
+    final request = _coverRequest(drama, key: key, force: force);
+    _coverInFlight[key] = request;
+    unawaited(
+      request.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
+        if (identical(_coverInFlight[key], request)) {
+          _coverInFlight.remove(key);
+        }
+      }),
+    );
     return request;
   }
 
-  Future<String> _coverRequest(Drama drama, {required bool force}) async {
+  Future<String> _coverRequest(
+    Drama drama, {
+    required String key,
+    required bool force,
+  }) async {
     await _acquireCoverSlot();
     try {
       final epoch = access?.profileEpoch;
@@ -1132,7 +1173,10 @@ class NativeRepository extends AppRepository {
       });
       final file = result['path'] as String? ?? '';
       if (file.isEmpty) throw AppFailure('海报暂不可用');
-      if (result['heic'] != true) return file;
+      if (result['heic'] != true) {
+        _rememberCoverPath(key, file);
+        return file;
+      }
       final converted = await _coverDecoder.convert(
         file,
         () => _call({'action': 'prepareCover', 'drama': drama.toJson()}),
@@ -1140,6 +1184,7 @@ class NativeRepository extends AppRepository {
       );
       _authorize(drama.source);
       if (epoch != access?.profileEpoch) throw AppFailure('用户已切换，请重新操作');
+      _rememberCoverPath(key, converted);
       return converted;
     } finally {
       _releaseCoverSlot();

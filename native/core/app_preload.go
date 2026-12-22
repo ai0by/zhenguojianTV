@@ -17,6 +17,10 @@ type nativePreloadKey struct{}
 
 const nativePreloadLimit = 4 << 20
 
+// 邻居预热限速：高于整集预缓存（要赶在切集前备好首段），
+// 但分块匀速，避免两侧各 4MB 全速突发与当前播放抢出口。
+const nativePreloadRate = 1536 << 10
+
 func (engine *nativeEngine) nativePreload(ctx context.Context, input nativeInput) (nativePlan, error) {
 	ctx = context.WithValue(ctx, backgroundCatalogKey{}, true)
 	ctx = context.WithValue(ctx, nativePreloadKey{}, true)
@@ -67,6 +71,7 @@ func (stream *nativeStreamServer) nativePrefetch(ctx context.Context, token, ent
 	stop := context.AfterFunc(session.ctx, cancel)
 	defer stop()
 	remaining, requests := int64(nativePreloadLimit), 0
+	pacer := &nativePrecachePacer{started: time.Now(), rate: nativePreloadRate}
 	visited := map[string]bool{}
 	var warm func(string, int) bool
 	warm = func(local string, depth int) bool {
@@ -102,7 +107,7 @@ func (stream *nativeStreamServer) nativePrefetch(ctx context.Context, token, ent
 			if err != nil {
 				return false
 			}
-			body, readErr := io.ReadAll(io.LimitReader(response.Body, remaining+1))
+			body, readErr := readThrottled(ctx, response.Body, remaining+1, pacer)
 			response.Body.Close()
 			if readErr != nil || len(body) == 0 || int64(len(body)) > remaining ||
 				(response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent) {

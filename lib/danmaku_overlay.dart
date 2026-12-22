@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -215,6 +216,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
   /// `LayoutBuilder` 与排布重算）。只有可见性或数据版本真的变了才需要重建。
   bool _lastVisible = false;
   int _lastDataRevision = -1;
+  bool _lastRateTier = false;
   bool _warmupScheduled = false;
 
   /// 分帧排版新窗口文本：每帧 12 条，排完用真实宽度重排一次。
@@ -263,9 +265,15 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
     final controller = widget.controller;
     final visible = controller.visible;
     final revision = controller.dataRevision;
-    if (visible == _lastVisible && revision == _lastDataRevision) return;
+    final rateTier = controller.rate > 1.01;
+    if (visible == _lastVisible &&
+        revision == _lastDataRevision &&
+        rateTier == _lastRateTier) {
+      return;
+    }
     _lastVisible = visible;
     _lastDataRevision = revision;
+    _lastRateTier = rateTier;
     setState(() {});
   }
 
@@ -442,11 +450,27 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
 /// `TextPainter.layout()` 是弹幕渲染里最贵的一步，以前每帧、每条弹幕都新建
 /// 一个。这里按文本内容缓存：同一集里重复弹幕直接复用，测量和绘制共用同一份
 /// `TextPainter`，保证宽度一致不叠字。
+/// 一条弹幕的预渲染结果：排版宽度 + 录好的 [ui.Picture]。
+///
+/// 每帧 `TextPainter.paint` 要逐字光栅化（带阴影更贵），同屏
+/// 24–40 条 × 30fps 与视频纹理同帧合成，密度峰值时越线丢帧。
+/// 录成 Picture 后每帧只 `drawPicture` 回放显示列表。
+class _DanmakuGlyph {
+  _DanmakuGlyph(this.width, this.picture, this._painter);
+  final double width;
+  final ui.Picture picture;
+  final TextPainter _painter;
+  void dispose() {
+    picture.dispose();
+    _painter.dispose();
+  }
+}
+
 class _DanmakuTextCache {
   _DanmakuTextCache(this.style, this.scaler);
   final TextStyle style;
   final TextScaler scaler;
-  final _cache = <String, TextPainter>{};
+  final _cache = <String, _DanmakuGlyph>{};
 
   /// 待分帧排版的新文本（窗口加载时一次进来约 90 条）。
   ///
@@ -479,7 +503,7 @@ class _DanmakuTextCache {
     return _pending.isNotEmpty;
   }
 
-  TextPainter _obtain(String text) {
+  _DanmakuGlyph _obtain(String text) {
     final cached = _cache.remove(text);
     if (cached != null) {
       _cache[text] = cached;
@@ -491,29 +515,37 @@ class _DanmakuTextCache {
       textScaler: scaler,
       maxLines: 1,
     )..layout();
-    _cache[text] = painter;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    painter.paint(canvas, Offset.zero);
+    final picture = recorder.endRecording();
+    final glyph = _DanmakuGlyph(painter.width, picture, painter);
+    _cache[text] = glyph;
     // 一集最多缓存 6 个 30 秒窗口 × 90 条 = 540 条，旧上限 512 会在满载时
     // 反复淘汰刚排好的文本，下一次窗口加载又得重新 layout。抬到 1024。
     while (_cache.length > 1024) {
       _cache.remove(_cache.keys.first)?.dispose();
     }
-    return painter;
+    return glyph;
   }
 
   /// 绘制热路径（0.9.3）：每帧每条在屏弹幕都会走到这里，**不要再做 LRU
   /// 的 remove+put**（一帧几十次 map 改写纯属浪费）。只有未命中时才去排版
   /// 并插入；命中直接画。
   void paint(Canvas canvas, String text, Offset offset) {
-    var painter = _cache[text];
-    if (painter == null) {
-      painter = _obtain(text);
+    var glyph = _cache[text];
+    if (glyph == null) {
+      glyph = _obtain(text);
     }
-    painter.paint(canvas, offset);
+    canvas.save();
+    canvas.translate(offset.dx, offset.dy);
+    canvas.drawPicture(glyph.picture);
+    canvas.restore();
   }
 
   void dispose() {
-    for (final painter in _cache.values) {
-      painter.dispose();
+    for (final glyph in _cache.values) {
+      glyph.dispose();
     }
     _cache.clear();
   }
@@ -526,7 +558,12 @@ class _DanmakuPainter extends CustomPainter {
     required this.schedule,
     required this.text,
     required this.rowHeight,
-  }) : super(repaint: repaint);
+  }) : _maxLifetimeMs = schedule.fold(
+         0,
+         (max, flight) => math.max(max, flight.lifetimeMs),
+       ),
+       super(repaint: repaint);
+  final int _maxLifetimeMs;
   final DanmakuController controller;
   final List<DanmakuFlight> schedule;
   final _DanmakuTextCache text;
@@ -538,9 +575,24 @@ class _DanmakuPainter extends CustomPainter {
     final time = controller.timelinePositionMs;
     canvas.save();
     canvas.clipRect(Offset.zero & size);
-    for (final flight in schedule) {
+    // schedule 按 timeMs 升序（planDanmaku 已排序）：二分定位到
+    // 可能还在屏的最早一条，不再每帧全表扫描最多 540 条。
+    var lo = 0;
+    var hi = schedule.length;
+    final earliest = time - _maxLifetimeMs;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (schedule[mid].item.timeMs <= earliest) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    for (var index = lo; index < schedule.length; index++) {
+      final flight = schedule[index];
       final start = flight.item.timeMs;
-      if (time < start || time >= start + flight.lifetimeMs) continue;
+      if (start > time) break;
+      if (time >= start + flight.lifetimeMs) continue;
       final progress = (time - start) / flight.lifetimeMs;
       final x = size.width - (size.width + flight.width) * progress;
       text.paint(canvas, flight.text, Offset(x, 8 + flight.lane * rowHeight));
