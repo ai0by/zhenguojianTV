@@ -313,7 +313,8 @@ class CatalogBrowser {
         for (final source in group.sources) {
           if (onlineFilterSources.contains(source.id)) continue;
           for (final item in _library[source.id]?.values ?? const <Drama>[]) {
-            if (categoryName(item.category) == choice.category.name &&
+            if ((choice.category.local ||
+                    categoryName(item.category) == choice.category.name) &&
                 (query.isEmpty ||
                     item.title.toLowerCase().contains(query.toLowerCase()))) {
               items.putIfAbsent(item.id, () => item);

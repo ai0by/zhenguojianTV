@@ -102,6 +102,8 @@ class SourceLocalDataClearResult {
     this.snapshot = false,
     this.mediaFiles = 0,
     this.mediaBytes = 0,
+    this.coverFiles = 0,
+    this.coverBytes = 0,
     this.sourceJobs = 0,
     this.detailKeys = 0,
   });
@@ -114,6 +116,8 @@ class SourceLocalDataClearResult {
         snapshot: json['snapshot'] as bool? ?? false,
         mediaFiles: intValue(json['mediaFiles']),
         mediaBytes: intValue(json['mediaBytes']),
+        coverFiles: intValue(json['coverFiles']),
+        coverBytes: intValue(json['coverBytes']),
         sourceJobs: intValue(json['sourceJobs']),
       );
 
@@ -123,6 +127,8 @@ class SourceLocalDataClearResult {
   final bool snapshot;
   final int mediaFiles;
   final int mediaBytes;
+  final int coverFiles;
+  final int coverBytes;
   final int sourceJobs;
   final int detailKeys;
 
@@ -131,6 +137,7 @@ class SourceLocalDataClearResult {
       '剧库 $catalogKeys 项',
       '详情 $detailKeys 项',
       '预缓存 $mediaFiles 个文件',
+      '封面 $coverFiles 张',
     ];
     if (sourceJobs > 0) parts.add('任务记录 $sourceJobs 项');
     if (snapshot) parts.add('远端快照标记');
@@ -203,7 +210,7 @@ abstract class AppRepository {
   Future<PlaybackCacheUsage> setMediaCacheLimit(int bytes) async =>
       const PlaybackCacheUsage();
 
-  /// 清除某一个站源的本机数据（0.8.36）：剧库 + 详情 + 预缓存。
+  /// 清除某一个站源的本机数据：剧库 + 详情 + 预缓存 + 封面。
   ///
   /// 不碰已下载视频、历史、收藏与播放进度。不支持的环境返回零值，
   /// 由调用方决定是否提示"当前环境不支持"。
@@ -380,11 +387,11 @@ class NativeRepository extends AppRepository {
   /// 并合并同一部剧的在途请求，其余排队但不会丢。
   static const _coverConcurrency = 4;
   static const _coverQueueTimeout = Duration(seconds: 25);
-  static const _coverPathCacheLimit = 600;
+  static const _coverPathCacheLimitPerSource = 800;
   int _coverActive = 0;
   final _coverQueue = <Completer<void>>[];
   final _coverInFlight = <String, Future<String>>{};
-  final _coverPaths = <String, String>{};
+  final _coverPaths = <String, Map<String, String>>{};
 
   Future<void> _acquireCoverSlot() {
     if (_coverActive < _coverConcurrency && _coverQueue.isEmpty) {
@@ -413,13 +420,14 @@ class NativeRepository extends AppRepository {
     _coverActive--;
   }
 
-  String? _rememberedCoverPath(String key) {
-    final path = _coverPaths.remove(key);
-    if (path == null) return null;
+  String? _rememberedCoverPath(String source, String key) {
+    final paths = _coverPaths[source];
+    final path = paths?.remove(key);
+    if (paths == null || path == null) return null;
     try {
       final file = File(path);
       if (file.existsSync() && file.lengthSync() > 0) {
-        _coverPaths[key] = path;
+        paths[key] = path;
         return path;
       }
     } on FileSystemException {
@@ -428,11 +436,12 @@ class NativeRepository extends AppRepository {
     return null;
   }
 
-  void _rememberCoverPath(String key, String path) {
-    _coverPaths.remove(key);
-    _coverPaths[key] = path;
-    while (_coverPaths.length > _coverPathCacheLimit) {
-      _coverPaths.remove(_coverPaths.keys.first);
+  void _rememberCoverPath(String source, String key, String path) {
+    final paths = _coverPaths.putIfAbsent(source, () => <String, String>{});
+    paths.remove(key);
+    paths[key] = path;
+    while (paths.length > _coverPathCacheLimitPerSource) {
+      paths.remove(paths.keys.first);
     }
   }
 
@@ -630,6 +639,7 @@ class NativeRepository extends AppRepository {
     final native = SourceLocalDataClearResult.fromJson(
       await _call({'action': 'clearSourceLocalData', 'source': source}),
     );
+    _coverPaths.remove(source);
     final details = await _clearDetailCacheForSource(source);
     return SourceLocalDataClearResult(
       source: native.source,
@@ -638,6 +648,8 @@ class NativeRepository extends AppRepository {
       snapshot: native.snapshot,
       mediaFiles: native.mediaFiles,
       mediaBytes: native.mediaBytes,
+      coverFiles: native.coverFiles,
+      coverBytes: native.coverBytes,
       sourceJobs: native.sourceJobs,
       detailKeys: details,
     );
@@ -659,7 +671,7 @@ class NativeRepository extends AppRepository {
     //
     // 拆成 `preload-<集号>` 之后两路互不干扰；`cancelPreload()` 走的是
     // 前缀匹配（`_cancelReads('preload')`），照样一次全停。
-    await _read('preload-${drama.source}-${drama.id}-${episode.number}-$quality', {
+    await _read('preload-${episode.number}', {
       'action': 'preload',
       'drama': drama.toJson(),
       'chapter': episode.raw,
@@ -1143,7 +1155,7 @@ class NativeRepository extends AppRepository {
     if (pending != null) return pending;
     if (!force) {
       _authorize(drama.source);
-      final remembered = _rememberedCoverPath(key);
+      final remembered = _rememberedCoverPath(drama.source, key);
       if (remembered != null) return Future<String>.value(remembered);
     }
     final request = _coverRequest(drama, key: key, force: force);
@@ -1174,7 +1186,7 @@ class NativeRepository extends AppRepository {
       final file = result['path'] as String? ?? '';
       if (file.isEmpty) throw AppFailure('海报暂不可用');
       if (result['heic'] != true) {
-        _rememberCoverPath(key, file);
+        _rememberCoverPath(drama.source, key, file);
         return file;
       }
       final converted = await _coverDecoder.convert(
@@ -1184,7 +1196,7 @@ class NativeRepository extends AppRepository {
       );
       _authorize(drama.source);
       if (epoch != access?.profileEpoch) throw AppFailure('用户已切换，请重新操作');
-      _rememberCoverPath(key, converted);
+      _rememberCoverPath(drama.source, key, converted);
       return converted;
     } finally {
       _releaseCoverSlot();

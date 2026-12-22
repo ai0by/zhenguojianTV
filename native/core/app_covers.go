@@ -21,8 +21,9 @@ import (
 )
 
 const nativeCoverMaxBytes = 20 << 20
-const nativeCoverCacheBytes = 256 << 20
-const nativeCoverCacheEntries = 2000
+const nativeCoverCacheBytes = 128 << 20
+const nativeCoverCacheEntries = 1500
+const nativeCoverCacheGlobalBytes = 768 << 20
 const nativeCoverTTL = 30 * 24 * time.Hour
 
 type nativeCoverHTTPError struct{ status int }
@@ -54,12 +55,14 @@ func nativeCoverNeedsRepair(err error) bool {
 }
 
 type nativeCoverEntry struct {
+	source    string
 	size      int64
 	updatedAt time.Time
 	usedAt    time.Time
 }
 
 type nativeCoverCall struct {
+	source   string
 	done     chan struct{}
 	path     string
 	err      error
@@ -78,38 +81,83 @@ type nativeCoverCache struct {
 	repairSlots chan struct{}
 	repairs     map[string]*nativeCoverRepair
 	size        int64
+	sizes       map[string]int64
+	counts      map[string]int
+	generations map[string]int64
 	limit       int64
+	entryLimit  int
+	globalLimit int64
+}
+
+func nativeCoverSourceBucket(source string) string {
+	source = canonicalProviderSource(source)
+	if source == "" {
+		return "unknown"
+	}
+	var builder strings.Builder
+	for _, char := range source {
+		if char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '-' || char == '_' {
+			builder.WriteRune(char)
+		} else {
+			builder.WriteByte('_')
+		}
+	}
+	if builder.Len() == 0 {
+		return "unknown"
+	}
+	return builder.String()
+}
+
+func (cache *nativeCoverCache) sourceDirectory(source string) string {
+	return filepath.Join(cache.directory, nativeCoverSourceBucket(source))
+}
+
+func (cache *nativeCoverCache) pathFor(source, key string) string {
+	return filepath.Join(cache.sourceDirectory(source), key+".img")
 }
 
 func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverCache {
 	cache := &nativeCoverCache{
-		directory: filepath.Join(directory, "covers-v1"), downloader: downloader,
+		directory: filepath.Join(directory, "covers-v2"), downloader: downloader,
 		entries: map[string]nativeCoverEntry{}, pending: map[string]*nativeCoverCall{},
 		slots: make(chan struct{}, 6), limit: nativeCoverCacheBytes,
+		entryLimit: nativeCoverCacheEntries, globalLimit: nativeCoverCacheGlobalBytes,
+		sizes: map[string]int64{}, counts: map[string]int{}, generations: map[string]int64{},
 		repairSlots: make(chan struct{}, 1), repairs: map[string]*nativeCoverRepair{},
 	}
-	files, _ := os.ReadDir(cache.directory)
-	for _, file := range files {
-		if strings.HasPrefix(file.Name(), ".decode-") && !file.IsDir() {
-			if info, err := file.Info(); err == nil && time.Since(info.ModTime()) > time.Hour {
-				_ = os.Remove(filepath.Join(cache.directory, file.Name()))
+	_ = os.RemoveAll(filepath.Join(directory, "covers-v1"))
+	buckets, _ := os.ReadDir(cache.directory)
+	for _, bucket := range buckets {
+		if !bucket.IsDir() {
+			continue
+		}
+		source := bucket.Name()
+		files, _ := os.ReadDir(filepath.Join(cache.directory, source))
+		for _, file := range files {
+			if strings.HasPrefix(file.Name(), ".decode-") && !file.IsDir() {
+				if info, err := file.Info(); err == nil && time.Since(info.ModTime()) > time.Hour {
+					_ = os.Remove(filepath.Join(cache.directory, source, file.Name()))
+				}
 			}
+			key, valid := strings.CutSuffix(file.Name(), ".img")
+			if !valid || len(key) != 64 || file.IsDir() {
+				continue
+			}
+			if _, err := hex.DecodeString(key); err != nil {
+				continue
+			}
+			info, err := file.Info()
+			if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > nativeCoverMaxBytes {
+				continue
+			}
+			cache.entries[key] = nativeCoverEntry{source: source, size: info.Size(), updatedAt: info.ModTime(), usedAt: info.ModTime()}
+			cache.size += info.Size()
+			cache.sizes[source] += info.Size()
+			cache.counts[source]++
 		}
-		key, valid := strings.CutSuffix(file.Name(), ".img")
-		if !valid || len(key) != 64 || file.IsDir() {
-			continue
-		}
-		if _, err := hex.DecodeString(key); err != nil {
-			continue
-		}
-		info, err := file.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > nativeCoverMaxBytes {
-			continue
-		}
-		cache.entries[key] = nativeCoverEntry{size: info.Size(), updatedAt: info.ModTime(), usedAt: info.ModTime()}
-		cache.size += info.Size()
+		cache.prune("", source)
 	}
-	cache.prune("")
+	cache.pruneGlobal("")
 	return cache
 }
 
@@ -151,10 +199,11 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 	if source == "" {
 		source = sourceFromDramaID(drama.ID)
 	}
+	source = nativeCoverSourceBucket(source)
 	referer := nativeCoverReferer(cache.downloader, source, drama.Cover)
 	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer))
 	key := hex.EncodeToString(digest[:])
-	path := filepath.Join(cache.directory, key+".img")
+	path := cache.pathFor(source, key)
 	cache.mu.Lock()
 	fallback := ""
 	if entry, found := cache.entries[key]; found {
@@ -172,6 +221,8 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 		} else {
 			delete(cache.entries, key)
 			cache.size -= entry.size
+			cache.sizes[entry.source] -= entry.size
+			cache.counts[entry.source]--
 		}
 	}
 	call := cache.pending[key]
@@ -181,9 +232,9 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 			return "", errors.New("海报正在加载，请稍后重试")
 		}
 		fetchCtx, cancel := context.WithCancel(context.Background())
-		call = &nativeCoverCall{done: make(chan struct{}), cancel: cancel}
+		call = &nativeCoverCall{source: source, done: make(chan struct{}), cancel: cancel}
 		cache.pending[key] = call
-		go cache.fetch(fetchCtx, key, drama, referer, fallback, call)
+		go cache.fetch(fetchCtx, source, cache.generations[source], key, drama, referer, fallback, call)
 	}
 	call.waiters++
 	cache.mu.Unlock()
@@ -204,7 +255,7 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 	}
 }
 
-func (cache *nativeCoverCache) fetch(fetchCtx context.Context, key string, drama nativeDrama, referer, fallback string, call *nativeCoverCall) {
+func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, generation int64, key string, drama nativeDrama, referer, fallback string, call *nativeCoverCall) {
 	var data []byte
 	var err error
 	queueCtx, queueCancel := context.WithTimeout(fetchCtx, 15*time.Second)
@@ -236,17 +287,24 @@ func (cache *nativeCoverCache) fetch(fetchCtx context.Context, key string, drama
 		queueCancel()
 		err = queueCtx.Err()
 	}
-	path := filepath.Join(cache.directory, key+".img")
+	path := cache.pathFor(source, key)
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	if err == nil {
 		err = writeNativeCacheFile(path, data)
 		if err == nil {
-			cache.size -= cache.entries[key].size
+			if old, found := cache.entries[key]; found {
+				cache.size -= old.size
+				cache.sizes[old.source] -= old.size
+				cache.counts[old.source]--
+			}
 			now := time.Now()
-			cache.entries[key] = nativeCoverEntry{size: int64(len(data)), updatedAt: now, usedAt: now}
+			cache.entries[key] = nativeCoverEntry{source: source, size: int64(len(data)), updatedAt: now, usedAt: now}
 			cache.size += int64(len(data))
-			cache.prune(key)
+			cache.sizes[source] += int64(len(data))
+			cache.counts[source]++
+			cache.prune(key, source)
+			cache.pruneGlobal(key)
 			call.path = path
 		}
 	}
@@ -367,8 +425,40 @@ func nativeIsCoverImage(data []byte) bool {
 	return false
 }
 
-func (cache *nativeCoverCache) prune(keep string) {
-	if cache.size <= cache.limit && len(cache.entries) <= nativeCoverCacheEntries {
+func (cache *nativeCoverCache) removeEntry(key string) {
+	entry, found := cache.entries[key]
+	if !found {
+		return
+	}
+	if err := os.Remove(cache.pathFor(entry.source, key)); err == nil || errors.Is(err, os.ErrNotExist) {
+		cache.size -= entry.size
+		cache.sizes[entry.source] -= entry.size
+		cache.counts[entry.source]--
+		delete(cache.entries, key)
+	}
+}
+
+func (cache *nativeCoverCache) prune(keep, source string) {
+	if cache.sizes[source] <= cache.limit && cache.counts[source] <= cache.entryLimit {
+		return
+	}
+	keys := make([]string, 0, cache.counts[source])
+	for key, entry := range cache.entries {
+		if key != keep && entry.source == source {
+			keys = append(keys, key)
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool { return cache.entries[keys[i]].usedAt.Before(cache.entries[keys[j]].usedAt) })
+	for _, key := range keys {
+		if cache.sizes[source] <= cache.limit && cache.counts[source] <= cache.entryLimit {
+			break
+		}
+		cache.removeEntry(key)
+	}
+}
+
+func (cache *nativeCoverCache) pruneGlobal(keep string) {
+	if cache.size <= cache.globalLimit {
 		return
 	}
 	keys := make([]string, 0, len(cache.entries))
@@ -379,12 +469,38 @@ func (cache *nativeCoverCache) prune(keep string) {
 	}
 	sort.Slice(keys, func(i, j int) bool { return cache.entries[keys[i]].usedAt.Before(cache.entries[keys[j]].usedAt) })
 	for _, key := range keys {
-		if cache.size <= cache.limit && len(cache.entries) <= nativeCoverCacheEntries {
+		if cache.size <= cache.globalLimit {
 			break
 		}
-		if err := os.Remove(filepath.Join(cache.directory, key+".img")); err == nil || errors.Is(err, os.ErrNotExist) {
-			cache.size -= cache.entries[key].size
+		cache.removeEntry(key)
+	}
+}
+
+func (cache *nativeCoverCache) clearSource(source string) (int, int64) {
+	source = nativeCoverSourceBucket(source)
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	cache.generations[source]++
+	for _, call := range cache.pending {
+		if call.source == source && call.cancel != nil {
+			call.cancel()
+		}
+	}
+	for id, repair := range cache.repairs {
+		if repair.source == source {
+			delete(cache.repairs, id)
+		}
+	}
+	files := cache.counts[source]
+	bytes := cache.sizes[source]
+	for key, entry := range cache.entries {
+		if entry.source == source {
 			delete(cache.entries, key)
 		}
 	}
+	cache.size -= bytes
+	delete(cache.sizes, source)
+	delete(cache.counts, source)
+	_ = os.RemoveAll(cache.sourceDirectory(source))
+	return files, bytes
 }

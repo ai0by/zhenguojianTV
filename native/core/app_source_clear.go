@@ -15,12 +15,13 @@ import (
 //   - catalog-snapshot.json 里"该站已灌过快照"的标记，否则用户点同步时
 //     原生会认为同版本已覆盖而直接跳过；
 //   - media-v1/ 里 meta.source 指向该站的预缓存分片；
+//   - covers-v2/<source>/ 里该站的封面缓存；
 //   - Dart 侧 detail_cache 由 core_bridge 同步清（见 clearSourceLocalData）。
 //
 // 刻意不清：
 //   - 下载目录里的视频文件；
 //   - 历史 / 收藏 / 播放进度（LocalStore 的用户记录）；
-//   - 封面缓存（体积小且与 URL 绑定，清了反而要重新抓）。
+//   - 其他站源的封面缓存。
 type nativeSourceClearSummary struct {
 	Source       string `json:"source"`
 	CatalogKeys  int    `json:"catalogKeys"`
@@ -28,6 +29,8 @@ type nativeSourceClearSummary struct {
 	Snapshot     bool   `json:"snapshot"`
 	MediaFiles   int    `json:"mediaFiles"`
 	MediaBytes   int64  `json:"mediaBytes"`
+	CoverFiles   int    `json:"coverFiles"`
+	CoverBytes   int64  `json:"coverBytes"`
 	SourceJobs   int    `json:"sourceJobs"`
 }
 
@@ -93,5 +96,8 @@ func (engine *nativeEngine) clearSourceLocalData(source string) nativeSourceClea
 	}
 
 	result.MediaFiles, result.MediaBytes = engine.mediaCache().clearSource(target)
+	if engine.covers != nil {
+		result.CoverFiles, result.CoverBytes = engine.covers.clearSource(target)
+	}
 	return result
 }

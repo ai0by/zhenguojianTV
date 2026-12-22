@@ -188,14 +188,3 @@ func TestSenlinBoundedLocalCatalogCacheLRUAndFallback(t *testing.T) {
 		t.Fatalf("森林条目不应吸入本地剧库 changed=%d err=%v", changed, err)
 	}
 }
-
-func TestSnapshotBaseBucketNotPruned(t *testing.T) {
-	engine := &nativeEngine{catalogs: map[string][]nativeDrama{}, catalogStates: map[string]nativeCatalogState{}}
-	items := make([]nativeDrama, 1500)
-	for i := range items { items[i] = nativeDrama{ID: fmt.Sprintf("heitao:%d", i), Source: sourceHeitao, Title: "示例"} }
-	engine.catalogs[sourceHeitao] = items
-	engine.pruneLocalCatalogCacheLocked()
-	if len(engine.catalogs[sourceHeitao]) != 1500 { t.Fatalf("黑桃快照基础桶被截断 %d", len(engine.catalogs[sourceHeitao])) }
-	if maccmsFallbackAllowed(sourceHeitao, nativeDrama{Title: "示例", Category: "校园爱情"}) { t.Fatal("排除类不应兜底") }
-	if ai2048VideoCategoryAllowed(20) || ai2048VideoCategoryAllowed(29) || !ai2048VideoCategoryAllowed(27) { t.Fatal("2048白名单错误") }
-}

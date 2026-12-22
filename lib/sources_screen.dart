@@ -449,7 +449,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
           (status?.unknownVip ?? 0) > 0,
         ),
       ('checkCatalog', '仅检测目录', true),
-      ('clearLocal', '清除本机数据（剧库 / 详情 / 预缓存）', true),
+      ('clearLocal', '清除本机数据（剧库 / 详情 / 预缓存 / 封面）', true),
     ];
     final picked = await showDialog<String>(
       context: context,
@@ -485,7 +485,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
       context,
       title: '清除「${source.name}」本机数据？',
       message:
-          '会删除这一站的剧库缓存、详情缓存和播放预缓存，已下载视频与观看记录保留。'
+          '会删除这一站的剧库缓存、详情缓存、播放预缓存和封面缓存，已下载视频与观看记录保留。'
           '清完后需要重新联网加载。',
       confirmLabel: '清除',
     );

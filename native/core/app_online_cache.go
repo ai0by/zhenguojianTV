@@ -72,18 +72,13 @@ func (engine *nativeEngine) pruneBoundedSourceLocked(source string) bool {
 				changed = true
 			}
 		}
-		// 快照基础桶（黑桃/2048 全量目录）豁免 400 上限，否则同步灌入后
-		// 立即被截断、健康判定又反复重下。在线分类桶仍封顶。
-		snapshotBase := key == source && (source == sourceHeitao || source == sourceAI2048)
-		if !snapshotBase && len(items) > localCatalogBucketCap {
+		if len(items) > localCatalogBucketCap {
 			items = items[:localCatalogBucketCap]
 			engine.catalogs[key] = items
 			changed = true
 		}
 		keys = append(keys, key)
-		if !snapshotBase {
-			total += len(items)
-		}
+		total += len(items)
 	}
 	if total <= localCatalogSourceCap {
 		return changed
@@ -98,9 +93,6 @@ func (engine *nativeEngine) pruneBoundedSourceLocked(source string) bool {
 	for _, key := range keys {
 		if total <= localCatalogSourceCap {
 			break
-		}
-		if key == source && (source == sourceHeitao || source == sourceAI2048) {
-			continue // 快照基础桶不参与总量淘汰
 		}
 		total -= len(engine.catalogs[key])
 		delete(engine.catalogs, key)

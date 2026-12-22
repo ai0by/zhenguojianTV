@@ -184,9 +184,47 @@ func TestNativeCoverRedirectAndBoundedDiskCache(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	files, err := os.ReadDir(engine.covers.directory)
-	if err != nil || len(files) != 2 || engine.covers.size > engine.covers.limit || calls.Load() != 4 {
+	files, err := os.ReadDir(engine.covers.sourceDirectory(sourceHuangguoAI))
+	if err != nil || len(files) != 2 || engine.covers.sizes[sourceHuangguoAI] > engine.covers.limit || calls.Load() != 4 {
 		t.Fatal("disk cache did not enforce its limit", err, len(files), engine.covers.size, calls.Load())
+	}
+}
+
+func TestNativeCoverCachePerSourceLRUAndClear(t *testing.T) {
+	plain, _ := syntheticNativeCover(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(plain) }))
+	defer upstream.Close()
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.covers.limit = int64(len(plain) * 2)
+	paths := map[string]string{}
+	for _, item := range []struct{ source, path string }{
+		{sourceChangzhang, "/cz1"}, {sourceChangzhang, "/cz2"}, {sourceHongguo, "/hg1"},
+		{sourceChangzhang, "/cz3"},
+	} {
+		path, err := engine.covers.load(context.Background(), nativeDrama{Source: item.source, Cover: upstream.URL + item.path}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths[item.path] = path
+	}
+	if _, err := os.Stat(paths["/hg1"]); err != nil {
+		t.Fatal("changzhang eviction touched hongguo cover", err)
+	}
+	if engine.covers.counts[sourceChangzhang] != 2 || engine.covers.counts[sourceHongguo] != 1 {
+		t.Fatalf("per-source counts = %v", engine.covers.counts)
+	}
+	summary := engine.clearSourceLocalData(sourceChangzhang)
+	if summary.CoverFiles != 2 || summary.CoverBytes != int64(len(plain)*2) {
+		t.Fatalf("cover clear summary = %+v", summary)
+	}
+	if _, err := os.Stat(engine.covers.sourceDirectory(sourceChangzhang)); !os.IsNotExist(err) {
+		t.Fatal("changzhang cover directory survived clear", err)
+	}
+	if _, err := os.Stat(paths["/hg1"]); err != nil {
+		t.Fatal("clear touched hongguo cover", err)
 	}
 }
 

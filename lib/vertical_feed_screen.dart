@@ -2069,11 +2069,6 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
   /// 上次刷新全屏层的时间，用于节流（0.3.1）。
   DateTime _lastFullscreenRefresh = DateTime.fromMillisecondsSinceEpoch(0);
 
-  /// 上次评估预载的时间（弹幕卡顿修复）：五条播放器流每条事件都跑
-  /// `_syncPreload` 是重复劳动，节流到最多 1 次/秒；暂停/缓冲时
-  /// 仍立即评估，保证预缓存及时让路。
-  DateTime _lastPreloadSync = DateTime.fromMillisecondsSinceEpoch(0);
-
   /// 播放器操作串行队列（0.3.1 性能修复）。
   ///
   /// 与旧播放器 `player_screen.dart` 的 `_serialize` 语义一致：
@@ -2740,27 +2735,15 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     if (duration <= 0 || position < 1200) {
       return;
     }
-    // 弱网保护（0.5.0，0.6.9 放宽阈值）。
-    //
-    // 背景：用户实测"开 VPN 就卡"。视频请求经系统代理绕道节点
-    // （见 `native/core/proxy_system.go`），带宽与稳定性都不如直连。
-    // 原阈值 30 秒过于保守：**用户长期挂 VPN 时缓冲余量经常不到 30 秒**，
-    // 于是预载被永久暂停 —— 这正是"感觉完全没有预加载"的主因之一
-    // （用户已确认"平时开着 VPN 用"）。
-    //
-    // 现在放宽到 8 秒：只在缓冲**真的快见底**时才让路给当前播放，
-    // 正常挂 VPN 也能启动预载。
-    // 缓冲余量 = 已缓冲绝对时间戳 - 当前位置（见 playbackBufferMarginMs）。
-    final bufferMargin = playbackBufferMarginMs(
-      bufferedMs: state.buffer.inMilliseconds,
-      positionMs: position,
-    );
-    if (shouldPausePreloadForBuffer(bufferMargin)) {
-      _preloader.pause();
-      // 0.8.13：缓冲不足 8 秒时同样让路（预缓存不抢带宽）。
-      _preloader.pausePrecache();
-      return;
-    }
+    // 回退（rc.15 后用户实测切集转圈）：**邻居预载与整集预缓存
+    // 不再按缓冲余量设门槛**。播放器 cache-secs/readahead 只有
+    // 10 秒，缓冲余量常态就在 8 秒上下甚至更低；rc.15 用
+    // 「余量 <8 秒 pause()」会把刚 _primeNeighbours 启动的在途
+    // 预载反复取消（pause 会作废槽代次），「余量 ≥12 秒才启动
+    // 预缓存」则几乎永不成立 —— 切集时什么都没备好，只能现解析
+    // 转圈。恢复 rc.14 的有效行为：开播满 1.2 秒即预载+预缓存，
+    // 只在真正 buffering/暂停时让路（见上方分支）。整集预缓存
+    // 仍有原生侧 600KB/s 分块限速，不会全速抢出口。
     // 0.8.15：**上一集也要预载**。
     //
     // 用户反馈"切上一集明显比切下一集卡"。以前预载只有"下一集"一个槽，
@@ -2778,12 +2761,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     // 「连播本剧」优先：还有下一集就预缓存后面几集。
     if ((widget.autoNextEpisode || !widget.autoNextDramaEnabled) &&
         _episodeIndex + 1 < detail.episodes.length) {
-      // 整集预缓存延后到缓冲健康（≥12 秒）才启动，避免起播/切集后
-      // 后台下载与当前集抢带宽造成偶发丢帧；邻居预载（解析+预热）
-      // 不受影响，切集速度不降。缓冲未知（0）时不拦。
-      if (shouldStartPrecacheForBuffer(bufferMargin)) {
-        _schedulePrecache(detail);
-      }
+      _schedulePrecache(detail);
       return;
     }
     // 「连播下一部」：预载下一部剧的第 1 集。
@@ -3107,15 +3085,9 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
           // 这里每秒会进来好几次，内部用 `_pipPlaying` 挡掉重复调用。
           _syncPictureInPicturePlayback(player.state.playing);
           // 预载（0.2.31）：位置/缓冲变化时评估是否需要提前准备下一集/下一部。
-          // 节流 1 次/秒；暂停/缓冲立即评估以便预缓存让路。
-          final now = DateTime.now();
-          if (!player.state.playing ||
-              player.state.buffering ||
-              now.difference(_lastPreloadSync) >=
-                  const Duration(seconds: 1)) {
-            _lastPreloadSync = now;
-            _syncPreload();
-          }
+          // 不节流（rc.15 的 1 次/秒节流已回退）：开播 1.2 秒门槛
+          // 一到就要立刻启动邻居预载，晚 1 秒切集就可能没备好。
+          _syncPreload();
           // 局域网推送（0.6.4）：**位置推进后**才回报握手。
           //
           // 这是握手的关键钩子：`acknowledge` 的判定要求
@@ -4260,7 +4232,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
           await widget.repository.detail(widget.drama);
       // 0.3.5：除代次外还要确认播放器实例没被替换/释放
       // （滑走页面会释放播放器，此时继续加载就是在操作已释放的实例）。
-      if (!_attemptAlive(player) || generation != _generation) return;
+      if (!_attemptAlive(player)) return;
       if (detail.episodes.isEmpty) {
         throw AppFailure('该剧暂无可用剧集');
       }
@@ -4349,8 +4321,8 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
           quality: _quality,
         );
       }
-      if (!_attemptAlive(player) || generation != _generation) {
-        // 页面已不可用/已被更新切集取代：释放会话，避免覆盖新计划。
+      if (!_attemptAlive(player)) {
+        // 页面已不可用：把刚解析出来的会话还回去，避免会话泄漏。
         unawaited(widget.repository.release(plan.session));
         return;
       }
@@ -4363,7 +4335,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       // 0.8.19：拆成"静态属性（每个播放器实例一次）"与"逐集属性（解密密钥）"，
       // 见 [_configurePlayer]。
       await _serialize(() => _configurePlayer(player, plan));
-      if (!_attemptAlive(player) || generation != _generation) return;
+      if (!_attemptAlive(player)) return;
       _detail = detail;
       _plan = plan;
       // 记住这一集现在用的是哪份计划（下次换集时按这个集号存进缓存）。
@@ -4382,7 +4354,6 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       // 0.7.5：该快照现在只用于决定**竖屏**是否显示控件（全屏用 `_autoAdvancing`）。
       // 0.7.3（XQ-0107）：移动网络下不自动播放（除非开关开启或本次已手动播过）。
       _autoPlayBlocked = await _resolveAutoPlayBlocked();
-      if (generation != _generation) return;
       await _openMedia(
         player,
         plan,
@@ -4391,9 +4362,9 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       );
       // 0.3.5：open 之后再次确认播放器仍然有效
       // （用户可能在加载中滑走页面，此时播放器已被释放）。
-      if (!_attemptAlive(player) || generation != _generation) return;
+      if (!_attemptAlive(player)) return;
       await _interactions?.applySpeed();
-      if (!_attemptAlive(player) || generation != _generation) return;
+      if (!_attemptAlive(player)) return;
       if (previous != null && previous.session != plan.session) {
         if (discardCached) {
           // 0.8.30：重试 / 切备用线路时 previous 正是那份播不了的计划。
@@ -5143,18 +5114,12 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
 
   Future<void> _setQuality(int value) async {
     if (_closed || value == _quality) return;
-    _resumeFrom = _player?.state.position ?? Duration.zero;
-    final wasPaused = _userPaused;
     _quality = value;
     await widget.store.setPlaybackPreferences(
       widget.store.playbackPreferences.copyWith(quality: value),
     );
     _ready = false;
     await _prepare(force: true);
-    if (wasPaused && !_closed) {
-      _userPaused = true;
-      await _player?.pause();
-    }
   }
 
   /// 打开倍速 / 清晰度 / 选集弹窗。

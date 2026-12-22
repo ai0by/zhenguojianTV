@@ -24,26 +24,6 @@ import 'models.dart';
 /// 现在两个方向都提前准备好，切上一集也是零网络。
 ///
 /// 预缓存仍是**串行**的：一次只处理一集，避免和正在播放的流抢带宽。
-/// 缓冲余量（毫秒）：已缓冲到的**绝对时间戳**减当前播放位置。
-///
-/// `PlayerState.buffer` 是"缓冲到了第几毫秒"，不是"还剩多少毫秒"。
-/// 旧代码直接拿它和 8000/12000 比，播放位置一过 12 秒两个门槛
-/// 恒真/恒假，整集预缓存实际上无条件全速在跑、从不让路 ——
-/// 这是开弹幕偶发画面卡（声音进度正常）的主因之一。
-/// buffer 未知（0）返回 -1，调用方按"不拦"处理。
-int playbackBufferMarginMs({required int bufferedMs, required int positionMs}) {
-  if (bufferedMs <= 0) return -1;
-  final margin = bufferedMs - positionMs;
-  return margin < 0 ? 0 : margin;
-}
-
-/// 缓冲余量不足 8 秒：预载与预缓存都让路给当前播放。
-bool shouldPausePreloadForBuffer(int marginMs) => marginMs >= 0 && marginMs < 8000;
-
-/// 整集预缓存只在缓冲余量 ≥12 秒（或未知）时启动，与 8 秒暂停
-/// 之间留迟滞带，避免在门槛附近反复启停。
-bool shouldStartPrecacheForBuffer(int marginMs) => marginMs < 0 || marginMs >= 12000;
-
 class PlaybackPreloader extends ChangeNotifier {
   PlaybackPreloader(this.repository, {DateTime Function()? now})
     : _now = now ?? DateTime.now;

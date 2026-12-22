@@ -12,6 +12,7 @@ import (
 type nativeCoverNetworkKey struct{}
 
 type nativeCoverRepair struct {
+	source  string
 	done    chan struct{}
 	address string
 	err     error
@@ -65,7 +66,7 @@ func (cache *nativeCoverCache) repair(ctx context.Context, drama nativeDrama, fo
 			return "", errors.New("海报正在加载，请稍后重试")
 		}
 	}
-	call := &nativeCoverRepair{done: make(chan struct{})}
+	call := &nativeCoverRepair{source: nativeCoverSourceBucket(drama.Source), done: make(chan struct{})}
 	cache.repairs[drama.ID] = call
 	cache.mu.Unlock()
 	work, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -162,6 +163,7 @@ func (engine *nativeEngine) prepareCover(ctx context.Context, drama nativeDrama)
 	if err != nil {
 		return nil, err
 	}
+	_ = os.MkdirAll(engine.covers.directory, 0o755)
 	output, err := os.CreateTemp(engine.covers.directory, ".decode-*.hevc")
 	if err != nil {
 		return nil, err
