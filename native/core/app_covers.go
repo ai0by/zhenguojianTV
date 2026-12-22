@@ -161,7 +161,7 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 	}
 	call := cache.pending[key]
 	if call == nil {
-		if len(cache.pending) >= 256 {
+		if len(cache.pending) >= 512 {
 			cache.mu.Unlock()
 			return "", errors.New("海报正在加载，请稍后重试")
 		}

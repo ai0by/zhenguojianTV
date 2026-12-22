@@ -68,10 +68,13 @@ class CatalogBrowser {
   }
 
   void _remember(String source, Iterable<Drama> items) {
-    // 森林在线筛选：条目只留在当前会话列表里，不进 Dart 本地剧库，
-    // 避免本地筛选 / 搜索池拿它冒充在线结果（原生层有界目录缓存
-    // 不受影响，只作秒开与断网兜底）。
-    if (onlineFilterSources.contains(source)) return;
+    // 0.9.4：在线筛选站源（森林/155/奶香香/厂长）的条目同样要进本地剧库。
+    //
+    // 首页舞台（轮播 / 分类入口 / 图文混排）只读 `_library`，以前这里对
+    // 在线筛选源直接 return，切到这几个源后 `_library` 恒空 → 分类计数、
+    // 分类卡片、轮播候选池全是空的，舞台永远建不出来。筛选仍然走在线接口：
+    // `_buildChoices` 不为这些源生成 `local:` 分类，`snapshot()` 也不把本地
+    // 条目混进在线结果，缓存只用于首屏与舞台展示。
     final library = _library.putIfAbsent(source, () => {});
     for (final drama in items) {
       if (drama.source == source) {

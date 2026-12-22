@@ -80,7 +80,10 @@ func (cache *nativeCoverCache) repair(ctx context.Context, drama nativeDrama, fo
 		err = work.Err()
 	}
 	cache.mu.Lock()
-	call.address, call.err, call.retryAt = address, err, time.Now().Add(5*time.Minute)
+	// 0.9.4：修复失败后的冷却从 5 分钟缩到 30 秒。5 分钟太长——瞬时网络失败
+	// 之后前端自动重试（1.5s/3s/6s）全被冷却挡回旧错误，用户只能重启 App
+	// 等内存里的 repairs 清空，表现就是「图片不加载，重启就正常」。
+	call.address, call.err, call.retryAt = address, err, time.Now().Add(30*time.Second)
 	close(call.done)
 	cache.mu.Unlock()
 	return address, err

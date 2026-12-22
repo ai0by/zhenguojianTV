@@ -156,6 +156,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Drama> _featured = const [];
   bool _stageBuilt = false;
 
+  /// 0.9.4：本地剧库（当前站源组、过滤 VIP 后）是否已经攒够一屏舞台的内容。
+  /// 只在 `_ensureStage` 里按当次剧库重算；库太薄（< `_minSectionItems` 部）时
+  /// 不强行亮舞台，保持紧凑首页布局（首屏海报靠上）。
+  bool _stageReady = false;
+
   /// 上一次挑中的分类名。VIP 过滤开关变化时按这份清单重算，不重新随机——
   /// 换个开关就换一批分类会显得页面在乱跳。
   List<String> _stageNames = const [];
@@ -415,7 +420,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _search.text.trim().isEmpty &&
       _category.isEmpty &&
       // 0.9.2：单分类站源没有分类模块，但轮播仍要展示；多分类站源沿用
-      // 旧口径（分类卡没建起来就不亮舞台，避免只有轮播的半成品）。
+      // 旧口径（分类卡没建起来就不亮舞台，避免只有轮播的半成品）。0.9.4
+      // 的兜底是让「剧库够一屏但每类凑不满 4 部」时也建出分类卡（见
+      // `_ensureStage`），而不是让没分类的剧库只亮一个轮播。
       (_categoryCards.isNotEmpty ||
           (!_hasCategoryChoice && _billboard.isNotEmpty));
 
@@ -434,6 +441,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // 0.9.0：多选站源不建舞台（无轮播、无分类入口），直接清空即可。
     if (_multiView) {
       _stageBuilt = true;
+      _stageReady = false;
       if (_billboard.isNotEmpty || _categoryCards.isNotEmpty) {
         setState(() {
           _billboard = const [];
@@ -472,6 +480,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (seenNames.add(entry.name)) available.add(entry);
     }
     _stageBuilt = true;
+    _stageReady =
+        _browser
+            .cachedLibrary([for (final source in _group.sources) source.id])
+            .where(_dramaVisible)
+            .length >=
+        _minSectionItems;
 
     // 0.9.2：站源只有一个分类时不展示首页分类模块，只留轮播（+ 图文混排）。
     final showShelf = _hasCategoryChoice;
@@ -566,6 +580,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             items: items,
           ),
         );
+      }
+      // 0.9.4：缓存薄（每个分类只有 1–3 部）时上面一个都凑不够 4 部，分类卡
+      // 会全被跳过 → 整个舞台不显示（切到新站源/刚缓存几页时必现）。这里兜
+      // 底：剧库整体够一屏内容（`_stageReady`）时，只要分类里确实有货就上卡，
+      // 数量少也总比空舞台强；剧库只有一两部时保持紧凑布局，不亮空舞台。
+      if (cards.isEmpty && _stageReady) {
+        for (final name in _stageNames) {
+          final items = _browser.sectionItems(
+            _group,
+            name,
+            limit: _minSectionItems,
+            where: _dramaVisible,
+          );
+          if (items.isEmpty) continue;
+          cards.add(
+            DiscoverCategory(
+              id: byName[name]!.id,
+              name: name,
+              count: counts[name] ?? items.length,
+              items: items,
+            ),
+          );
+        }
       }
     }
 
@@ -675,7 +712,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   ///
   /// [rotate] 为真表示用户按了「换一批」：轮播窗口往后挪一批，其余不变。
   void _refreshStage({bool rotate = false}) {
-    if (_categoryCards.isEmpty && _billboard.isEmpty) return;
+    // 0.9.4：舞台为空时也要重建。以前这里直接 return，切源后舞台没建出来
+    // 的话，刷新 / 自动更新落地都救不回来。
     if (rotate) _billboardOffset += _billboardSize;
     _stageBuilt = false;
     _ensureStage(allowLocal: true);
@@ -708,6 +746,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() {
       _stageBuilt = false;
+      _stageReady = false;
       _stageNames = const [];
       _billboard = const [];
       _billboardOffset = 0;
@@ -1105,6 +1144,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _pinyinPool = const [];
       // 换了一批站源 = 换了一套分类与舞台，全部重建。
       _stageBuilt = false;
+      _stageReady = false;
       _stageNames = const [];
       _billboard = const [];
       _billboardOffset = 0;
@@ -1629,10 +1669,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
     final drama = widget.repository.catalogUpdates.latest;
-    if (!mounted || drama == null || !widget.store.allowsSource(drama.source)) {
+    if (!mounted || drama == null) {
       return;
     }
+    // 0.9.4：剧库更新不受当前站源限制。之前先判 allowsSource，切到别的站源
+    // 时收到的封面/资料更新被整条丢掉，切回去还是旧封面（旧地址可能已失效，
+    // 图片就一直不加载）。
     _browser.updateDrama(drama);
+    if (!widget.store.allowsSource(drama.source)) return;
     setState(() {
       _items = [
         for (final item in _items)
@@ -1725,6 +1769,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // 已经有舞台时是空操作）。
       if (_categoryCards.isEmpty && query.isEmpty) {
         _stageBuilt = false;
+        // 这里刻意不传 allowLocal：分类菜单还没回来时先别建舞台，否则会把
+        // `local:` 钉成最终 id（点分类会退化成整库第一页）。菜单回来（或
+        // 失败收尾）后 `_loadCategories` 会用 `allowLocal: true` 补建。
         _ensureStage();
       }
     }
@@ -1804,6 +1851,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _pinyinPool = const [];
       // 换站源 = 换了一套分类，舞台必须重建（0.8.38）。
       _stageBuilt = false;
+      _stageReady = false;
       _stageNames = const [];
       _billboard = const [];
       _billboardOffset = 0;

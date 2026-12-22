@@ -186,9 +186,25 @@ func boundedItemMatchesCategory(source, category string, item nativeDrama) bool 
 			return false
 		}
 		for _, entry := range profile.categories {
-			if entry.ID == typeID {
-				return item.Category == entry.Name
+			if entry.ID != typeID {
+				continue
 			}
+			if item.Category == entry.Name {
+				return true
+			}
+			// 厂长登记了父分类（1 电影片 / 2 连续剧 …），按父类筛选时站方
+			// 返回的条目 Category 是子分类名（动作片 / 国产剧 …），按实测
+			// 父子归属表判断。
+			if canonicalProviderSource(source) == sourceChangzhang {
+				if children := changzhangParentTypes[typeID]; children != nil {
+					for _, child := range profile.categories {
+						if children[child.ID] && item.Category == child.Name {
+							return true
+						}
+					}
+				}
+			}
+			return false
 		}
 		return false
 	case sourceAI2048:

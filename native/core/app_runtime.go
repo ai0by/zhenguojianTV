@@ -1113,6 +1113,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 			for index := range chapters {
 				chapters[index].Source = source
 				chapters[index].Referer = maccmsAPIProfiles[source].siteBase + "/"
+				chapters[index].VideoURL = rewriteMaccmsAPIMediaHost(source, chapters[index].VideoURL)
 			}
 			err = nil
 		}

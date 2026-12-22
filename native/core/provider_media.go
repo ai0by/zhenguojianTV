@@ -153,16 +153,23 @@ func providerSourceForURL(raw string) string {
 		host == "slapibf.com" || host == "beiyong.slapibf.com":
 		return sourceSenlin
 	case host == "155api.com" || host == "www.155api.com" || host == "155zy.com" ||
-		strings.HasPrefix(host, "155zy") && strings.HasSuffix(host, ".com"):
+		strings.HasPrefix(host, "155zy") && strings.HasSuffix(host, ".com") ||
+		// 155 播放 CDN（2026-12 实测直连 200）：*.v155p.com，封面改写后也走这里。
+		host == "v155p.com" || strings.HasSuffix(host, ".v155p.com"):
 		return source155
-	case strings.HasPrefix(host, "naixxzy") && (strings.HasSuffix(host, ".com") || strings.HasSuffix(host, ".cc")):
+	case strings.HasPrefix(host, "naixxzy") && (strings.HasSuffix(host, ".com") || strings.HasSuffix(host, ".cc")) ||
+		// 奶香香媒体域名（2026-12 实测直连可用）：播放 vostrely.com、封面 guzwiayz.com。
+		host == "vostrely.com" || strings.HasSuffix(host, ".vostrely.com") ||
+		host == "guzwiayz.com" || strings.HasSuffix(host, ".guzwiayz.com"):
 		return sourceNaixx
 	case host == "changzhang.tv" || host == "www.changzhang.tv" || host == "api.changzhang.tv" ||
 		host == "changzhang.one" || host == "www.changzhang.one":
 		return sourceChangzhang
 	case host == "heitaodj.com" || host == "www.heitaodj.com" || host == "zy.heitaodj.com" ||
 		host == "ys.heitaodj.com" ||
-		(strings.HasPrefix(host, "heitaodj") && strings.HasSuffix(host, ".com")):
+		(strings.HasPrefix(host, "heitaodj") && strings.HasSuffix(host, ".com")) ||
+		// 黑桃换域（2026-12）：接口 zy.djqiepian.app、媒体 play.djqiepian.app。
+		host == "djqiepian.app" || strings.HasSuffix(host, ".djqiepian.app"):
 		return sourceHeitao
 	case host == "relang66.com" || host == "www.relang66.com" ||
 		strings.HasSuffix(host, ".bcumrxvb.cc") || strings.HasSuffix(host, ".hukznunz.cc") ||
@@ -275,6 +282,11 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 		}
 	}
 	media := providerMedia{URL: chapter.VideoURL, Referer: firstNonEmpty(chapter.Referer, d.providerBaseURL(chapter.Source)+"/")}
+	// 黑桃等站方返回的媒体域名不可直连、同源另一子域可达（vod→play），
+	// 起播前统一改写主机；旧任务/旧缓存里存的地址也一并纠正。
+	if _, found := maccmsAPIProfiles[chapter.Source]; found {
+		media.URL = rewriteMaccmsAPIMediaHost(chapter.Source, media.URL)
+	}
 	if chapter.Source == sourceYeguo && strings.HasPrefix(chapter.VideoURL, "yeguo-play://") {
 		var err error
 		media, err = d.resolveYeguoPlayback(ctx, task)

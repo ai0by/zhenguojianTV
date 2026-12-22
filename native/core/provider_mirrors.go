@@ -124,7 +124,18 @@ func resetProviderMirrorCaches() {
 func validProviderMirrorOrigin(raw string) string {
 	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
+		return ""
+	}
+	// 反代模板 `https://proxy.example/?url={url}`：允许作为镜像条目登记
+	// （155 接口域名全被阻断，靠公共反代取数据；远程配置可热更新替换）。
+	if parsed.RawQuery == "url={url}" && (parsed.Path == "" || parsed.Path == "/") {
+		if len(parsed.Host) > 253 {
+			return ""
+		}
+		return parsed.Scheme + "://" + parsed.Host + "/?url={url}"
+	}
+	if parsed.RawQuery != "" {
 		return ""
 	}
 	if parsed.Path != "" && parsed.Path != "/" {
@@ -335,6 +346,10 @@ func (d *Downloader) providerURLCandidatesDynamic(ctx context.Context, rawURL st
 		result = append(result, candidate)
 	}
 	for _, origin := range origins {
+		// 反代模板只给 maccms 接口请求用，不能拿来做媒体域名 rehost。
+		if strings.Contains(origin, "{url}") {
+			continue
+		}
 		add(rehostProviderURL(parsed, origin))
 	}
 	for _, candidate := range fixed {

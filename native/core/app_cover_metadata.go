@@ -99,7 +99,11 @@ func (d *Downloader) nativeCoverAddress(ctx context.Context, drama nativeDrama) 
 			if !profile.allowedCategory(int(row.TypeID)) {
 				return "", errors.New("该内容不在本站源收录范围内")
 			}
-			return providerCoverAddress(row.Pic, profile.siteBase+"/"), nil
+			playURL := ""
+			if chapters := parseMaccmsAPIPlayURL(row.PlayURL); len(chapters) > 0 {
+				playURL = chapters[0].VideoURL
+			}
+			return rewriteMaccmsAPICoverHost(source, providerCoverAddress(row.Pic, profile.siteBase+"/"), playURL), nil
 		}
 		return "", errors.New("森林资源详情未返回该剧集，可能已下架")
 	}

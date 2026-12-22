@@ -199,6 +199,9 @@ def load_sources() -> dict:
 
 
 def probe_source(source: str, origins: list, include_candidates: bool, opener=None) -> dict:
+    # 反代模板（`https://proxy/?url={url}`，如 155 的公共反代）不是直连主机，
+    # 不能按 origin 拼路径探测；巡检只看直连域名，模板由客户端请求时展开。
+    origins = [origin for origin in origins if "{url}" not in origin]
     if source == "51duanju":
         paths = list(DUANJU51_PATHS)
         if include_candidates:

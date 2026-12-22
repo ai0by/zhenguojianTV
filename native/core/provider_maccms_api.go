@@ -42,8 +42,8 @@ type maccmsAPIProfile struct {
 	apiPath    string
 	builtins   []string
 	categories []nativeCategory
-	// defaultTypeID：目录/搜索未选分类时向站方查询的父分类
-	// （厂长只接短剧 t=5，含未分子类的 5,431 条）。
+	// defaultTypeID：目录/搜索未选分类时向站方查询的父分类；留空表示
+	// 全部类型（厂长 2026-12 起 43 个分类全接，不再钉死短剧 t=5）。
 	defaultTypeID string
 	// detailCatalog：ac=list 不带封面的站（厂长/奶香香）目录走 ac=detail。
 	detailCatalog bool
@@ -138,12 +138,125 @@ var naixxCategories = []nativeCategory{
 	{ID: "36", Name: "三级伦理"},
 }
 
+// 厂长资源（2026-12 实测 ac=list 返回全部 43 个分类：6 个父类 +
+// 37 个子类）。父类 t= 直接可筛且总量大（电影 5.2 万、连续剧 2.5 万、
+// 短剧 3.4 万…），原先只登记短剧 8 个子类，导致首页只剩短剧。
 var changzhangCategories = []nativeCategory{
-	{ID: "501", Name: "都市脑洞"}, {ID: "502", Name: "古装仙侠"},
-	{ID: "503", Name: "反转爽文"}, {ID: "504", Name: "重生民国"},
-	{ID: "505", Name: "穿越年代"}, {ID: "506", Name: "现代言情"},
+	{ID: "1", Name: "电影片"},
+	{ID: "101", Name: "动作片"}, {ID: "102", Name: "喜剧片"}, {ID: "103", Name: "科幻片"},
+	{ID: "104", Name: "恐怖片"}, {ID: "105", Name: "爱情片"}, {ID: "106", Name: "剧情片"},
+	{ID: "107", Name: "战争片"}, {ID: "6", Name: "纪录片"}, {ID: "108", Name: "动画片"},
+	{ID: "109", Name: "伦理片"},
+	{ID: "2", Name: "连续剧"},
+	{ID: "201", Name: "国产剧"}, {ID: "202", Name: "欧美剧"}, {ID: "203", Name: "香港剧"},
+	{ID: "204", Name: "韩国剧"}, {ID: "205", Name: "台湾剧"}, {ID: "206", Name: "日本剧"},
+	{ID: "207", Name: "海外剧"}, {ID: "208", Name: "泰国剧"},
+	{ID: "4", Name: "动漫片"},
+	{ID: "401", Name: "国产动漫"}, {ID: "402", Name: "日韩动漫"}, {ID: "403", Name: "欧美动漫"},
+	{ID: "404", Name: "港台动漫"}, {ID: "405", Name: "海外动漫"},
+	{ID: "3", Name: "综艺片"},
+	{ID: "301", Name: "大陆综艺"}, {ID: "302", Name: "港台综艺"}, {ID: "303", Name: "日韩综艺"},
+	{ID: "304", Name: "欧美综艺"},
+	{ID: "8", Name: "体育"},
+	{ID: "801", Name: "足球"}, {ID: "802", Name: "篮球"},
+	{ID: "5", Name: "短剧"},
+	{ID: "501", Name: "都市脑洞"}, {ID: "502", Name: "古装仙侠"}, {ID: "503", Name: "反转爽文"},
+	{ID: "504", Name: "重生民国"}, {ID: "505", Name: "穿越年代"}, {ID: "506", Name: "现代言情"},
 	{ID: "507", Name: "闪婚离婚"}, {ID: "508", Name: "女恋总裁"},
-	{ID: "5", Name: "未分类短剧"},
+}
+
+// changzhangParentTypes：厂长父分类 → 子分类集合（2026-12 ac=list 实测）。
+// 按父类 t= 筛选时站方返回的条目 Category 仍是子分类名（type_name），
+// 本地缓存兜底匹配需要知道归属；不能按 id 前缀猜——纪录片 id 是 6 而不是 106。
+var changzhangParentTypes = map[string]map[string]bool{
+	"1": {"101": true, "102": true, "103": true, "104": true, "105": true, "106": true, "107": true, "6": true, "108": true, "109": true},
+	"2": {"201": true, "202": true, "203": true, "204": true, "205": true, "206": true, "207": true, "208": true},
+	"4": {"401": true, "402": true, "403": true, "404": true, "405": true},
+	"3": {"301": true, "302": true, "303": true, "304": true},
+	"8": {"801": true, "802": true},
+	"5": {"501": true, "502": true, "503": true, "504": true, "505": true, "506": true, "507": true, "508": true},
+}
+
+// maccmsAPIMediaHostRewrites：站方返回的媒体域名不可直连时，按同路径
+// 换到实测可达的同源域名（路径、查询不变）。
+//
+// 黑桃（2026-12 实测）：采集接口 zy.djqiepian.app 直连 200，但 vod_pic 与
+// vod_play_url 指向 vod.djqiepian.app（大陆直连 TLS 被重置 ec=35）；同路径
+// 换成 play.djqiepian.app 后封面与 m3u8 都直连 200，播放不需要代理。
+var maccmsAPIMediaHostRewrites = map[string]map[string]string{
+	sourceHeitao: {"vod.djqiepian.app": "play.djqiepian.app"},
+}
+
+func rewriteMaccmsAPIMediaHost(source, raw string) string {
+	rewrites := maccmsAPIMediaHostRewrites[canonicalProviderSource(source)]
+	if len(rewrites) == 0 || strings.TrimSpace(raw) == "" {
+		return raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return raw
+	}
+	target, ok := rewrites[strings.ToLower(parsed.Hostname())]
+	if !ok {
+		return raw
+	}
+	parsed.Host = target
+	return parsed.String()
+}
+
+// v155FallbackPlayHost：155 封面改写的默认播放 CDN 节点。实测 2612 节点对
+// 全站样本封面（与分集同路径的 1.jpg）都直连 200，分集里拿不到主机时兜底。
+const v155FallbackPlayHost = "2612.v155p.com"
+
+// rewriteMaccmsAPICoverHost 处理「封面域名不可直连、但同路径在别的域名可直连」
+// 的站源：
+//   - 黑桃：静态映射（vod→play），与媒体地址同一套规则；
+//   - 155：封面域 155pNNNNNN.com 在大陆被 RST，实测同路径放到该条目的播放
+//     CDN 子域（*.v155p.com）可直接取到，优先用分集地址里的播放主机，
+//     没有分集就退回 v155FallbackPlayHost。
+func rewriteMaccmsAPICoverHost(source, raw, playURL string) string {
+	canonical := canonicalProviderSource(source)
+	if canonical != source155 {
+		return rewriteMaccmsAPIMediaHost(canonical, raw)
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return raw
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return raw
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "v155p.com" || strings.HasSuffix(host, ".v155p.com") {
+		return raw
+	}
+	if !strings.HasPrefix(host, "155p") {
+		return raw
+	}
+	target := v155FallbackPlayHost
+	if playParsed, playErr := url.Parse(strings.TrimSpace(playURL)); playErr == nil && playParsed.Host != "" {
+		playHost := strings.ToLower(playParsed.Hostname())
+		if strings.HasSuffix(playHost, ".v155p.com") {
+			target = playParsed.Host
+		}
+	}
+	parsed.Host = target
+	return parsed.String()
+}
+
+// encodeMaccmsAPIPlayURL 把解析后的分集重新拼回「名称$地址#名称$地址」，
+// 供快照/缓存保存（黑桃详情在线失败时 parseMaccmsAPIPlayURL 还原分集）。
+func encodeMaccmsAPIPlayURL(chapters []Chapter) string {
+	parts := make([]string, 0, len(chapters))
+	for index, chapter := range chapters {
+		title := strings.TrimSpace(chapter.Title)
+		if title == "" {
+			title = fmt.Sprintf("第%d集", index+1)
+		}
+		parts = append(parts, title+"$"+chapter.VideoURL)
+	}
+	return strings.Join(parts, "#")
 }
 
 var adultTitleDeny = []string{"萝莉", "未成年", "幼女", "学生", "校园", "校服", "JK", "强奸", "迷奸", "下药", "偷拍", "偷窥", "流出", "黑料", "换脸", "乱伦", "母子", "父女", "网曝", "网爆"}
@@ -195,11 +308,16 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 	source155: {
 		source: source155, name: "155资源", siteBase: "https://155zy.com",
 		apiPath: "/api.php/provide/vod/",
-		// 官方帮助页只公布主/备两条采集接口（大陆探针 apex 5/5 在前）；
-		// 站点镜像 155zy/1-8/10（含 www）首页与帮助页存活、API 当前
-		// 503 closed，放池尾作轮换兜底：站方若把采集开到镜像域名，
-		// 竞速自动接上，不必发版。logo 为站内相对路径，无独立域名。
+		// 2026-12 实测：155 的全部接口域名（155api.com、155zy*.com 含 www）在
+		// 大陆网络被整体 RST（HTTPS TLS 握手与 HTTP Host 都直接断），换 IP、
+		// 备用 CF 端口、域前置都无效；但站点本身活着（每天更新），播放 CDN
+		// *.v155p.com 直连 200。这里在池首放一条公共反代模板 `{url}`：
+		// maccmsAPIRequest 会把「真实接口地址」URL 编码后填进去，接口数据
+		// 走反代、封面与播放走可达的 v155p 域名，整体无需用户挂代理。
+		// 反代失效时由远程镜像 source_mirrors.json 热更新替换（同样是 `{url}`
+		// 模板格式），池尾的直连域名在未被阻断的网络仍可竞速兜底。
 		builtins: []string{
+			"https://pz.v88.qzz.io/?url={url}",
 			"https://155api.com", "https://www.155api.com", "https://155zy.com",
 			"https://155zy1.com", "https://155zy2.com", "https://155zy3.com",
 			"https://155zy4.com", "https://155zy5.com", "https://155zy6.com",
@@ -248,7 +366,7 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 			"https://www.changzhang.tv", "https://api.changzhang.tv", "https://changzhang.tv",
 			"https://www.changzhang.one", "https://changzhang.one",
 		},
-		categories: changzhangCategories, defaultTypeID: "5", detailCatalog: true,
+		categories: changzhangCategories, detailCatalog: true,
 	},
 	sourceHeitao: {
 		source:   sourceHeitao,
@@ -258,7 +376,10 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 采集接口官方只公布 zy 一条；官网/ys 当前 API 404，官方永久
 		// 域名 heitaodj1-10.com 跳随机发布页（App 入口非采集接口），
 		// 全放池尾作域名轮换兜底。heitaodj.cloud 是无关仿站，已剔除。
+		// 2026-12 实测换域：zy.djqiepian.app 直连 200（1483 条 / 75 页），
+		// 旧 zy.heitaodj.com 保留在后作兜底。
 		builtins: []string{
+			"https://zy.djqiepian.app",
 			"https://zy.heitaodj.com", "https://heitaodj.com", "https://www.heitaodj.com",
 			"https://ys.heitaodj.com", "https://heitaodj1.com", "https://heitaodj2.com",
 			"https://heitaodj3.com", "https://heitaodj4.com", "https://heitaodj5.com",
@@ -362,13 +483,60 @@ type maccmsAPIPage struct {
 	List      []maccmsAPIRow `json:"list"`
 }
 
+// maccmsAPIProxyPlaceholder：镜像地址里的反代模板占位符（`?url={url}`）。
+// 带占位符的镜像不拼 apiPath，请求时把真实接口地址（目标源 + apiPath +
+// query）整体 URL 编码后替换进去；远程 source_mirrors.json 与内置池通用。
+const maccmsAPIProxyPlaceholder = "{url}"
+
+func isMaccmsAPIProxyTemplate(raw string) bool {
+	return strings.Contains(raw, maccmsAPIProxyPlaceholder)
+}
+
+// maccmsAPITargetOrigin：反代模板要访问的真实接口源。取候选里第一条非模板
+// 地址的 origin（记住的成功线路 → 远程镜像 → 内置池），远程换了主接口域名
+// 也能跟着走；都没有时退回 profile.siteBase。
+func maccmsAPITargetOrigin(profile maccmsAPIProfile, bases []string) string {
+	for _, base := range bases {
+		if base == "" || isMaccmsAPIProxyTemplate(base) {
+			continue
+		}
+		if strings.HasSuffix(base, profile.apiPath) {
+			if origin := strings.TrimSuffix(base, profile.apiPath); origin != "" {
+				return origin
+			}
+		}
+		if parsed, err := url.Parse(base); err == nil && parsed.Host != "" {
+			return parsed.Scheme + "://" + parsed.Host
+		}
+	}
+	return strings.TrimRight(profile.siteBase, "/")
+}
+
+// maccmsAPIRequestAddress：普通镜像走 `<base>?<query>`；反代模板把真实接口
+// 地址（targetOrigin + apiPath + ?query）URL 编码后填进 `{url}` 占位符。
+func maccmsAPIRequestAddress(base, targetOrigin, apiPath string, values url.Values) string {
+	query := values.Encode()
+	if !isMaccmsAPIProxyTemplate(base) {
+		return base + "?" + query
+	}
+	target := strings.TrimRight(targetOrigin, "/") + apiPath + "?" + query
+	return strings.ReplaceAll(base, maccmsAPIProxyPlaceholder, url.QueryEscape(target))
+}
+
 // maccmsAPICandidateBases 是单测覆盖点：记住的成功线路 → 远程镜像
-// （source_mirrors.json）→ 内置主备接口域名。
+// （source_mirrors.json）→ 内置主备接口域名。反代模板原样作为候选保留。
 var maccmsAPICandidateBases = func(d *Downloader, ctx context.Context, profile maccmsAPIProfile) []string {
 	origins := d.providerBaseCandidates(ctx, profile.source, profile.builtins)
 	bases := make([]string, 0, len(origins))
 	seen := map[string]bool{}
 	for _, origin := range origins {
+		if isMaccmsAPIProxyTemplate(origin) {
+			if !seen[origin] {
+				seen[origin] = true
+				bases = append(bases, origin)
+			}
+			continue
+		}
 		base := strings.TrimRight(origin, "/") + profile.apiPath
 		if !seen[base] {
 			seen[base] = true
@@ -396,6 +564,7 @@ func (d *Downloader) maccmsAPIRequest(ctx context.Context, profile maccmsAPIProf
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	targetOrigin := maccmsAPITargetOrigin(profile, bases)
 	results := make(chan outcome, len(bases))
 	started := 0
 	start := func() {
@@ -407,7 +576,7 @@ func (d *Downloader) maccmsAPIRequest(ctx context.Context, profile maccmsAPIProf
 		}
 		started++
 		go func() {
-			page, err := d.maccmsAPIRequestOnce(attemptCtx, profile, base, values)
+			page, err := d.maccmsAPIRequestOnce(attemptCtx, profile, base, targetOrigin, values)
 			results <- outcome{base: base, page: page, err: err}
 		}()
 	}
@@ -425,8 +594,12 @@ func (d *Downloader) maccmsAPIRequest(ctx context.Context, profile maccmsAPIProf
 		case result := <-results:
 			finished++
 			if result.err == nil {
-				if parsed, parseErr := url.Parse(result.base); parseErr == nil && parsed.Host != "" {
-					d.rememberProviderHost(profile.source, parsed.Scheme+"://"+parsed.Host)
+				// 反代模板的 host 是公共反代域名，不能记成站源线路（记住后会
+				// 拼成 `<反代host>/api.php/...` 这种无效地址）。
+				if !isMaccmsAPIProxyTemplate(result.base) {
+					if parsed, parseErr := url.Parse(result.base); parseErr == nil && parsed.Host != "" {
+						d.rememberProviderHost(profile.source, parsed.Scheme+"://"+parsed.Host)
+					}
 				}
 				return result.page, nil
 			}
@@ -445,11 +618,11 @@ func (d *Downloader) maccmsAPIRequest(ctx context.Context, profile maccmsAPIProf
 	return maccmsAPIPage{}, lastErr
 }
 
-func (d *Downloader) maccmsAPIRequestOnce(ctx context.Context, profile maccmsAPIProfile, base string, values url.Values) (maccmsAPIPage, error) {
-	if !isProviderHTTPMediaURL(base) {
+func (d *Downloader) maccmsAPIRequestOnce(ctx context.Context, profile maccmsAPIProfile, base, targetOrigin string, values url.Values) (maccmsAPIPage, error) {
+	address := maccmsAPIRequestAddress(base, targetOrigin, profile.apiPath, values)
+	if !isProviderHTTPMediaURL(address) {
 		return maccmsAPIPage{}, errors.New(profile.name + " 接口地址无效")
 	}
-	address := base + "?" + values.Encode()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return maccmsAPIPage{}, errors.New("无法创建" + profile.name + "请求")
@@ -509,13 +682,25 @@ func (p maccmsAPIProfile) dramaFromRow(row maccmsAPIRow) Drama {
 	}
 	playURL := ""
 	episodeCount := 1
-	if chapters := parseMaccmsAPIPlayURL(row.PlayURL); len(chapters) == 1 {
-		playURL = chapters[0].VideoURL
-	} else if len(chapters) > 1 && p.storeEpisodeURLs {
-		// 黑桃：全部分集地址原样存入（名称$地址#名称$地址），
-		// 快照/缓存条目详情失败时 parseMaccmsAPIPlayURL 还原分集。
-		playURL = strings.TrimSpace(row.PlayURL)
-		episodeCount = len(chapters)
+	firstPlay := ""
+	chapters := parseMaccmsAPIPlayURL(row.PlayURL)
+	for index := range chapters {
+		chapters[index].VideoURL = rewriteMaccmsAPIMediaHost(p.source, chapters[index].VideoURL)
+	}
+	if len(chapters) > 0 {
+		firstPlay = chapters[0].VideoURL
+		// 目录走 ac=detail 的站（厂长/黑桃/奶香香）列表行自带 vod_play_url，
+		// 集数直接按分集数下发，不再等点进详情才从 1 变成真实集数。
+		if p.detailCatalog {
+			episodeCount = len(chapters)
+		}
+		if len(chapters) == 1 {
+			playURL = chapters[0].VideoURL
+		} else if p.storeEpisodeURLs {
+			// 黑桃：全部分集地址原样存入（名称$地址#名称$地址），
+			// 快照/缓存条目详情失败时 parseMaccmsAPIPlayURL 还原分集。
+			playURL = encodeMaccmsAPIPlayURL(chapters)
+		}
 	}
 	return Drama{
 		PlayURL:      playURL,
@@ -524,7 +709,7 @@ func (p maccmsAPIProfile) dramaFromRow(row maccmsAPIRow) Drama {
 		SourceID:     id,
 		Title:        strings.TrimSpace(row.Name),
 		Desc:         strings.TrimSpace(row.Content),
-		Cover:        providerCoverAddress(row.Pic, p.siteBase+"/"),
+		Cover:        rewriteMaccmsAPICoverHost(p.source, providerCoverAddress(row.Pic, p.siteBase+"/"), firstPlay),
 		EpisodeCount: episodeCount,
 		Category:     strings.TrimSpace(row.TypeName),
 		Tags:         tags,
@@ -698,6 +883,7 @@ func (d *Downloader) fetchMaccmsAPIDetail(ctx context.Context, source, sourceID 
 		for index := range chapters {
 			chapters[index].Source = profile.source
 			chapters[index].Referer = profile.siteBase + "/"
+			chapters[index].VideoURL = rewriteMaccmsAPIMediaHost(profile.source, chapters[index].VideoURL)
 		}
 		drama := profile.dramaFromRow(row)
 		drama.EpisodeCount = len(chapters)
@@ -713,6 +899,10 @@ func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAP
 	bases := maccmsAPICandidateBases(d, ctx, profile)
 	var lastErr error
 	for _, base := range bases {
+		// suggest 是站点前端接口，不能走 `?url=` 反代模板（路径拼法不同）。
+		if isMaccmsAPIProxyTemplate(base) {
+			continue
+		}
 		origin := strings.TrimSuffix(base, profile.apiPath)
 		address := origin + "/index.php/ajax/suggest?mid=1&wd=" + url.QueryEscape(query)
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)

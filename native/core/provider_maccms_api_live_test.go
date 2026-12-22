@@ -45,7 +45,7 @@ func TestSenlinLive(t *testing.T) {
 	}
 	profile, _ := maccmsAPIProfileFor(sourceSenlin)
 	for _, origin := range profile.builtins {
-		page, err := downloader.maccmsAPIRequestOnce(ctx, profile, origin+profile.apiPath, map[string][]string{"ac": {"list"}})
+		page, err := downloader.maccmsAPIRequestOnce(ctx, profile, origin+profile.apiPath, origin, map[string][]string{"ac": {"list"}})
 		if err != nil || page.Total == 0 {
 			t.Fatalf("接口 %s 失败: %v", origin, err)
 		}

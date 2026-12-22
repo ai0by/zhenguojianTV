@@ -229,6 +229,16 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   bool _retryQueued = false;
   String? _failedPath;
 
+  /// 0.9.4：失败后自动重试（1.5s / 3s / 6s，最多 3 次）。
+  ///
+  /// 以前失败就一直停在重试图标上，只有重启 App 才会再请求一次——用户看到
+  /// 的就是「切站源后有几张图不加载，重启就正常」。瞬时网络失败现在会自己
+  /// 恢复；三次都失败才把重试按钮留给用户。
+  Timer? _autoRetryTimer;
+  int _autoRetries = 0;
+  bool _retrying = false;
+  static const _maxAutoRetries = 3;
+
   /// 上次实际解码宽度（重试时按同一宽度 evict 图片缓存）。
   int _decodeWidth = 440;
 
@@ -253,6 +263,9 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
         oldWidget.drama.id != widget.drama.id ||
         oldWidget.drama.cover != widget.drama.cover ||
         oldWidget.drama.source != widget.drama.source) {
+      _autoRetryTimer?.cancel();
+      _autoRetryTimer = null;
+      _autoRetries = 0;
       _coverFailed = _retryOnFailure = false;
       _failedPath = null;
       _coverRevision = widget.repository.catalogUpdates.coverRevision(
@@ -287,6 +300,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     if (revision == _coverRevision) return;
     _coverRevision = revision;
     _retryOnFailure = true;
+    _autoRetries = 0;
     if (_coverFailed) _queueRetry();
   }
 
@@ -304,26 +318,45 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
 
   @override
   void dispose() {
+    _autoRetryTimer?.cancel();
     widget.repository.catalogUpdates.removeListener(_metadataChanged);
     super.dispose();
   }
 
   Future<void> _retry(String? path) async {
-    if (path != null) {
-      await ResizeImage.resizeIfNeeded(
-        _decodeWidth,
-        null,
-        FileImage(File(path)),
-      ).evict();
+    _retrying = true;
+    try {
+      if (path != null) {
+        await ResizeImage.resizeIfNeeded(
+          _decodeWidth,
+          null,
+          FileImage(File(path)),
+        ).evict();
+      }
+      // 先安全地取得 Future 再更新状态：站源未返回海报时会同步抛错，
+      // 若直接写进 setState 会成为未捕获异常。
+      final next = _requestCover(force: true);
+      if (!mounted) return;
+      setState(() {
+        _coverFailed = _retryOnFailure = false;
+        _failedPath = null;
+        _file = next;
+      });
+    } finally {
+      _retrying = false;
     }
-    // 先安全地取得 Future 再更新状态：站源未返回海报时会同步抛错，
-    // 若直接写进 setState 会成为未捕获异常。
-    final next = _requestCover(force: true);
-    if (!mounted) return;
-    setState(() {
-      _coverFailed = _retryOnFailure = false;
-      _failedPath = null;
-      _file = next;
+  }
+
+  void _scheduleAutoRetry() {
+    if (_retrying || _autoRetryTimer != null || _autoRetries >= _maxAutoRetries) {
+      return;
+    }
+    final delay = Duration(milliseconds: 1500 * (1 << _autoRetries));
+    _autoRetryTimer = Timer(delay, () {
+      _autoRetryTimer = null;
+      if (!mounted || !_coverFailed) return;
+      _autoRetries++;
+      unawaited(_retry(_failedPath));
     });
   }
 
@@ -331,6 +364,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     _coverFailed = true;
     _failedPath = path;
     if (_retryOnFailure) _queueRetry();
+    _scheduleAutoRetry();
     return Center(
       child: IconButton(
         tooltip: '重试海报',

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -191,10 +192,10 @@ func TestNewMaccmsProfilesFilterAndDefaults(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].ID != "zy155:1" {
 		t.Fatalf("155 过滤失败: %v %v", items, err)
 	}
-	// 厂长：未选分类默认 t=5 且目录走 ac=detail（list 无封面）。
+	// 厂长：未选分类不带 t（全部类型）且目录走 ac=detail（list 无封面）。
 	downloader = senlinFixture(t, []string{"https://api.cz.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
 		query := request.URL.Query()
-		if query.Get("t") != "5" || query.Get("ac") != "detail" {
+		if query.Get("t") != "" || query.Get("ac") != "detail" {
 			t.Errorf("厂长默认参数错误: %s", request.URL.RawQuery)
 		}
 		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":1,"list":[
@@ -250,20 +251,39 @@ func TestHeitaoRegistrationAndExcludedCategory(t *testing.T) {
 		t.Fatal("校园爱情分类应排除")
 	}
 	if canonicalProviderSource("zy.heitaodj.com") != sourceHeitao ||
-		canonicalProviderSource("heitaodj10.com") != sourceHeitao {
+		canonicalProviderSource("heitaodj10.com") != sourceHeitao ||
+		canonicalProviderSource("zy.djqiepian.app") != sourceHeitao ||
+		canonicalProviderSource("play.djqiepian.app") != sourceHeitao {
 		t.Fatal("黑桃域名别名未注册")
 	}
-	if len(profile.builtins) != 14 || profile.builtins[0] != "https://zy.heitaodj.com" {
+	if providerSourceForURL("https://zy.djqiepian.app/api.php/provide/vod/") != sourceHeitao ||
+		providerSourceForURL("https://play.djqiepian.app/vod/1/index.m3u8") != sourceHeitao ||
+		providerSourceForURL("https://vod.djqiepian.app/20261220/a/1.jpg") != sourceHeitao {
+		t.Fatal("黑桃媒体域名识别未注册")
+	}
+	if len(profile.builtins) != 15 || profile.builtins[0] != "https://zy.djqiepian.app" ||
+		profile.builtins[1] != "https://zy.heitaodj.com" {
 		t.Fatalf("黑桃线路池顺序错误: %v", profile.builtins)
 	}
+	// 黑桃换域（2026-12）：接口与播放/封面不同域，媒体地址统一改写到 play。
+	if got := rewriteMaccmsAPIMediaHost(sourceHeitao, "https://vod.djqiepian.app/vod/t-1/ep-1/index.m3u8?x=1"); got != "https://play.djqiepian.app/vod/t-1/ep-1/index.m3u8?x=1" {
+		t.Fatalf("黑桃媒体域名改写错误: %q", got)
+	}
+	if got := rewriteMaccmsAPIMediaHost(sourceHeitao, "https://play.djqiepian.app/vod/t-1/ep-1/index.m3u8"); got != "https://play.djqiepian.app/vod/t-1/ep-1/index.m3u8" {
+		t.Fatalf("已可达域名不应被改写: %q", got)
+	}
 	// 四站地址池：官方公布/发布页域名全登记，采集接口在前、兜底在后。
+	// 155 额外在池首带一条公共反代模板（接口域名全被 RST，模板请求时再编码真实地址）。
 	for source, want := range map[string]int{
-		source155: 22, sourceNaixx: 31, sourceChangzhang: 5,
+		source155: 23, sourceNaixx: 31, sourceChangzhang: 5,
 	} {
 		pool, ok := maccmsAPIProfileFor(source)
 		if !ok || len(pool.builtins) != want {
 			t.Fatalf("%s 线路池数量错误: %d", source, len(pool.builtins))
 		}
+	}
+	if pool, _ := maccmsAPIProfileFor(source155); pool.builtins[0] != "https://pz.v88.qzz.io/?url={url}" {
+		t.Fatalf("155 反代模板应排池首: %v", pool.builtins[0])
 	}
 	downloader := senlinFixture(t, []string{"https://api.heitao.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
 		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":2,"list":[{"vod_id":201,"vod_name":"示例短剧甲","type_id":17,"type_name":"都市其他","vod_pic":"https://img.test/a.jpg"},{"vod_id":202,"vod_name":"示例短剧乙","type_id":64,"type_name":"校园爱情","vod_pic":"https://img.test/b.jpg"}]}`), nil
@@ -284,6 +304,23 @@ func TestChangzhangStringPageFields(t *testing.T) {
 	if err != nil || len(items) != 1 || !more {
 		t.Fatalf("厂长字符串分页解析失败: %d more=%v %v", len(items), more, err)
 	}
+	// 列表行自带 vod_play_url 时集数直接按分集数下发（不再点进详情才变）。
+	if items[0].EpisodeCount != 2 {
+		t.Fatalf("厂长列表集数未带出: %+v", items[0])
+	}
+	// 全部 43 个分类（6 父类 + 37 子类）都要能筛，不能只剩短剧。
+	profile, found := maccmsAPIProfileFor(sourceChangzhang)
+	if !found || len(profile.categories) != 43 {
+		t.Fatalf("厂长分类注册错误: %d", len(profile.categories))
+	}
+	if profile.defaultTypeID != "" {
+		t.Fatalf("厂长默认不应钉死分类: %q", profile.defaultTypeID)
+	}
+	for _, id := range []string{"1", "2", "3", "4", "5", "8", "101", "201", "301", "401", "501", "801"} {
+		if !validNativeCategory(sourceChangzhang, id) {
+			t.Fatalf("厂长分类 %s 应可选", id)
+		}
+	}
 }
 
 func TestHeitaoCatalogCarriesEpisodes(t *testing.T) {
@@ -293,7 +330,7 @@ func TestHeitaoCatalogCarriesEpisodes(t *testing.T) {
 			t.Errorf("黑桃目录应走 ac=detail: %s", request.URL.RawQuery)
 		}
 		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":75,"limit":20,"total":1483,"list":[
-		 {"vod_id":3040,"vod_name":"示例短剧","type_id":13,"type_name":"家庭纠葛","vod_pic":"https://img.test/a.jpg","vod_play_url":"第1集$https://vod.test/ep1/index.m3u8#第2集$https://vod.test/ep2/index.m3u8#第3集$https://vod.test/ep3/index.m3u8"}]}`), nil
+		 {"vod_id":3040,"vod_name":"示例短剧","type_id":13,"type_name":"家庭纠葛","vod_pic":"https://vod.djqiepian.app/pic/a.jpg","vod_play_url":"第1集$https://vod.djqiepian.app/vod/ep1/index.m3u8#第2集$https://vod.djqiepian.app/vod/ep2/index.m3u8#第3集$https://vod.djqiepian.app/vod/ep3/index.m3u8"}]}`), nil
 	})
 	items, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceHeitao, 1, "", "")
 	if err != nil || len(items) != 1 {
@@ -302,9 +339,12 @@ func TestHeitaoCatalogCarriesEpisodes(t *testing.T) {
 	if items[0].EpisodeCount != 3 {
 		t.Fatalf("黑桃集数未带出: %+v", items[0])
 	}
+	if items[0].Cover != "https://play.djqiepian.app/pic/a.jpg" {
+		t.Fatalf("黑桃封面未改写到可达域名: %q", items[0].Cover)
+	}
 	chapters := parseMaccmsAPIPlayURL(items[0].PlayURL)
-	if len(chapters) != 3 || chapters[1].VideoURL != "https://vod.test/ep2/index.m3u8" {
-		t.Fatalf("黑桃分集地址未随条目保存: %q %+v", items[0].PlayURL, chapters)
+	if len(chapters) != 3 || chapters[1].VideoURL != "https://play.djqiepian.app/vod/ep2/index.m3u8" {
+		t.Fatalf("黑桃分集地址未随条目保存或未改写: %q %+v", items[0].PlayURL, chapters)
 	}
 }
 
@@ -324,5 +364,87 @@ func TestMaccmsCatalogFillsSparseFirstPage(t *testing.T) {
 	}
 	if pages != 5 || len(items) != 5 {
 		t.Fatalf("稀疏首屏未补页: pages=%d items=%d", pages, len(items))
+	}
+}
+
+func TestChangzhangParentCategoryMatchesChildItems(t *testing.T) {
+	// 厂长按父类筛选时条目 Category 是子分类名，离线兜底要按实测归属表匹配。
+	if !boundedItemMatchesCategory(sourceChangzhang, "1", nativeDrama{Category: "动作片"}) {
+		t.Fatal("父分类 1 电影片 应匹配 动作片")
+	}
+	if !boundedItemMatchesCategory(sourceChangzhang, "1", nativeDrama{Category: "纪录片"}) {
+		t.Fatal("父分类 1 电影片 应匹配 纪录片(6)")
+	}
+	if boundedItemMatchesCategory(sourceChangzhang, "2", nativeDrama{Category: "动作片"}) {
+		t.Fatal("父分类 2 连续剧 不应匹配 动作片")
+	}
+	if !boundedItemMatchesCategory(sourceChangzhang, "101", nativeDrama{Category: "动作片"}) {
+		t.Fatal("子分类 101 应匹配 动作片")
+	}
+	// 奶香香 id=1 不是父分类（11/13/14/15 是独立分类），不能被前缀误匹配。
+	if boundedItemMatchesCategory(sourceNaixx, "1", nativeDrama{Category: "熟女人妻"}) {
+		t.Fatal("非父分类不应按前缀匹配")
+	}
+}
+
+func TestMaccmsAPIProxyTemplateBuildsEncodedTarget(t *testing.T) {
+	profile, _ := maccmsAPIProfileFor(source155)
+	bases := []string{
+		"https://pz.v88.qzz.io/?url={url}",
+		"https://155api.com/api.php/provide/vod/",
+	}
+	if target := maccmsAPITargetOrigin(profile, bases); target != "https://155api.com" {
+		t.Fatalf("反代目标源错误: %q", target)
+	}
+	address := maccmsAPIRequestAddress(bases[0], "https://155api.com", profile.apiPath, url.Values{
+		"ac": {"detail"}, "pg": {"2"},
+	})
+	want := "https://pz.v88.qzz.io/?url=https%3A%2F%2F155api.com%2Fapi.php%2Fprovide%2Fvod%2F%3Fac%3Ddetail%26pg%3D2"
+	if address != want {
+		t.Fatalf("反代地址编码错误: %q", address)
+	}
+	if direct := maccmsAPIRequestAddress(bases[1], "https://155api.com", profile.apiPath, url.Values{"ac": {"list"}}); direct != "https://155api.com/api.php/provide/vod/?ac=list" {
+		t.Fatalf("普通线路地址错误: %q", direct)
+	}
+}
+
+func Test155CoverRewritesToReachablePlayHost(t *testing.T) {
+	if got := rewriteMaccmsAPICoverHost(source155,
+		"https://155p261111.com/20261220/zdDfuml3/1.jpg",
+		"https://2612.v155p.com/20261220/zdDfuml3/index.m3u8"); got != "https://2612.v155p.com/20261220/zdDfuml3/1.jpg" {
+		t.Fatalf("155 封面未改写到播放域: %q", got)
+	}
+	if got := rewriteMaccmsAPICoverHost(source155, "https://155p261111.com/a/1.jpg", ""); got != "https://2612.v155p.com/a/1.jpg" {
+		t.Fatalf("无分集时应退回默认节点: %q", got)
+	}
+	if got := rewriteMaccmsAPICoverHost(source155, "https://2611.v155p.com/a/1.jpg", ""); got != "https://2611.v155p.com/a/1.jpg" {
+		t.Fatalf("已可达封面不应改写: %q", got)
+	}
+	if providerSourceForURL("https://2612.v155p.com/20261220/zdDfuml3/index.m3u8") != source155 ||
+		providerSourceForURL("https://155p261111.com/20261220/a/1.jpg") != "" {
+		t.Fatal("155 播放域识别错误")
+	}
+	profile, _ := maccmsAPIProfileFor(source155)
+	drama := profile.dramaFromRow(maccmsAPIRow{
+		ID: 1, Name: "示例", TypeID: 38, TypeName: "女优明星",
+		Pic:     "https://155p261111.com/20261220/a/1.jpg",
+		PlayURL: "HD$https://2611.v155p.com/20261220/a/index.m3u8",
+	})
+	if drama.Cover != "https://2611.v155p.com/20261220/a/1.jpg" {
+		t.Fatalf("155 目录封面未按分集主机改写: %q", drama.Cover)
+	}
+}
+
+func TestMaccmsAPICandidateBasesKeepProxyTemplate(t *testing.T) {
+	withProviderMirrorCacheForTest(t, map[string][]string{
+		source155: {"https://pz.v88.qzz.io/?url={url}", "https://155api.com"},
+	})
+	profile, _ := maccmsAPIProfileFor(source155)
+	profile.builtins = []string{"https://155api.com"}
+	d := &Downloader{providerHosts: map[string]string{}}
+	bases := maccmsAPICandidateBases(d, context.Background(), profile)
+	if len(bases) != 2 || bases[0] != "https://pz.v88.qzz.io/?url={url}" ||
+		bases[1] != "https://155api.com/api.php/provide/vod/" {
+		t.Fatalf("反代模板候选顺序错误: %v", bases)
 	}
 }

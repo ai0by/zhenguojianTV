@@ -73,7 +73,9 @@ void main() {
         await tester.tap(find.byTooltip('VIP：隐藏'));
         await tester.pumpAndSettle();
         expect(find.byTooltip('VIP：显示'), findsOneWidget);
-        expect(find.text('会员测试剧'), findsOneWidget);
+        // 0.9.4：舞台为空时刷新也会重建（修切源/刷新后轮播、分类不加载），
+        // 所以 VIP 放开后剧名会同时出现在轮播大标题和卡片标题上。
+        expect(find.text('会员测试剧'), findsWidgets);
         await tester.tap(find.byTooltip('VIP：显示'));
         await tester.pumpAndSettle();
         // 后续断言要回到红果（「测试短剧」）的详情，先切回普通作用域。
