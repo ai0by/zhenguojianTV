@@ -395,3 +395,53 @@ func TestHongguoPlaybackSkipsCodecRescueForNormalEpisode(t *testing.T) {
 		t.Fatalf("正常集不该补发单集 POST，实际 %d 次", postCount)
 	}
 }
+
+// 0.9.4：全档 bytevc2 且救济失败时，不能把这份大概率不可播的地址钉进
+// 10 分钟短缓存。否则一次救济抖动就让这一集在「切集卡住、下一集正常、
+// 退出重进才好」里循环；不缓存，下次切回来会重新取流并重新尝试救济。
+func TestHongguoPlaybackDoesNotCacheUnrescuedBytevc2(t *testing.T) {
+	const videoID = "7703870387817303064"
+	tabBody := hongguoModelBody(t, videoID, map[string]any{
+		"status":         10,
+		"video_duration": 119.282,
+		"video_list": []any{
+			map[string]any{
+				"main_url":     "https://v5-reading-video-d.qznovelvod.com/a/bvc2.mp4",
+				"video_meta":   map[string]any{"codec_type": "bytevc2", "vheight": 1080},
+				"gear_des_key": "0:MP4|1:encrypt|2:bytevc2|4:1080p",
+			},
+		},
+	})
+	postCount := 0
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		switch {
+		case strings.Contains(request.URL.Path, "device_register"):
+			return sourceFixtureResponse(request, http.StatusOK,
+				`{"device_id_str":"76338817222429","install_id_str":"76338817226529"}`), nil
+		case request.URL.Path == hongguoPlaybackModelV1Path:
+			postCount++
+			// 模拟救济接口抖动返回空正文，拿不到 hvc1 档位。
+			return sourceFixtureResponse(request, http.StatusOK, ""), nil
+		case strings.Contains(request.URL.Path, "multi_video_model"):
+			return sourceFixtureResponse(request, http.StatusOK, tabBody), nil
+		default:
+			return hongguoProbeResponse(request, 119*time.Second), nil
+		}
+	})
+	if _, err := d.resolveHongguoAppMedia(context.Background(), videoID); err != nil {
+		t.Fatalf("救济失败时仍应保留原 model 返回，不该报错：%v", err)
+	}
+	if postCount != 1 {
+		t.Fatalf("首次取流应补发 1 次救济 POST，实际 %d 次", postCount)
+	}
+	if _, ok := d.hongguoMediaCacheGet(videoID); ok {
+		t.Fatal("全档 bytevc2 且救济失败的地址不该写进短缓存，否则本集会被钉死到重启")
+	}
+	// 再取一次：由于没有缓存，必须重新走救济，而不是命中坏地址。
+	if _, err := d.resolveHongguoAppMedia(context.Background(), videoID); err != nil {
+		t.Fatalf("二次取流不该失败：%v", err)
+	}
+	if postCount != 2 {
+		t.Fatalf("二次取流应重新尝试救济，累计 2 次 POST，实际 %d 次", postCount)
+	}
+}

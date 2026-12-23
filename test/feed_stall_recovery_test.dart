@@ -150,6 +150,68 @@ class _FallbackRepo extends FixtureRepository {
   }
 }
 
+/// 0.9.4 回归：整份片源缓存都坏（切备用线路也全坏）时，自动恢复必须在
+/// 切过两条备用线路后穿透缓存重新取流，而不是把 3 次都耗在备用线路上、
+/// 停在「播放已中断」逼用户退出重进 App。
+class _AllRoutesBadRepo extends FixtureRepository {
+  final resolves = <String>[];
+  final fallbacks = <String>[];
+  int freshCalls = 0;
+
+  @override
+  Future<CatalogPage> recommendations(
+    String genre, {
+    bool more = false,
+    bool force = false,
+  }) async => CatalogPage(const [_a]);
+
+  @override
+  Future<DramaDetail> detail(Drama drama) async => DramaDetail(drama, [
+    Episode({'id': '1', 'title': '第1集', 'currentEpisode': 1}, 1),
+  ]);
+
+  @override
+  Future<PlaybackPlan> resolve(
+    Drama drama,
+    Episode episode, {
+    int quality = 0,
+  }) async {
+    resolves.add('${episode.number}');
+    return PlaybackPlan(
+      url: 'https://example.test/bad-${episode.number}.mp4',
+      session: 'R${resolves.length}',
+      routeIndex: 0,
+      routeCount: 8,
+    );
+  }
+
+  @override
+  Future<PlaybackPlan> resolveFresh(
+    Drama drama,
+    Episode episode, {
+    int quality = 0,
+  }) async {
+    freshCalls++;
+    return PlaybackPlan(
+      url: 'https://example.test/fresh-$freshCalls.mp4',
+      session: 'F$freshCalls',
+      routeIndex: 0,
+      routeCount: 1,
+    );
+  }
+
+  @override
+  Future<PlaybackPlan> fallback(PlaybackPlan current) async {
+    fallbacks.add(current.session);
+    return PlaybackPlan(
+      url: 'https://example.test/alt-${fallbacks.length}.mp4',
+      session: 'A${fallbacks.length}',
+      routeIndex: current.routeIndex + 1,
+      routeCount: current.routeCount,
+    );
+  }
+}
+
 Future<void> _pump(WidgetTester tester, int frames) async {
   for (var i = 0; i < frames; i++) {
     await tester.pump(const Duration(milliseconds: 20));
@@ -324,6 +386,34 @@ void main() {
         platforms.last.opened.last.uri.toString(),
         'https://example.test/alt-1.mp4',
         reason: '应打开备用线路的地址',
+      );
+    },
+  );
+
+  testWidgets(
+    '0.9.4：备用线路全坏时自动恢复会穿透缓存重新取流，不逼用户重启 App',
+    (tester) async {
+      final repo = _AllRoutesBadRepo();
+      final platforms = await mount(tester, repo);
+
+      expect(platforms.last.opened.last.uri.toString(),
+          'https://example.test/bad-1.mp4');
+      platforms.last.startPlaying();
+      await _pump(tester, 5);
+      platforms.last.stall();
+      await _pump(tester, 5);
+
+      // 推进 40 秒：覆盖 2 次切备用线路 + 1 次穿透缓存重取（各约 10 秒一轮）。
+      await _pump(tester, 2000);
+
+      expect(repo.fallbacks.length, 2,
+          reason: '应先切两条备用线路（maxAlternatives=2）');
+      expect(repo.freshCalls, greaterThanOrEqualTo(1),
+          reason: '备用线路全坏后必须穿透缓存重新取流，否则只能重启 App 恢复');
+      expect(
+        platforms.last.opened.last.uri.toString(),
+        'https://example.test/fresh-1.mp4',
+        reason: '最终应打开穿透缓存后取到的新地址',
       );
     },
   );

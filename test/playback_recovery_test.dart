@@ -27,15 +27,15 @@ void main() {
     expect(recovery.next(route(0, count: 1)), PlaybackRecoveryAction.stop);
   });
 
-  test('many failing alternatives cannot exceed the automatic retry limit', () {
+  test('many failing alternatives leave one fresh resolution before stopping', () {
     final recovery = PlaybackRecovery();
-    for (var i = 0; i < 3; i++) {
-      expect(
-        recovery.next(route(i, count: 10)),
-        PlaybackRecoveryAction.alternative,
-      );
-    }
+    expect(recovery.next(route(0, count: 10)), PlaybackRecoveryAction.alternative);
+    expect(recovery.next(route(1, count: 10)), PlaybackRecoveryAction.alternative);
+    // 0.9.4：线路再多也必须给「穿透缓存重新取流」留一次机会，不能 3 次全耗在
+    // 同一份坏片源缓存的备用线路上、逼用户退出重进 App 才恢复。
+    expect(recovery.next(route(2, count: 10)), PlaybackRecoveryAction.refresh);
     expect(recovery.next(route(3, count: 10)), PlaybackRecoveryAction.stop);
+    expect(recovery.next(route(4, count: 10)), PlaybackRecoveryAction.stop);
   });
 
   test(

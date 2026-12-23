@@ -235,7 +235,12 @@ func (downloader *Downloader) resolveHongguoAppMedia(ctx context.Context, videoI
 	//
 	// 只在「明确只给了 bytevc2」时补这一跳：绝大多数集 GET tab 直接命中，
 	// 零额外请求；救济失败也保留原 model，行为不比修复前更差。
-	if hongguoModelNeedsCodecRescue(model) {
+	// 0.9.4：全档 bytevc2 且救济没成功时，这份 media 大概率不可播（FFmpeg /
+	// libmpv 没有 bvc2 解码器）。绝不写进 10 分钟短缓存，否则一次救济网络抖动
+	// 就会把这一集钉死成「切集突然某一集卡住、下一集正常、退出重进 App 才好」；
+	// 不缓存，下次切回来会重新取流并重新尝试救济，无需重启即可自愈。
+	unrescued := hongguoModelNeedsCodecRescue(model)
+	if unrescued {
 		// 单独给预算：fetchCtx 可能已被前两轮注册 / 路由吃光。父 ctx 仍保留
 		// playbackPriority 与取消语义，救济超时也只是保留原 model。
 		rescueCtx, stopRescue := context.WithTimeout(ctx, hongguoPlaybackRescueBudget)
@@ -248,13 +253,16 @@ func (downloader *Downloader) resolveHongguoAppMedia(ctx context.Context, videoI
 				Message: fmt.Sprintf("videoID=%s：video_tab 只给 bytevc2，已切到 video_model/v1 的 hvc1 档位", videoID),
 			})
 			model = rescued
+			unrescued = false
 		}
 	}
 	media, err = downloader.hongguoMediaFromModel(ctx, model)
 	if err != nil {
 		return providerMedia{}, err
 	}
-	downloader.hongguoMediaCachePut(videoID, media)
+	if !unrescued {
+		downloader.hongguoMediaCachePut(videoID, media)
+	}
 	return media, nil
 }
 
