@@ -33,10 +33,12 @@ class SourceSite {
       id == 'changzhang' ||
       id == 'heitao' ||
       // 苹果CMS 采集站（0.8.11）：网果的搜索页被 WAF 拦死（返回"安全验证"），
-      // 只走本地缓存搜索，所以不在这个列表里。
+      // 没有在线搜索，所以不在这个列表里。
       id == 'huaguo' ||
       id == 'faguo' ||
       id == 'wuguo' ||
+      // 黄果AI（2026-12）：在线搜索走 /api/search?q=，支持翻页。
+      id == 'huangguoai' ||
       // 番剧站（0.8.25）：MX动漫搜索只有一页 12 条；囧次元搜索可翻页。
       id == 'mxdm' ||
       id == 'jcydm';
@@ -56,6 +58,7 @@ class SourceSite {
     'zy155' ||
     'changzhang' ||
     'heitao' ||
+    'huangguoai' ||
     'faguo' ||
     'wuguo' ||
     'jcydm' => true,

@@ -568,7 +568,9 @@ class _VerticalFeedScreenState extends State<VerticalFeedScreen>
           return await widget.repository.feedCatalog(
             source.id,
             page: page,
-            force: force,
+            // 首页（非续页）强制走在线刷新，和红果推荐流的
+            // `force || !more` 口径一致：进入刷剧流不再直接吃 fresh 离线缓存。
+            force: force || !more,
           );
         } catch (error) {
           return _SourceFeedFailure('${source.name}：$error');

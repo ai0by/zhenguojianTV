@@ -77,8 +77,8 @@ func TestAI2048LocalCatalogCachePruneAndFallback(t *testing.T) {
 		t.Fatalf("离线目录兜底失败 %+v", cached)
 	}
 	search, found := engine.localCachedFallback(sourceAI2048, ai2048Categories[3].ID, "示例", 1)
-	if !found || len(search.Items) == 0 {
-		t.Fatal("离线搜索兜底失败")
+	if found || len(search.Items) != 0 {
+		t.Fatal("搜索不再回退本地缓存")
 	}
 	if catalogFreshTTL(sourceAI2048) != 6*time.Hour || catalogFreshTTL(sourceSenlin) != 6*time.Hour || catalogFreshTTL(sourceHongguo) != nativeCatalogTTL {
 		t.Fatal("TTL 策略错误")
@@ -159,14 +159,14 @@ func TestSenlinBoundedLocalCatalogCacheLRUAndFallback(t *testing.T) {
 	if !engine.catalogStates["senlin|0"].AccessedAt.After(before) {
 		t.Fatal("读缓存应刷新 LRU 访问时间")
 	}
-	// 在线失败离线回退：目录与搜索都给缓存并带提示。
+	// 在线失败离线回退：只有目录页给缓存并带提示；搜索不再离线兜底。
 	cached, found := engine.localCachedFallback(sourceSenlin, "47", "", 1)
 	if !found || len(cached.Items) == 0 || cached.Warning == "" {
 		t.Fatalf("森林离线目录兜底失败 %+v", cached)
 	}
 	search, found := engine.localCachedFallback(sourceSenlin, "47", "示例", 1)
-	if !found || len(search.Items) == 0 {
-		t.Fatal("森林离线搜索兜底失败")
+	if found || len(search.Items) != 0 {
+		t.Fatal("森林搜索不再回退本地缓存")
 	}
 	// 在线目录页落盘进有界缓存（合并旧页后仍封顶）。
 	result := nativeCatalogResult{

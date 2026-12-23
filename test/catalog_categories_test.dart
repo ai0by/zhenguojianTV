@@ -417,19 +417,46 @@ void main() {
     );
     expect(repository.categoryRequests, contains('2048ai|v:27|1|'));
     expect(page.items.map((drama) => drama.id), contains('2048ai:old1'));
-    // 搜索时本地补充也要匹配关键词，不混入无关条目。
+    // 搜索只认在线结果，不把本地缓存条目混进搜索结果（即使分类 + 关键词一起传）。
     final search = await browser.load(
       group,
       category: 'category:原创精选·每日更新',
       query: '甲',
     );
-    expect(search.items.map((drama) => drama.id), contains('2048ai:old1'));
+    expect(repository.categoryRequests, contains('2048ai|v:27|1|甲'));
+    expect(search.items.map((drama) => drama.id), isNot(contains('2048ai:old1')));
     final miss = await browser.load(
       group,
       category: 'category:原创精选·每日更新',
       query: '不存在的词',
     );
     expect(miss.items.map((drama) => drama.id), isNot(contains('2048ai:old1')));
+  });
+
+  test('search only queries sources with real online search', () async {
+    final repository = CategoryRepository();
+    repository.cachedPages['wangguo'] = CatalogPage(const [
+      Drama(
+        id: 'wangguo:old1',
+        source: 'wangguo',
+        title: '离线缓存示例',
+      ),
+    ], page: 1);
+    final browser = CatalogBrowser(repository);
+    const mixed = SourceGroup('mixed', '混合', [
+      SourceSite.hongguo,
+      SourceSite.wangguo,
+    ]);
+    final page = await browser.load(mixed, query: '示例');
+    // 只请求支持在线搜索的成员；没有在线搜索的成员不请求、不混入本地条目。
+    expect(repository.categoryRequests, ['hongguo||1|示例']);
+    expect(page.items.map((drama) => drama.id), isNot(contains('wangguo:old1')));
+    const offlineOnly = SourceGroup('offline', '离线', [SourceSite.wangguo]);
+    await expectLater(
+      browser.load(offlineOnly, query: '示例'),
+      throwsA(isA<AppFailure>()),
+    );
+    expect(repository.categoryRequests, ['hongguo||1|示例']);
   });
 
   testWidgets(

@@ -334,13 +334,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         .where((source) => source.onlineSearch)
         .toList();
     if (online.isEmpty) {
-      return '筛选本机已更新剧库';
+      // 搜索必须调用真实在线搜索：没有在线搜索能力的站源不再提示
+      // "筛选本机已更新剧库"，也不再用离线数据充当搜索结果。
+      return '该站源暂不支持在线搜索';
     }
     final names = online.map((source) => source.name).join('、');
     // 「或拼音/首字母」（0.8.4）：这个能力不写在提示里，用户不会知道。
-    return online.length == _group.sources.length
-        ? '搜索${names}短剧，或拼音/首字母'
-        : '搜索${names}及本机剧库，或拼音/首字母';
+    return '搜索${names}短剧，或拼音/首字母';
   }
 
   String get _category => _categorySelections[_group.id] ?? '';
@@ -1740,7 +1740,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (!silent && query != _submittedQuery) _items = [];
       }
     });
-    void accept(CatalogPage result) {
+    void accept(CatalogPage result, {bool cached = false}) {
       if (!mounted || generation != _generation) return;
       _retryAttempt = 0;
       _retryTimer?.cancel();
@@ -1767,12 +1767,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // 首次安装时剧库缓存是空的，舞台会算不出来；第一页网络数据落地后
       // 缓存里有货了，这里再补算一次（`_ensureStage` 内部有 built 门闩，
       // 已经有舞台时是空操作）。
-      if (_categoryCards.isEmpty && query.isEmpty) {
-        _stageBuilt = false;
-        // 这里刻意不传 allowLocal：分类菜单还没回来时先别建舞台，否则会把
-        // `local:` 钉成最终 id（点分类会退化成整库第一页）。菜单回来（或
-        // 失败收尾）后 `_loadCategories` 会用 `allowLocal: true` 补建。
-        _ensureStage();
+      if (query.isEmpty && !more) {
+        if (_categoryCards.isEmpty) {
+          _stageBuilt = false;
+          // 这里刻意不传 allowLocal：分类菜单还没回来时先别建舞台，否则会把
+          // `local:` 钉成最终 id（点分类会退化成整库第一页）。菜单回来（或
+          // 失败收尾）后 `_loadCategories` 会用 `allowLocal: true` 补建。
+          _ensureStage();
+        } else if (!cached && result.warning.isEmpty) {
+          // 在线刷新落地后重建舞台：轮播 / 分类入口读的是本地剧库，
+          // 不重建就会一直停在进站源时那份缓存快照上。
+          _refreshStage();
+        }
       }
     }
 
@@ -1785,9 +1791,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         useCache: useCache,
         force: force,
         cacheOnly: cacheOnly,
-        onCached: (result) => accept(result),
+        onCached: (result) => accept(result, cached: true),
       );
-      accept(result);
+      accept(result, cached: cacheOnly);
     } catch (error) {
       if (!mounted || generation != _generation) return;
       // 0.8.38：加载失败**不再往发现页抛任何错误 UI**（用户明确要求"让用户
@@ -1927,14 +1933,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
       );
     }
-    // 拼音/首字母（0.8.4）：`_load` 会识别纯字母关键词，同时执行站源搜索和
-    // 本地拼音匹配，并在 `_visible` 中合并去重。
+    // 搜索一律走真实在线搜索（`_onlineSearch` 为真时 `_load` 会把关键词
+    // 发给站源）；没有在线搜索能力的站源不拿本地剧库过滤冒充搜索结果。
     if (_onlineSearch) {
       _load();
-    } else if (isPinyinQuery(_search.text)) {
-      // 不联网的站源本来就在 `_items` 里筛，这里只是把「搜索态」标出来，
-      // 好让电视切到搜索结果页——否则用户看不出搜索到底生效了没有。
-      setState(() => _pinyinQuery = _search.text.trim());
     } else {
       setState(() {
         _pinyinQuery = '';
@@ -2268,6 +2270,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Drama> _computeVisible() {
     final query = _search.text.trim().toLowerCase();
 
+    // 不支持在线搜索的站源：搜索不返回本地剧库的过滤结果，直接空列表
+    // 由空态明确提示"暂不支持在线搜索"。
+    if (query.isNotEmpty && !_onlineSearch) return const [];
+
     bool allowed(Drama drama) {
       if (!_dramaVisible(drama)) return false;
       if (_category.startsWith('local:') &&
@@ -2297,14 +2303,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return sortCatalog(merged.values, widget.store.catalogView);
     }
 
+    // 搜索关键词已经由站源在线筛选；这里只做本地视图筛选（分类 / 权限 /
+    // VIP / 标签），不再在本地按标题做离线匹配。
     return sortCatalog(
-      _items.where((drama) {
-        if (!allowed(drama)) return false;
-        if (query.isEmpty) return true;
-        // 在线搜索结果已经由站源筛选；本地站源仍按标题/描述/标签过滤。
-        if (_onlineSearch) return true;
-        return matchesDramaQuery(drama, query);
-      }),
+      _items.where(allowed),
       widget.store.catalogView,
     );
   }
@@ -3067,6 +3069,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final items = _visible;
     final television = AppLayout.isTelevision(context);
     final viewFiltered = _catalogViewFiltered(widget.store.catalogView);
+    // 不支持在线搜索的站源：搜索不再拿本地剧库过滤，明确提示不支持。
+    final searchUnsupported =
+        _search.text.trim().isNotEmpty && !_onlineSearch;
     return Column(
       children: [
         // 0.8.38：桌面原来那块 Jellyfin 式单张主推横幅已经撤掉——热榜轮播
@@ -3221,7 +3226,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               child: _loading && _items.isEmpty
                   ? const DramaGridSkeleton()
                   : items.isEmpty
-                  ? (viewFiltered && _submittedQuery.isEmpty
+                  ? (searchUnsupported
+                        ? const StatusPanel(
+                            title: '该站源暂不支持在线搜索',
+                            message: '请切换到支持在线搜索的站源，或清除搜索浏览全部内容。',
+                          )
+                        : viewFiltered && _submittedQuery.isEmpty
                         ? StatusPanel(
                             // 筛选后一部都不剩时给条出路：标题行不在空态里，
                             // 没有这个按钮用户只能去别处绕回来清筛选。

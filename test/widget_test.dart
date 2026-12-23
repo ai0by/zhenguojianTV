@@ -168,7 +168,7 @@ void main() {
     expect(find.text('测试短剧'), findsOneWidget);
   });
 
-  testWidgets('fresh disk catalog skips the network and resumes pagination', (
+  testWidgets('fresh disk catalog renders at once then refreshes online', (
     tester,
   ) async {
     final repository = FixtureRepository();
@@ -182,19 +182,11 @@ void main() {
     addTearDown(local.dispose);
     await tester.pumpWidget(catalogApp(repository, local));
     await tester.pumpAndSettle();
+    // 缓存先秒开；但 fresh 缓存不再跳过网络：进入站源会强制拉一次在线首页。
     expect(find.text('测试短剧'), findsOneWidget);
-    expect(repository.requests, isEmpty);
-    await tester.scrollUntilVisible(
-      find.text('加载更多'),
-      200,
-      scrollable: find.descendant(
-        of: find.byType(CustomScrollView),
-        matching: find.byType(Scrollable),
-      ),
-    );
-    await tester.tap(find.text('加载更多'));
-    await tester.pumpAndSettle();
-    expect(repository.pages, [4]);
+    expect(repository.requests, ['hongguo']);
+    expect(repository.pages, [1]);
+    expect(repository.forced, [true]);
     final refresh = find.byKey(const ValueKey('catalog-refresh'));
     if (refresh.evaluate().isNotEmpty) {
       await tester.tap(refresh);
@@ -204,8 +196,8 @@ void main() {
       await tester.tap(find.text('更新剧库'));
     }
     await tester.pumpAndSettle();
-    expect(repository.pages, [4, 1]);
-    expect(repository.forced, [false, true]);
+    expect(repository.pages, [1, 1]);
+    expect(repository.forced, [true, true]);
     expect(tester.takeException(), isNull);
   });
 

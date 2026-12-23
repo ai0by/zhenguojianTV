@@ -164,14 +164,13 @@ type nativeInput struct {
 }
 
 type nativeCatalogResult struct {
-	Items       []nativeDrama `json:"items"`
-	HasMore     bool          `json:"hasMore"`
-	Page        int           `json:"page"`
-	Warning     string        `json:"warning,omitempty"`
-	LocalSearch bool          `json:"localSearch"`
-	Fresh       bool          `json:"fresh"`
-	hongguo     *hongguoCatalogState
-	saveError   error
+	Items     []nativeDrama `json:"items"`
+	HasMore   bool          `json:"hasMore"`
+	Page      int           `json:"page"`
+	Warning   string        `json:"warning,omitempty"`
+	Fresh     bool          `json:"fresh"`
+	hongguo   *hongguoCatalogState
+	saveError error
 }
 
 type nativePlan struct {
@@ -867,12 +866,22 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		return result, nil
 	}
 	// 2048AI（2026-12）：搜索走 /search?contentType=drama，与目录同一套 JSON。
+	// 搜索一律在线：失败直接报错，不再回退本地缓存冒充搜索结果。
 	if query != "" && source == sourceAI2048 {
 		items, more, err := d.fetchAI2048CatalogPage(ctx, page, category, query)
 		if err != nil {
-			if cached, found := engine.localCachedFallback(source, category, query, page); found {
-				return cached, nil
-			}
+			return result, err
+		}
+		for _, drama := range items {
+			result.Items = append(result.Items, nativeNormalize(drama))
+		}
+		result.HasMore = more
+		return result, nil
+	}
+	// 黄果AI（2026-12）：搜索走 /api/search?q=，与目录同一套 JSON 卡片。
+	if query != "" && source == sourceHuangguoAI {
+		items, more, err := d.fetchHuangguoAISearchPage(ctx, page, query)
+		if err != nil {
 			return result, err
 		}
 		for _, drama := range items {
@@ -887,9 +896,6 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		if _, found := maccmsAPIProfileFor(source); found {
 			items, more, err := d.fetchMaccmsAPICatalogPage(ctx, source, page, category, query)
 			if err != nil {
-				if cached, found := engine.localCachedFallback(source, category, query, page); found {
-					return cached, nil
-				}
 				return result, err
 			}
 			for _, drama := range items {
@@ -913,21 +919,11 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		}
 	}
 	if query != "" {
-		engine.mu.Lock()
-		items := append([]nativeDrama{}, engine.catalogs[source]...)
-		engine.mu.Unlock()
-		for _, item := range items {
-			text := hongguoSearchText(item.Title + " " + item.Description + " " + strings.Join(item.Tags, " "))
-			matches := true
-			for _, word := range strings.Fields(query) {
-				matches = matches && strings.Contains(text, hongguoSearchText(word))
-			}
-			if matches {
-				result.Items = append(result.Items, item)
-			}
-		}
-		result.LocalSearch = true
-		return result, nil
+		// 剩下的是没有在线搜索能力的站源（黄豆 / 网果 / 黄果剧场 / 黄果旧版）。
+		// 以前这里会在本地剧库里按关键词过滤并返回（LocalSearch），搜索结果
+		// 看起来就是离线快照；用户要求搜索必须调用真实在线搜索，所以这里
+		// 明确报错，不再拿离线数据冒充搜索结果。
+		return result, errors.New("该站源暂不支持在线搜索")
 	}
 	unlock, lockErr := engine.lockSourceCatalog(ctx, source)
 	if lockErr != nil {

@@ -14,8 +14,10 @@ import (
 //     只缓存浏览过的页并封顶，避免 catalogs.json 无界变大。
 //   - 筛选分工不同：森林分类 / 时间 / 搜索一律带接口参数（t/h/wd）
 //     在线查询，不拼本地伪分类、不把本地条目混进在线结果，缓存只作
-//     首屏秒开与在线失败时的离线回退；2048 可以用本地缓存筛选
-//     （分类 / 搜索先本地过滤，在线请求补新数据）。
+//     首屏秒开与在线失败时的离线回退（仅目录页）；2048 可以用本地缓存
+//     筛选分类（分类先本地过滤，在线请求补新数据）。
+//   - 搜索一律在线（2026-12 用户定版）：在线搜索失败不再回退本地缓存
+//     冒充搜索结果，避免用户把离线条目当成真实搜索命中。
 const (
 	localCatalogTTL          = 6 * time.Hour
 	localCatalogBucketCap    = 400
@@ -112,66 +114,36 @@ func catalogBucketAccessTime(state nativeCatalogState) time.Time {
 }
 
 // localCachedFallback 森林 / 2048 在线请求失败时回退有界本地缓存：
-// 目录页直接给缓存桶（无对应桶时在全部本地条目里按分类过滤）；
-// 搜索在本地条目里按标题 + 分类匹配。森林正常筛选仍走在线接口，
-// 这里只是断网兜底并带提示，不冒充在线结果。
+// 只给目录页兜底（无对应桶时在全部本地条目里按分类过滤）。搜索一律
+// 在线，不在这里回退本地条目。
 func (engine *nativeEngine) localCachedFallback(source, category, query string, page int) (nativeCatalogResult, bool) {
-	if !isBoundedCatalogSource(source) {
+	if !isBoundedCatalogSource(source) || query != "" {
 		return nativeCatalogResult{}, false
 	}
-	if query == "" {
-		cached := engine.nativeCached(nativeCatalogKey(source, category))
-		if len(cached.Items) == 0 && category != "" {
-			engine.mu.Lock()
-			seen := map[string]bool{}
-			for key, bucket := range engine.catalogs {
-				base, _, _ := strings.Cut(key, "|")
-				if canonicalProviderSource(base) != source {
-					continue
-				}
-				for _, item := range bucket {
-					if !seen[item.ID] && boundedItemMatchesCategory(source, category, item) {
-						seen[item.ID] = true
-						cached.Items = append(cached.Items, item)
-					}
-				}
-			}
-			engine.mu.Unlock()
-		}
-		if len(cached.Items) == 0 {
-			return nativeCatalogResult{}, false
-		}
-		cached.Fresh = false
-		cached.Warning = "网络请求失败，已显示本地缓存"
-		return cached, true
-	}
-	engine.mu.Lock()
-	seen := map[string]bool{}
-	var items []nativeDrama
-	for key, bucket := range engine.catalogs {
-		base, _, _ := strings.Cut(key, "|")
-		if canonicalProviderSource(base) != source {
-			continue
-		}
-		for _, item := range bucket {
-			if seen[item.ID] || !strings.Contains(item.Title, query) {
+	cached := engine.nativeCached(nativeCatalogKey(source, category))
+	if len(cached.Items) == 0 && category != "" {
+		engine.mu.Lock()
+		seen := map[string]bool{}
+		for key, bucket := range engine.catalogs {
+			base, _, _ := strings.Cut(key, "|")
+			if canonicalProviderSource(base) != source {
 				continue
 			}
-			if category != "" && !boundedItemMatchesCategory(source, category, item) {
-				continue
+			for _, item := range bucket {
+				if !seen[item.ID] && boundedItemMatchesCategory(source, category, item) {
+					seen[item.ID] = true
+					cached.Items = append(cached.Items, item)
+				}
 			}
-			seen[item.ID] = true
-			items = append(items, item)
 		}
+		engine.mu.Unlock()
 	}
-	engine.mu.Unlock()
-	if len(items) == 0 {
+	if len(cached.Items) == 0 {
 		return nativeCatalogResult{}, false
 	}
-	return nativeCatalogResult{
-		Items: items, Page: max(1, page), HasMore: false,
-		Warning: "网络请求失败，已显示本地缓存中的匹配结果",
-	}, true
+	cached.Fresh = false
+	cached.Warning = "网络请求失败，已显示本地缓存"
+	return cached, true
 }
 
 func boundedItemMatchesCategory(source, category string, item nativeDrama) bool {

@@ -140,6 +140,13 @@ void main() {
     expect(sources['ezdmw']?.name, 'E站');
     expect(sources['ezdmw']?.onlineSearch, isTrue);
     expect(sources['ezdmw']?.pagedSearch, isTrue);
+    // 黄果AI 2026-12 接入在线搜索（/api/search?q=），支持翻页。
+    expect(sources['huangguoai']?.onlineSearch, isTrue);
+    expect(sources['huangguoai']?.pagedSearch, isTrue);
+    // 没有在线搜索能力的站源不能冒充在线搜索：黄豆 / 黄果剧场 / 黄果旧版。
+    for (final id in ['huangdou', 'huangguo-video', 'cloudfront']) {
+      expect(sources[id]?.onlineSearch, isFalse, reason: '$id 没有在线搜索');
+    }
   });
 
   // 0.8.11：新增四个苹果CMS 采集站。它们共用一套适配器，差异只在路由配置里，

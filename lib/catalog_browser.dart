@@ -294,6 +294,10 @@ class CatalogBrowser {
     final generation = ++session.generation;
     final failures = <String, String>{};
     final sourceOrder = requests.keys.toList();
+    if (query.isNotEmpty &&
+        !sourceOrder.any((source) => SourceSite.byId(source).onlineSearch)) {
+      throw AppFailure('该站源暂不支持在线搜索');
+    }
     for (final source in sourceOrder) {
       session.entries.putIfAbsent(source, _CatalogEntry.new);
     }
@@ -309,14 +313,16 @@ class CatalogBrowser {
           if (index < row.length) items[row[index].id] = row[index];
         }
       }
-      if (choice != null) {
+      // 搜索只认站源在线返回的结果：不再把本地剧库条目按关键词混进
+      // 搜索结果（以前 2048 / 黄果等非在线筛选源会在这里被补进缓存条目，
+      // 用户看到的就是"搜索用的是离线数据"）。分类浏览（query 为空）仍保留
+      // 2048 等站源的本地条目补充。
+      if (choice != null && query.isEmpty) {
         for (final source in group.sources) {
           if (onlineFilterSources.contains(source.id)) continue;
           for (final item in _library[source.id]?.values ?? const <Drama>[]) {
-            if ((choice.category.local ||
-                    categoryName(item.category) == choice.category.name) &&
-                (query.isEmpty ||
-                    item.title.toLowerCase().contains(query.toLowerCase()))) {
+            if (choice.category.local ||
+                categoryName(item.category) == choice.category.name) {
               items.putIfAbsent(item.id, () => item);
             }
           }
@@ -358,14 +364,23 @@ class CatalogBrowser {
       final cached = snapshot();
       if (cached.items.isNotEmpty) onCached?.call(cached);
       if (cacheOnly) return cached;
-      if (cached.fresh && cached.items.isNotEmpty) return cached;
+      // 0.9.4：不再因为缓存 fresh 就直接返回离线数据。进入 / 切换站源时
+      // 先用缓存秒开（onCached），随后照常向站源在线刷新一次（见下方
+      // force 参数），保证"刚进入站源"拿到的不是旧快照。
     }
 
     await _each(sourceOrder, (source) async {
       if (generation != session.generation) return;
       final entry = session.entries[source]!;
       if (more && !entry.hasMore) return;
-      if (useCache && !force && !more && entry.fresh) return;
+      // 搜索必须调用真实在线搜索：没有在线搜索能力的站源不请求、也不
+      // 拿本地剧库过滤冒充搜索结果（多选聚合时直接跳过这些成员）。
+      if (query.isNotEmpty && !SourceSite.byId(source).onlineSearch) {
+        entry.items = [];
+        entry.hasMore = false;
+        entry.fresh = true;
+        return;
+      }
       final page = more ? entry.nextPage : 1;
       try {
         final result = await repository.catalog(
@@ -373,7 +388,10 @@ class CatalogBrowser {
           category: requests[source]!,
           query: query,
           page: page,
-          force: force,
+          // 首页（非续页、非 cacheOnly）一律强制走在线：缓存只负责首屏
+          // 秒开，不再用 fresh 标记跳过网络请求（用户要求刚进入站源就
+          // 自动刷新，而不是吃 15 分钟 / 6 小时的离线缓存）。
+          force: force || (!more && !cacheOnly),
         );
         if (generation != session.generation) return;
         final items = <String, Drama>{
@@ -402,7 +420,11 @@ class CatalogBrowser {
         }
       } catch (error) {
         if (generation != session.generation) return;
-        entry.nextPage = page;
+        // 缓存兜底时保留原来的分页位置：首屏刷新失败后「加载更多」仍从
+        // 缓存页码的下一页继续，而不是回到第 1 页重拉。
+        entry.nextPage = !more && entry.page > 0 && entry.items.isNotEmpty
+            ? entry.page + 1
+            : page;
         entry.hasMore = query.isEmpty || SourceSite.byId(source).pagedSearch;
         entry.fresh = false;
         failures[source] = error.toString();
