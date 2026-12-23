@@ -120,10 +120,13 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 	cache := &nativeCoverCache{
 		directory: filepath.Join(directory, "covers-v2"), downloader: downloader,
 		entries: map[string]nativeCoverEntry{}, pending: map[string]*nativeCoverCall{},
-		slots: make(chan struct{}, 6), limit: nativeCoverCacheBytes,
+		// 0.9.4：一屏往往有十几到几十张封面，6 个下载槽 + 15s 排队超时会让
+		// 排在后面的慢图整批超时（用户看到「很多站源封面不加载 / 加载慢」）。
+		// 放宽到 12 槽、60s 排队、3 个修复槽；并发由上层核心桥 8 路再收一道。
+		slots: make(chan struct{}, 12), limit: nativeCoverCacheBytes,
 		entryLimit: nativeCoverCacheEntries, globalLimit: nativeCoverCacheGlobalBytes,
 		sizes: map[string]int64{}, counts: map[string]int{}, generations: map[string]int64{},
-		repairSlots: make(chan struct{}, 1), repairs: map[string]*nativeCoverRepair{},
+		repairSlots: make(chan struct{}, 3), repairs: map[string]*nativeCoverRepair{},
 	}
 	_ = os.RemoveAll(filepath.Join(directory, "covers-v1"))
 	buckets, _ := os.ReadDir(cache.directory)
@@ -258,7 +261,7 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, generation int64, key string, drama nativeDrama, referer, fallback string, call *nativeCoverCall) {
 	var data []byte
 	var err error
-	queueCtx, queueCancel := context.WithTimeout(fetchCtx, 15*time.Second)
+	queueCtx, queueCancel := context.WithTimeout(fetchCtx, 60*time.Second)
 	select {
 	case cache.slots <- struct{}{}:
 		queueCancel()

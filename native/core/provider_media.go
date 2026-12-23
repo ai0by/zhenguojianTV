@@ -132,7 +132,8 @@ func providerSourceForURL(raw string) string {
 		return sourceHuangju
 	case duanju51MirrorHost(host):
 		return sourceDuanju51
-	case yeguoMirrorHost(host) || host == "api.ekzhadks.cc" || strings.HasSuffix(host, ".jihhwozu.cc"):
+	case yeguoMirrorHost(host) || host == "api.ekzhadks.cc" ||
+		strings.HasSuffix(host, ".jihhwozu.cc") || strings.HasSuffix(host, ".hcyhkokt.cc"):
 		return sourceYeguo
 	case xiangjiaoMirrorHost(host):
 		return sourceXiangjiao

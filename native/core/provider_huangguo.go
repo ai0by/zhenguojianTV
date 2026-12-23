@@ -231,7 +231,8 @@ func canonicalProviderSource(source string) string {
 		"51djapp.com", "51dj44.com", "civrcshe.cc", "qhcywnvu.cc":
 		return sourceDuanju51
 	case "yeguo", "野果", "野果短剧", "blue.ekzhadks.cc", "api.ekzhadks.cc",
-		"22e8d4.jihhwozu.cc", "as.jihhwozu.cc", "api.jihhwozu.cc":
+		"22e8d4.jihhwozu.cc", "as.jihhwozu.cc", "api.jihhwozu.cc",
+		"22e8d4.hcyhkokt.cc", "as.hcyhkokt.cc", "api.hcyhkokt.cc":
 		return sourceYeguo
 	case "xiangjiao", "香蕉", "香蕉短剧", "xiangjiaoai.ai", "xiangjiao01.com":
 		return sourceXiangjiao

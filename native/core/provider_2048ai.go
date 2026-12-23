@@ -55,6 +55,9 @@ const (
 	ai2048MaxQuery   = 128
 )
 
+// 0.9.4：详情 404（资源已下架 / 老缓存 ID 失效）时用于触发按标题重定位。
+var errAI2048Gone = errors.New("2048AI 资源已下架或不存在")
+
 // ai2048SiteBaseURL 是站点地址（Referer / 封面来源），也是单测覆盖点。
 // 远程镜像配置（config/source_mirrors.json 的 2048ai 段）优先于它。
 var ai2048SiteBaseURL = "https://2048ai.vip"
@@ -203,6 +206,16 @@ func (d *Downloader) ai2048Request(ctx context.Context, route string, values url
 		return nil, errors.New("2048AI 返回的数据过大或读取失败")
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		// 上游详情不存在时回 HTTP 404 + {"code":404,"message":"短剧不存在"}。
+		// 以前直接抛英文 HTTP 404，用户只看到「没有这个资源」摸不着头脑；
+		// 这里把业务文案带出来，并标成 errAI2048Gone 让详情层按标题重定位。
+		var gone struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(body, &gone) == nil && (response.StatusCode == http.StatusNotFound || gone.Code == 404) {
+			return nil, fmt.Errorf("%w：%s", errAI2048Gone, truncate(strings.TrimSpace(gone.Message), 120))
+		}
 		return nil, d.catalogResponseError(request, response, body)
 	}
 	var envelope struct {
@@ -217,6 +230,9 @@ func (d *Downloader) ai2048Request(ctx context.Context, route string, values url
 	}
 	if envelope.Code != 0 && envelope.Code != 200 {
 		if detail := strings.TrimSpace(envelope.Message); detail != "" {
+			if envelope.Code == 404 {
+				return nil, fmt.Errorf("%w：%s", errAI2048Gone, truncate(detail, 120))
+			}
 			return nil, errors.New("2048AI 接口错误：" + truncate(detail, 120))
 		}
 		return nil, fmt.Errorf("2048AI 接口错误（code=%d）", envelope.Code)
@@ -460,14 +476,96 @@ func (d *Downloader) fetchAI2048CatalogPage(ctx context.Context, page int, categ
 	return items, hasMore, errors.Join(videoErr, dramaErr)
 }
 
+// 0.9.4：详情 404（老缓存 ID 已下架）时按标题去搜索接口重定位新 ID。
+// 2048 每天上下架资源，旧剧库里会留着已删除的 ID；直接报错用户只能看到
+// 「没有这个资源」。搜索接口按标题能精确找回重新上架的同一部剧。
+func ai2048NormalizeTitle(title string) string {
+	title = strings.TrimSpace(title)
+	var builder strings.Builder
+	for _, r := range title {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			continue
+		}
+		if r >= 0xFF01 && r <= 0xFF5E {
+			r -= 0xFEE0
+		}
+		builder.WriteRune(r)
+	}
+	return strings.ToLower(builder.String())
+}
+
+func (d *Downloader) ai2048RelocateByTitle(ctx context.Context, title, wantKind string) (kind, numeric string, ok bool) {
+	title = strings.TrimSpace(title)
+	if title == "" || len([]rune(title)) > ai2048MaxQuery {
+		return "", "", false
+	}
+	values := ai2048PageValues(1)
+	values.Set("q", title)
+	values.Set("contentType", "all")
+	values.Set("sortBy", "relevance")
+	payload, err := d.ai2048FetchPage(ctx, "/search", values)
+	if err != nil {
+		return "", "", false
+	}
+	want := ai2048NormalizeTitle(title)
+	for _, row := range payload.Items {
+		if row.ID <= 0 || strings.TrimSpace(row.Title) == "" {
+			continue
+		}
+		candidate := ""
+		switch row.ContentType {
+		case "drama":
+			candidate = "d"
+		case "video":
+			candidate = "v"
+		default:
+			continue
+		}
+		if wantKind != "" && candidate != wantKind {
+			continue
+		}
+		if ai2048NormalizeTitle(row.Title) != want {
+			continue
+		}
+		return candidate, strconv.FormatInt(row.ID, 10), true
+	}
+	return "", "", false
+}
+
 func (d *Downloader) fetchAI2048Detail(ctx context.Context, sourceID string) (Drama, []Chapter, error) {
+	return d.fetchAI2048DetailWithTitle(ctx, sourceID, "")
+}
+
+func (d *Downloader) fetchAI2048DetailWithTitle(ctx context.Context, sourceID, title string) (Drama, []Chapter, error) {
 	kind, numericID, valid := ai2048ParseSourceID(sourceID)
 	if !valid {
 		return Drama{}, nil, errors.New("2048AI 剧集 ID 无效")
 	}
+	bare := sourceID == numericID
 	if kind == "v" {
-		return d.fetchAI2048VideoDetail(ctx, numericID)
+		drama, chapters, err := d.fetchAI2048VideoDetail(ctx, numericID)
+		if errors.Is(err, errAI2048Gone) {
+			if _, foundID, ok := d.ai2048RelocateByTitle(ctx, title, "v"); ok {
+				return d.fetchAI2048VideoDetail(ctx, foundID)
+			}
+		}
+		return drama, chapters, err
 	}
+	drama, chapters, err := d.fetchAI2048DramaDetail(ctx, numericID, bare)
+	if errors.Is(err, errAI2048Gone) {
+		if foundKind, foundID, ok := d.ai2048RelocateByTitle(ctx, title, ""); ok {
+			if foundKind == "v" {
+				return d.fetchAI2048VideoDetail(ctx, foundID)
+			}
+			if relocated, relocatedChapters, relocatedErr := d.fetchAI2048DramaDetail(ctx, foundID, false); relocatedErr == nil {
+				return relocated, relocatedChapters, nil
+			}
+		}
+	}
+	return drama, chapters, err
+}
+
+func (d *Downloader) fetchAI2048DramaDetail(ctx context.Context, numericID string, legacyBareID bool) (Drama, []Chapter, error) {
 	data, err := d.ai2048Request(ctx, "/short-dramas/"+url.PathEscape(numericID), url.Values{"productId": {"1"}})
 	if err != nil {
 		return Drama{}, nil, err
@@ -486,7 +584,7 @@ func (d *Downloader) fetchAI2048Detail(ctx context.Context, sourceID string) (Dr
 		return Drama{}, nil, errors.New("2048AI 分集目录格式无效")
 	}
 	drama := ai2048DramaFromRow(payload.ai2048Drama, "d")
-	if sourceID == numericID {
+	if legacyBareID {
 		drama.ID = sourceAI2048 + ":" + numericID
 		drama.SourceID = numericID
 	}

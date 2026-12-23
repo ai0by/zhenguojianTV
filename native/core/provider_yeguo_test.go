@@ -207,10 +207,12 @@ func TestYeguoCryptoDiscoveryIgnoresSourceGate(t *testing.T) {
 	}
 }
 
-// 0.8.48：野果换成新一代 jihhwozu.cc 域名（国内直连 200），页面镜像与 API
+// 2026-12-23：野果换成 hcyhkokt.cc 域名（国内直连 200），页面镜像与 API
 // 各自独立。内置池必须排在最前，远程配置同步；旧域名保留在池尾兜底。
-func TestYeguoMirrorsPreferDirectJihhwozu(t *testing.T) {
+func TestYeguoMirrorsPreferDirectHcyhkokt(t *testing.T) {
 	wantMirrors := []string{
+		"https://22e8d4.hcyhkokt.cc",
+		"https://as.hcyhkokt.cc",
 		"https://22e8d4.jihhwozu.cc",
 		"https://as.jihhwozu.cc",
 		"https://blue.ekzhadks.cc",
@@ -227,10 +229,11 @@ func TestYeguoMirrorsPreferDirectJihhwozu(t *testing.T) {
 	if yeguoBaseURL != wantMirrors[0] {
 		t.Fatalf("yeguoBaseURL = %q, want %q", yeguoBaseURL, wantMirrors[0])
 	}
-	if len(yeguoAPIBaseMirrors) < 2 || yeguoAPIBaseMirrors[0] != "https://api.jihhwozu.cc" {
-		t.Fatalf("yeguoAPIBaseMirrors = %v, want api.jihhwozu.cc first", yeguoAPIBaseMirrors)
+	if len(yeguoAPIBaseMirrors) < 3 || yeguoAPIBaseMirrors[0] != "https://api.hcyhkokt.cc" {
+		t.Fatalf("yeguoAPIBaseMirrors = %v, want api.hcyhkokt.cc first", yeguoAPIBaseMirrors)
 	}
-	for _, host := range []string{"22e8d4.jihhwozu.cc", "as.jihhwozu.cc", "api.jihhwozu.cc"} {
+	for _, host := range []string{"22e8d4.hcyhkokt.cc", "as.hcyhkokt.cc", "api.hcyhkokt.cc",
+		"22e8d4.jihhwozu.cc", "api.jihhwozu.cc"} {
 		if got := providerSourceForURL("https://" + host + "/x"); got != sourceYeguo {
 			t.Fatalf("providerSourceForURL(%s) = %q, want %q", host, got, sourceYeguo)
 		}
@@ -267,7 +270,7 @@ func TestYeguoAPICallFallsBackToNextBase(t *testing.T) {
 			return sourceFixtureResponse(request, http.StatusOK, `{"version":1,"ttl_seconds":3600,"sources":{}}`), nil
 		}
 		hosts = append(hosts, request.URL.Hostname())
-		if request.URL.Hostname() == "api.jihhwozu.cc" {
+		if request.URL.Hostname() == "api.hcyhkokt.cc" {
 			return sourceFixtureResponse(request, http.StatusBadGateway, `bad gateway`), nil
 		}
 		return sourceFixtureResponse(request, http.StatusOK, `{"errcode":0,"data":{"list":[{"video_id":"1","title":"新剧"}]}}`), nil
@@ -276,8 +279,8 @@ func TestYeguoAPICallFallsBackToNextBase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("API 域名兜底失败: %v", err)
 	}
-	if len(hosts) < 2 || hosts[0] != "api.jihhwozu.cc" || hosts[1] != "api.ekzhadks.cc" {
-		t.Fatalf("请求域名顺序 = %v, want [api.jihhwozu.cc api.ekzhadks.cc]", hosts)
+	if len(hosts) < 2 || hosts[0] != "api.hcyhkokt.cc" || hosts[1] != "api.jihhwozu.cc" {
+		t.Fatalf("请求域名顺序 = %v, want [api.hcyhkokt.cc api.jihhwozu.cc]", hosts)
 	}
 	if items := yeguoDramas(decoded); len(items) != 1 || items[0].Title != "新剧" {
 		t.Fatalf("兜底响应解析异常: %#v", items)

@@ -298,6 +298,14 @@ func (d *Downloader) providerBaseCandidates(ctx context.Context, source string, 
 			add(origin)
 		}
 	}
+	// 2026-12-23：野果旧域名 jihhwozu.cc 已整体失效，若设备上缓存着旧的
+	// source_mirrors.json（TTL 1 小时），远程配置会把失效域名排在内置新域名前，
+	// 首页 / payload 竞速把整个请求预算耗尽，表现就是「获取集数失败」。
+	// 这里把新域名提到远程配置之前；新域名失效时会继续落到远程配置热更新。
+	if canonicalProviderSource(source) == sourceYeguo {
+		add(yeguoBaseURL)
+		add("https://as.hcyhkokt.cc")
+	}
 	if remote := d.remoteProviderMirrors(ctx); remote != nil {
 		for _, origin := range remote[source] {
 			add(origin)

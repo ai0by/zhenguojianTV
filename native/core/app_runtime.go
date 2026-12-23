@@ -1090,7 +1090,8 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	case sourceJinguo:
 		raw, chapters, err = engine.downloader.fetchJinguoDetail(ctx, sourceID)
 	case sourceAI2048:
-		raw, chapters, err = engine.downloader.fetchAI2048Detail(ctx, sourceID)
+		// 0.9.4：老缓存 ID 已下架时按标题重定位新 ID，避免「点详情提示没有这个资源」。
+		raw, chapters, err = engine.downloader.fetchAI2048DetailWithTitle(ctx, sourceID, drama.Title)
 	case source91DJ, sourceRelang:
 		raw, chapters, err = engine.downloader.fetchPlayletDetail(ctx, source, sourceID)
 	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao:

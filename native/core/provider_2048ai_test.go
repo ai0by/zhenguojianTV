@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -259,5 +260,46 @@ func TestAI2048LegacyAndPrefixedDramaID(t *testing.T) {
 	})
 	if err != nil || media.URL == "" {
 		t.Errorf("前缀 id 取流失败: %+v err=%v", media, err)
+	}
+}
+
+// 0.9.4：老缓存里已下架的 ID 请求详情回 404，必须按标题搜索重定位到新 ID
+// 并拿到分集，而不是让用户看到「没有这个资源」。
+func TestAI2048RelocatesGoneDetailByTitle(t *testing.T) {
+	var paths []string
+	downloader := ai2048Fixture(t, func(request *http.Request) (*http.Response, error) {
+		paths = append(paths, request.URL.Path)
+		switch {
+		case request.URL.Path == "/api/v1/short-dramas/999":
+			return sourceFixtureResponse(request, http.StatusNotFound, `{"code":404,"message":"短剧不存在"}`), nil
+		case request.URL.Path == "/api/v1/search":
+			if request.URL.Query().Get("q") != "示例剧一" {
+				t.Errorf("重定位搜索词错误: %s", request.URL.RawQuery)
+			}
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":200,"message":"ok","data":{"items":[
+			 {"id":101,"title":"示例剧一","contentType":"drama","coverUrl":"https://img.test/a.jpg","episodeCount":3}
+			],"total":1,"page":1,"size":24,"totalPages":1}}`), nil
+		case request.URL.Path == "/api/v1/short-dramas/101":
+			return sourceFixtureResponse(request, http.StatusOK, ai2048DetailFixture), nil
+		default:
+			t.Fatalf("意外请求 %s", request.URL.Path)
+			return nil, nil
+		}
+	})
+	_, _, err := downloader.fetchAI2048Detail(context.Background(), "999")
+	if !errors.Is(err, errAI2048Gone) {
+		t.Fatalf("无标题时该报资源已下架: %v", err)
+	}
+	paths = nil
+	drama, chapters, err := downloader.fetchAI2048DetailWithTitle(context.Background(), "999", "示例剧一")
+	if err != nil {
+		t.Fatalf("按标题重定位失败: %v", err)
+	}
+	if drama.ID != "2048ai:d101" || len(chapters) != 3 {
+		t.Fatalf("重定位结果异常: drama=%+v chapters=%d", drama, len(chapters))
+	}
+	if len(paths) != 3 || paths[0] != "/api/v1/short-dramas/999" ||
+		paths[1] != "/api/v1/search" || paths[2] != "/api/v1/short-dramas/101" {
+		t.Fatalf("请求顺序异常: %v", paths)
 	}
 }

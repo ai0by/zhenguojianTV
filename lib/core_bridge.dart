@@ -383,10 +383,12 @@ class NativeRepository extends AppRepository {
   ///
   /// 首屏海报墙一次会挂出十几二十张封面，每张都走 `Isolate.run` + 原生单锁：
   /// 全放出去会把原生请求队列塞满，目录 / 分类 / 播放取流全排在后面，表现
-  /// 就是「打开 App 很卡、封面一张张慢慢冒」。这里在 Dart 侧限到 4 路并发，
+  /// 就是「打开 App 很卡、封面一张张慢慢冒」。这里在 Dart 侧限到 8 路并发，
   /// 并合并同一部剧的在途请求，其余排队但不会丢。
-  static const _coverConcurrency = 4;
-  static const _coverQueueTimeout = Duration(seconds: 25);
+  // 0.9.4：原先 4 路并发会把慢图排到十几秒之后，与原生层 12 个下载槽
+  // 配合放宽到 8 路，排队超时从 25s 放宽到 45s，缩短整屏封面的收敛时间。
+  static const _coverConcurrency = 8;
+  static const _coverQueueTimeout = Duration(seconds: 45);
   static const _coverPathCacheLimitPerSource = 800;
   int _coverActive = 0;
   final _coverQueue = <Completer<void>>[];

@@ -25,8 +25,8 @@ import (
 // 而是从当前 Nuxt chunk 动态发现并短时缓存，避免站点重新构建后失效。
 const (
 	sourceYeguo       = "yeguo"
-	yeguoBaseURL      = "https://22e8d4.jihhwozu.cc"
-	yeguoAPIBaseURL   = "https://api.jihhwozu.cc"
+	yeguoBaseURL      = "https://22e8d4.hcyhkokt.cc"
+	yeguoAPIBaseURL   = "https://api.hcyhkokt.cc"
 	yeguoPageSize     = 20
 	yeguoCryptoTTL    = 30 * time.Minute
 	yeguoMaxChunkScan = 96
@@ -40,22 +40,25 @@ const (
 	yeguoCryptoRetryBackoff    = 20 * time.Second
 )
 
-// 0.8.48：野果 2026-12 换了新一代域名（jihhwozu.cc）。这批域名国内直连 200，
-// 旧的 ekzhadks.cc / yeguodj.com 只有走代理才通。页面镜像和 API 是两套域名：
-// API 在 api.jihhwozu.cc，旧 api.ekzhadks.cc 放在池尾兜底。
+// 2026-12-23：野果再次换域名到 hcyhkokt.cc。旧 jihhwozu.cc 的 DNS 被污染到
+// 社交平台 IP（本地解析是 199.59.150.45 / 157.240.3.50，DoH 真 IP 直连也 RST），
+// 用户看到的就是「野果获取集数失败」。新站与旧站同构、同一套 AES key/iv
+// （2acf7e91e9864673 / 1c29882d3ddfcfd6），首页 / _payload.json /
+// api.hcyhkokt.cc/api/theater/exploreList 国内直连全 200。旧域名留在池尾兜底。
 var yeguoAPIBaseMirrors = []string{
 	yeguoAPIBaseURL,
+	"https://api.jihhwozu.cc",
 	"https://api.ekzhadks.cc",
 }
 
-// 0.8.48：新增 22e8d4.jihhwozu.cc / as.jihhwozu.cc（直连可用，与旧站同构、
-// 同一套 AES key/iv，接口数据一致）。旧的 blue.ekzhadks.cc / yeguodj.com 留在
-// 池尾兜底（本机直连 RST，但用户网络下可能仍可用）。
+// 页面镜像与 API 是两套域名，旧的 jihhwozu.cc / ekzhadks.cc / yeguodj.com 留池尾兜底。
 //
 // 0.8.9 记录：更早的 ygdj16.com / hoamqvgal.cc 已不可用——ygdj16.com 返回反爬
 // 挑战页（<meta name="style-origin"> + Base64 脚本），hoamqvgal.cc 已变成「51短剧
 // 入口」SEO 页。不要再加回来。
 var yeguoBaseMirrors = []string{
+	"https://22e8d4.hcyhkokt.cc",
+	"https://as.hcyhkokt.cc",
 	"https://22e8d4.jihhwozu.cc",
 	"https://as.jihhwozu.cc",
 	"https://blue.ekzhadks.cc",

@@ -19,6 +19,25 @@ type nativeCoverRepair struct {
 	retryAt time.Time
 }
 
+// 0.9.4：只有这些站源有「从详情重新取封面地址」的补齐接口。
+// 其余站源（野果、2048、51、91dj、热浪等）走 repair 只会白等一轮超时再拿到
+// 「该站源暂无封面补齐接口」，还把修复槽和 512 条冷却表占满，
+// 挤掉真正能补齐的站源——表现就是「很多站源封面不加载，重试也没用」。
+// 与 rc.16 的 nativeCoverNeedsRepair（按错误类型）叠加使用，双重收窄。
+func canRepairCoverSource(drama nativeDrama) bool {
+	source, _, valid := splitProviderDramaID(drama.ID)
+	if !valid || source == "" {
+		source = canonicalProviderSource(drama.Source)
+	}
+	switch source {
+	case sourceHongguo, sourceHuangdou, sourceHuangju, sourceCloudFront,
+		sourceHuangguoAI, sourceHuangguoVideo,
+		sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao:
+		return true
+	}
+	return false
+}
+
 func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, force bool) (string, error) {
 	cache.mu.Lock()
 	if repair := cache.repairs[drama.ID]; repair != nil && repair.address != "" {
@@ -26,7 +45,7 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 	}
 	cache.mu.Unlock()
 	path, err := cache.loadAddress(ctx, drama, force)
-	if err == nil || ctx.Err() != nil || !nativeCoverNeedsRepair(err) {
+	if err == nil || ctx.Err() != nil || !nativeCoverNeedsRepair(err) || !canRepairCoverSource(drama) {
 		return path, err
 	}
 	address, repairErr := cache.repair(ctx, drama, force)
