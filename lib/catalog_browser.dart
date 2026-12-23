@@ -42,8 +42,9 @@ class _CatalogSession {
 /// 原生层封顶），但筛选不走本地：分类 / 时间 / 搜索一律走接口
 /// 参数（t/h/wd）向站方查询，不从本地缓存拼分类、不把本地条目
 /// 混进在线结果，缓存只作首屏秒开与断网兜底。
-/// 2048 相反：可以本地缓存并用本地缓存筛选（分类 / 搜索先本地
-/// 过滤），在线请求负责补新数据，所以不在这个集合里。
+/// 2048 相反：可以本地缓存并用本地缓存筛选分类，在线请求负责补新数据，
+/// 所以不在这个集合里（搜索仍走在线）。没有在线搜索能力的站源（黄豆 /
+/// 网果 / 黄果剧场 / 黄果旧版）保留离线搜索，本地剧库条目照关键词匹配。
 const onlineFilterSources = {'senlin', 'zy155', 'naixx', 'changzhang'};
 
 class CatalogBrowser {
@@ -294,10 +295,6 @@ class CatalogBrowser {
     final generation = ++session.generation;
     final failures = <String, String>{};
     final sourceOrder = requests.keys.toList();
-    if (query.isNotEmpty &&
-        !sourceOrder.any((source) => SourceSite.byId(source).onlineSearch)) {
-      throw AppFailure('该站源暂不支持在线搜索');
-    }
     for (final source in sourceOrder) {
       session.entries.putIfAbsent(source, _CatalogEntry.new);
     }
@@ -313,16 +310,21 @@ class CatalogBrowser {
           if (index < row.length) items[row[index].id] = row[index];
         }
       }
-      // 搜索只认站源在线返回的结果：不再把本地剧库条目按关键词混进
-      // 搜索结果（以前 2048 / 黄果等非在线筛选源会在这里被补进缓存条目，
-      // 用户看到的就是"搜索用的是离线数据"）。分类浏览（query 为空）仍保留
-      // 2048 等站源的本地条目补充。
-      if (choice != null && query.isEmpty) {
+      // 有在线搜索能力的站源只认站源在线返回的结果，不再把本地剧库条目
+      // 按关键词混进搜索结果（以前 2048 等非在线筛选源会在这里被补进缓存
+      // 条目，用户看到的就是"搜索用的是离线数据"）。分类浏览（query 为空）
+      // 仍保留 2048 等站源的本地条目补充；没有在线搜索能力的站源（黄豆 /
+      // 网果 / 黄果剧场 / 黄果旧版）保留离线搜索，本地条目照关键词匹配。
+      if (choice != null) {
         for (final source in group.sources) {
           if (onlineFilterSources.contains(source.id)) continue;
+          final offline = !SourceSite.byId(source.id).onlineSearch;
           for (final item in _library[source.id]?.values ?? const <Drama>[]) {
-            if (choice.category.local ||
-                categoryName(item.category) == choice.category.name) {
+            if ((choice.category.local ||
+                    categoryName(item.category) == choice.category.name) &&
+                (query.isEmpty ||
+                    (offline &&
+                        item.title.toLowerCase().contains(query.toLowerCase())))) {
               items.putIfAbsent(item.id, () => item);
             }
           }
@@ -373,14 +375,6 @@ class CatalogBrowser {
       if (generation != session.generation) return;
       final entry = session.entries[source]!;
       if (more && !entry.hasMore) return;
-      // 搜索必须调用真实在线搜索：没有在线搜索能力的站源不请求、也不
-      // 拿本地剧库过滤冒充搜索结果（多选聚合时直接跳过这些成员）。
-      if (query.isNotEmpty && !SourceSite.byId(source).onlineSearch) {
-        entry.items = [];
-        entry.hasMore = false;
-        entry.fresh = true;
-        return;
-      }
       final page = more ? entry.nextPage : 1;
       try {
         final result = await repository.catalog(

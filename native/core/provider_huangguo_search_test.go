@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -127,18 +126,27 @@ func TestNativeCatalogHuangguoAISearchUsesOnlineAPI(t *testing.T) {
 	}
 }
 
-func TestNativeCatalogRejectsOfflineSearchForUnsupportedSource(t *testing.T) {
+func TestNativeCatalogOfflineSearchForSourceWithoutOnlineSearch(t *testing.T) {
 	var calls atomic.Int32
 	engine := sourceFixtureEngine(t, func(request *http.Request) (*http.Response, error) {
 		calls.Add(1)
 		return nil, fmt.Errorf("unexpected request: %s", request.URL)
 	})
-	engine.catalogs[sourceWangguo] = []nativeDrama{{ID: "wangguo:1", Source: sourceWangguo, Title: "本地缓存示例"}}
-	_, err := engine.nativeCatalog(context.Background(), nativeInput{Source: sourceWangguo, Query: "示例", Page: 1})
-	if err == nil || !strings.Contains(err.Error(), "暂不支持在线搜索") {
-		t.Fatalf("不支持在线搜索的站源应明确报错，而不是返回离线结果: %v", err)
+	engine.catalogs[sourceWangguo] = []nativeDrama{
+		{ID: "wangguo:1", Source: sourceWangguo, Title: "本地缓存示例"},
+		{ID: "wangguo:2", Source: sourceWangguo, Title: "无关剧目"},
+	}
+	result, err := engine.nativeCatalog(context.Background(), nativeInput{Source: sourceWangguo, Query: "示例", Page: 1})
+	if err != nil {
+		t.Fatalf("没有在线搜索的站源应保留离线搜索: %v", err)
+	}
+	if !result.LocalSearch {
+		t.Fatalf("离线搜索应标记 LocalSearch: %+v", result)
+	}
+	if len(result.Items) != 1 || result.Items[0].ID != "wangguo:1" {
+		t.Fatalf("离线搜索结果错误: %+v", result.Items)
 	}
 	if calls.Load() != 0 {
-		t.Fatalf("不应发起网络请求: %d", calls.Load())
+		t.Fatalf("离线搜索不应发起网络请求: %d", calls.Load())
 	}
 }

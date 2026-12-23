@@ -433,7 +433,7 @@ void main() {
     expect(miss.items.map((drama) => drama.id), isNot(contains('2048ai:old1')));
   });
 
-  test('search only queries sources with real online search', () async {
+  test('sources without online search keep offline search', () async {
     final repository = CategoryRepository();
     repository.cachedPages['wangguo'] = CatalogPage(const [
       Drama(
@@ -448,15 +448,17 @@ void main() {
       SourceSite.wangguo,
     ]);
     final page = await browser.load(mixed, query: '示例');
-    // 只请求支持在线搜索的成员；没有在线搜索的成员不请求、不混入本地条目。
-    expect(repository.categoryRequests, ['hongguo||1|示例']);
-    expect(page.items.map((drama) => drama.id), isNot(contains('wangguo:old1')));
-    const offlineOnly = SourceGroup('offline', '离线', [SourceSite.wangguo]);
-    await expectLater(
-      browser.load(offlineOnly, query: '示例'),
-      throwsA(isA<AppFailure>()),
+    // 有在线搜索的成员走在线；没有在线搜索的成员保留离线搜索：不抛错、
+    // 照常向原生层要本地剧库过滤结果。
+    expect(
+      repository.categoryRequests,
+      unorderedEquals(['hongguo||1|示例', 'wangguo||1|示例']),
     );
-    expect(repository.categoryRequests, ['hongguo||1|示例']);
+    expect(page.items, isNotEmpty);
+    const offlineOnly = SourceGroup('offline', '离线', [SourceSite.wangguo]);
+    final offline = await browser.load(offlineOnly, query: '示例');
+    expect(offline.items, isNotEmpty);
+    expect(repository.categoryRequests, contains('wangguo||1|示例'));
   });
 
   testWidgets(

@@ -164,13 +164,14 @@ type nativeInput struct {
 }
 
 type nativeCatalogResult struct {
-	Items     []nativeDrama `json:"items"`
-	HasMore   bool          `json:"hasMore"`
-	Page      int           `json:"page"`
-	Warning   string        `json:"warning,omitempty"`
-	Fresh     bool          `json:"fresh"`
-	hongguo   *hongguoCatalogState
-	saveError error
+	Items       []nativeDrama `json:"items"`
+	HasMore     bool          `json:"hasMore"`
+	Page        int           `json:"page"`
+	Warning     string        `json:"warning,omitempty"`
+	LocalSearch bool          `json:"localSearch"`
+	Fresh       bool          `json:"fresh"`
+	hongguo     *hongguoCatalogState
+	saveError   error
 }
 
 type nativePlan struct {
@@ -920,10 +921,24 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 	}
 	if query != "" {
 		// 剩下的是没有在线搜索能力的站源（黄豆 / 网果 / 黄果剧场 / 黄果旧版）。
-		// 以前这里会在本地剧库里按关键词过滤并返回（LocalSearch），搜索结果
-		// 看起来就是离线快照；用户要求搜索必须调用真实在线搜索，所以这里
-		// 明确报错，不再拿离线数据冒充搜索结果。
-		return result, errors.New("该站源暂不支持在线搜索")
+		// 这些站源保留离线搜索：在本地剧库里按关键词过滤标题 / 描述 / 标签
+		// 返回，并标记 LocalSearch（2026-12 用户明确要求：没有搜索能力的
+		// 站源仍保留离线搜索；有在线搜索能力的站源才一律走在线）。
+		engine.mu.Lock()
+		items := append([]nativeDrama{}, engine.catalogs[source]...)
+		engine.mu.Unlock()
+		for _, item := range items {
+			text := hongguoSearchText(item.Title + " " + item.Description + " " + strings.Join(item.Tags, " "))
+			matches := true
+			for _, word := range strings.Fields(query) {
+				matches = matches && strings.Contains(text, hongguoSearchText(word))
+			}
+			if matches {
+				result.Items = append(result.Items, item)
+			}
+		}
+		result.LocalSearch = true
+		return result, nil
 	}
 	unlock, lockErr := engine.lockSourceCatalog(ctx, source)
 	if lockErr != nil {
