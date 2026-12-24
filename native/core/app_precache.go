@@ -249,6 +249,13 @@ func (stream *nativeStreamServer) nativePrecacheStream(ctx context.Context, toke
 			}
 		}
 		if !complete {
+			// 0.9.4：整集 MP4（红果 App 片源 1080p 常见 15~40MB）超过单条缓存
+			// 上限，落盘注定失败。已知完整大小时直接跳过 —— 以前会先按
+			// 600KB/s 拉满 12MB 再丢掉，等于每集都白占着出口、和正在播放的
+			// 流抢带宽（用户体感就是"看一会儿卡一下"）。
+			if asset.total > nativeMediaAssetMaxBytes {
+				return false
+			}
 			fetched, finalURL, ok := stream.nativeFetchFull(ctx, session, asset, pacer)
 			if !ok {
 				return false
@@ -331,6 +338,12 @@ func (stream *nativeStreamServer) nativeFetchFull(ctx context.Context, session *
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
+		return asset, asset.address, false
+	}
+	// 0.9.4：超过单条缓存上限的整段文件不缓存。服务端给了长度（或预载前缀
+	// 已带回 total）就当场放弃、一个字节都不读，别拉满 12MB 再丢掉。
+	if response.ContentLength > nativeMediaAssetMaxBytes ||
+		(asset.total > 0 && asset.total > nativeMediaAssetMaxBytes) {
 		return asset, asset.address, false
 	}
 	body, readErr := readThrottled(ctx, response.Body, nativeMediaAssetMaxBytes+1, pacer)

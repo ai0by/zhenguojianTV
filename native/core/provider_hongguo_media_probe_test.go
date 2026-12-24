@@ -185,6 +185,30 @@ func TestHongguoAppMediaRejectsPreviewModel(t *testing.T) {
 	}
 }
 
+// 清晰度档位必须折算成常规口径（0.9.4）：红果竖屏片源的 vheight 是长边
+// （1080p 报 1920），以前直接当画质用，清晰度菜单显示成「1920P / 1280P」。
+func TestHongguoDefinitionHeightNormalizesPortraitVheight(t *testing.T) {
+	cases := []struct {
+		name string
+		meta map[string]any
+		row  map[string]any
+		want int
+	}{
+		{"definition 优先", map[string]any{"vheight": 1920, "definition": "1080p"}, nil, 1080},
+		{"quality_desc 优先", nil, map[string]any{"vheight": 1280, "quality_desc": "720P 高清"}, 720},
+		{"vheight 长边折算 1080", map[string]any{"vheight": 1920}, nil, 1080},
+		{"vheight 长边折算 720", map[string]any{"vheight": 1280}, nil, 720},
+		{"vheight 长边折算 360", map[string]any{"vheight": 640}, nil, 360},
+		{"height 已是短边不动", map[string]any{"height": 1080}, nil, 1080},
+		{"都没有", map[string]any{}, nil, 0},
+	}
+	for _, item := range cases {
+		if got := hongguoDefinitionHeight(item.meta, item.row); got != item.want {
+			t.Fatalf("%s：want %d, got %d", item.name, item.want, got)
+		}
+	}
+}
+
 // video_model 自带 video_list 时，key_seed 可能被放在嵌套层（0.8.14）。
 func TestHongguoVideoSeedFindsNestedSeed(t *testing.T) {
 	cases := []struct {

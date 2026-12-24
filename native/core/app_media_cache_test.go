@@ -5,7 +5,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -374,5 +376,70 @@ func TestReadThrottledCancel(t *testing.T) {
 	pacer := &nativePrecachePacer{started: time.Now()}
 	if _, err := readThrottled(ctx, body, 1<<20, pacer); err == nil {
 		t.Fatal("cancelled read should error")
+	}
+}
+
+// 整段 MP4 超过单条缓存上限时，预缓存必须直接放弃、不拉正文（0.9.4）。
+//
+// 红果 App 片源 1080p 常见 15~40MB，而单条缓存上限只有 12MB：以前会先按
+// 600KB/s 拉满 12MB+1 再因超限丢弃，等于每集都白占着出口、和正在播放的
+// 流抢带宽（用户体感就是"看一会儿卡一下"）。
+func TestNativePrecacheSkipsOversizedMedia(t *testing.T) {
+	const huge = nativeMediaAssetMaxBytes + 1
+	var requests, served atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		writer.Header().Set("Content-Type", "video/mp4")
+		writer.Header().Set("Content-Length", strconv.Itoa(huge))
+		writer.Header().Set("ETag", `"big-v1"`)
+		writer.WriteHeader(http.StatusOK)
+		chunk := make([]byte, 64<<10)
+		for written := 0; written < huge; written += len(chunk) {
+			n, err := writer.Write(chunk)
+			served.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+	}))
+	defer upstream.Close()
+
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := newNativeStreamServer(engine.downloader, engine.mediaCache())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.server.Close()
+
+	address, token := stream.nativeOpen(providerMedia{URL: upstream.URL + "/huge.mp4"})
+	defer stream.nativeRelease(token)
+	if written := stream.nativePrecacheStream(context.Background(), token, address, 0, 1<<30, sourceHongguo); written != 0 {
+		t.Fatalf("oversized media should not be precached, wrote %d", written)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("expected one HEAD-less GET to discover length, got %d", requests.Load())
+	}
+	if served.Load() > huge/2 {
+		t.Fatalf("precache read too much of an oversized file: %d bytes", served.Load())
+	}
+
+	// 预载前缀已带回 total 时，连这一发请求都不该发。
+	session := stream.sessions[token]
+	id := strings.TrimPrefix(address, stream.address+"/"+token+"/")
+	session.mu.Lock()
+	asset := session.assets[id]
+	asset.data = []byte("prefix")
+	asset.total = huge
+	session.assets[id] = asset
+	session.mu.Unlock()
+	before := requests.Load()
+	if written := stream.nativePrecacheStream(context.Background(), token, address, 0, 1<<30, sourceHongguo); written != 0 {
+		t.Fatalf("oversized prefixed media should not be precached, wrote %d", written)
+	}
+	if requests.Load() != before {
+		t.Fatalf("known oversized total should skip upstream entirely, requests %d -> %d", before, requests.Load())
 	}
 }

@@ -15,12 +15,22 @@ import (
 
 type nativePreloadKey struct{}
 
-const nativePreloadLimit = 4 << 20
-
-// 邻居预热不限速（rc.15 的 1.5MB/s 分块限速已回退）：预热是
-// 同步等在 nativePreload 返回之前的，4MB 限速后最少 2.7 秒才
-// 把计划交回 Dart，用户在这段时间切集就命中不了预载、只能转圈。
-// 预热总量有 nativePreloadLimit 与 6 秒超时双重封顶。
+const (
+	nativePreloadLimit = 4 << 20
+	// 邻居预热目标带宽（字节/秒），与整集预缓存同一套 600KB/s 匀速模型。
+	//
+	// 历史：rc.15 把预热限速到 1.5MB/s，但预热是**同步**等在 nativePreload
+	// 返回之前的，4MB 要 2.7 秒才把计划交回 Dart，用户在这段时间切集反而
+	// 命中不了预载；rc.16 因此整段回退成全速。全速的代价是每次开播
+	// `_primeNeighbours` 会同时预热上一集 + 下一集（各 4MB），瞬间打满出口、
+	// 把正在播的那一路缓冲抽干 —— 用户看到的就是"看一会儿卡一下"。
+	// 现在预热放到**后台**（计划解析完立刻交回 Dart，切集秒播不受影响）并按
+	// 600KB/s 分块匀速，不再和正在播放的流抢带宽。
+	nativePreloadRate = nativePrecacheRate
+	// 后台预热的总时长上限：4MB 按 600KB/s 约 6.7 秒，留足余量。会话被释放
+	// 或切集时由 session.ctx 提前取消（见 nativePrefetch 的 AfterFunc）。
+	nativePreloadTimeout = 12 * time.Second
+)
 
 func (engine *nativeEngine) nativePreload(ctx context.Context, input nativeInput) (nativePlan, error) {
 	ctx = context.WithValue(ctx, backgroundCatalogKey{}, true)
@@ -36,9 +46,20 @@ func (engine *nativeEngine) nativePreload(ctx context.Context, input nativeInput
 	if exists && stream != nil && choice.streamSession != "" {
 		// 先钉住再预热：预热期间后台预缓存开新会话也不能把下一集挤掉。
 		stream.nativePin(choice.streamSession)
-		warming, cancel := context.WithTimeout(ctx, 6*time.Second)
-		plan.PrefetchedBytes = stream.nativePrefetch(warming, choice.streamSession, plan.URL, input.Quality)
-		cancel()
+		// 0.9.4：预热改到后台，计划解析完立刻交回 Dart（不再同步等 4MB 下完，
+		// 否则限速后切集命中不了预载、不限速又抢正在播的带宽）。
+		// `WithoutCancel` 是必须的：nativeDispatch 返回时会 cancel 外层 ctx，
+		// 后台预热还没跑完就会被掐断；会话被释放时由 nativePrefetch 里的
+		// session.ctx 兜底取消。
+		prefetchCtx, cancelPrefetch := context.WithTimeout(
+			context.WithoutCancel(ctx),
+			nativePreloadTimeout,
+		)
+		token, target, quality := choice.streamSession, plan.URL, input.Quality
+		go func() {
+			defer cancelPrefetch()
+			stream.nativePrefetch(prefetchCtx, token, target, quality)
+		}()
 	}
 	// 弹幕第一屏预取（0.8.21）：`prefetchDanmaku` 在 0.8.19 就写好了，但一直
 	// 没有调用点 —— 切集时第一窗弹幕永远要等画面先出、再发一次请求，用户看到
@@ -71,6 +92,7 @@ func (stream *nativeStreamServer) nativePrefetch(ctx context.Context, token, ent
 	defer cancel()
 	stop := context.AfterFunc(session.ctx, cancel)
 	defer stop()
+	pacer := &nativePrecachePacer{started: time.Now(), rate: nativePreloadRate}
 	remaining, requests := int64(nativePreloadLimit), 0
 	visited := map[string]bool{}
 	var warm func(string, int) bool
@@ -107,37 +129,63 @@ func (stream *nativeStreamServer) nativePrefetch(ctx context.Context, token, ent
 			if err != nil {
 				return false
 			}
-			body, readErr := io.ReadAll(io.LimitReader(response.Body, remaining+1))
-			response.Body.Close()
-			if readErr != nil || len(body) == 0 || int64(len(body)) > remaining ||
-				(response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent) {
+			status := response.StatusCode
+			contentType := response.Header.Get("Content-Type")
+			etag, modified := response.Header.Get("ETag"), response.Header.Get("Last-Modified")
+			playlist = playlist || strings.Contains(strings.ToLower(contentType), "mpegurl")
+			total := response.ContentLength
+			if status == http.StatusPartialContent {
+				start, end, full, valid := nativeContentRange(response.Header.Get("Content-Range"))
+				if !valid || start != 0 || end+1 > remaining {
+					response.Body.Close()
+					return false
+				}
+				total = full
+			} else if status != http.StatusOK {
+				response.Body.Close()
 				return false
 			}
 			if response.Request != nil && response.Request.URL != nil {
 				asset.address = response.Request.URL.String()
 			}
-			asset.contentType = response.Header.Get("Content-Type")
-			asset.etag, asset.modified = response.Header.Get("ETag"), response.Header.Get("Last-Modified")
-			playlist = playlist || strings.Contains(strings.ToLower(asset.contentType), "mpegurl") || bytes.HasPrefix(bytes.TrimSpace(body), []byte("#EXTM3U"))
-			asset.data = body
-			asset.total = int64(len(body))
-			if response.StatusCode == http.StatusPartialContent {
-				start, end, total, valid := nativeContentRange(response.Header.Get("Content-Range"))
-				if !valid || start != 0 || end+1 != int64(len(body)) {
-					return false
-				}
-				asset.total = total
-			}
-			if asset.total > int64(len(body)) && asset.modified == "" && (asset.etag == "" || strings.HasPrefix(asset.etag, "W/")) {
+			validator := modified != "" || (etag != "" && !strings.HasPrefix(etag, "W/"))
+			// 前缀要能接着续读（nativeServePrefix 会带 If-Range 从断点拉），
+			// 没有强校验器时只接受完整正文，与旧逻辑一致。
+			if total > remaining && !validator {
+				response.Body.Close()
 				return false
 			}
 			if playlist {
-				asset.contentType = "application/vnd.apple.mpegurl"
+				body, readErr := io.ReadAll(io.LimitReader(response.Body, remaining+1))
+				response.Body.Close()
+				if readErr != nil || len(body) == 0 || int64(len(body)) > remaining {
+					return false
+				}
+				asset.contentType = contentType
+				asset.etag, asset.modified = etag, modified
+				asset.data = body
+				asset.total = int64(len(body))
+				playlist = playlist || bytes.HasPrefix(bytes.TrimSpace(body), []byte("#EXTM3U"))
+				if playlist {
+					asset.contentType = "application/vnd.apple.mpegurl"
+				}
+				remaining -= int64(len(body))
+				session.mu.Lock()
+				session.assets[id] = asset
+				session.mu.Unlock()
+			} else {
+				// 0.9.4：按 600KB/s 匀速读，并把已下好的前缀实时登记进会话
+				// （用户提前切到这一集时 nativeServePrefix 能直接用上）。
+				body, ok := stream.readPrefetchBody(
+					ctx, response.Body, id, session, asset,
+					contentType, etag, modified, total, remaining, validator, pacer,
+				)
+				response.Body.Close()
+				if !ok {
+					return false
+				}
+				remaining -= int64(len(body))
 			}
-			remaining -= int64(len(body))
-			session.mu.Lock()
-			session.assets[id] = asset
-			session.mu.Unlock()
 		}
 		if !playlist {
 			return true
@@ -181,6 +229,76 @@ func (stream *nativeStreamServer) nativePrefetch(ctx context.Context, token, ent
 	}
 	warm(entry, 0)
 	return nativePreloadLimit - remaining
+}
+
+// readPrefetchBody 按 pacer 匀速读取预热正文，并把已下好的前缀实时登记进
+// 会话（0.9.4）。
+//
+// 实时登记是为了让"用户提前切到这一集"也能用上已下好的部分：播放器来拉时
+// nativeServePrefix 直接回放这段前缀，再带 If-Range 从断点续拉，不必等整段
+// 4MB 下完。total 未知（服务端没给长度）时绝不登记前缀 —— nativeServe 会把
+// total <= len(data) 当成完整正文，提前登记会把这一集截断成 4MB。
+func (stream *nativeStreamServer) readPrefetchBody(
+	ctx context.Context,
+	body io.Reader,
+	id string,
+	session *nativeStreamSession,
+	asset nativeStreamAsset,
+	contentType, etag, modified string,
+	total, limit int64,
+	validator bool,
+	pacer *nativePrecachePacer,
+) ([]byte, bool) {
+	buf := make([]byte, nativePacedChunkBytes)
+	var data []byte
+	for {
+		n, err := body.Read(buf)
+		if n > 0 {
+			data = append(data, buf[:n]...)
+			if int64(len(data)) > limit {
+				return nil, false
+			}
+			if pacer != nil {
+				pacer.written += int64(n)
+			}
+			if validator && total > 0 {
+				partial := asset
+				partial.contentType = contentType
+				partial.etag, partial.modified = etag, modified
+				partial.data = data
+				partial.total = total
+				session.mu.Lock()
+				session.assets[id] = partial
+				session.mu.Unlock()
+			}
+			if pacer != nil && !pacer.throttle(ctx) {
+				return nil, false
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, false
+		}
+	}
+	if len(data) == 0 {
+		return nil, false
+	}
+	if total <= 0 {
+		total = int64(len(data))
+	}
+	if total > int64(len(data)) && !validator {
+		return nil, false
+	}
+	asset.contentType = contentType
+	asset.etag, asset.modified = etag, modified
+	asset.data = data
+	asset.total = total
+	session.mu.Lock()
+	session.assets[id] = asset
+	session.mu.Unlock()
+	return data, true
 }
 
 var nativeContentRangePattern = regexp.MustCompile(`^bytes ([0-9]+)-([0-9]+)/([0-9]+)$`)

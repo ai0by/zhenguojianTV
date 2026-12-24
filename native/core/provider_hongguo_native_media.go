@@ -694,14 +694,34 @@ func hongguoCodecRank(codec string) int {
 
 func hongguoDefinitionHeight(meta, row map[string]any) int {
 	for _, source := range []map[string]any{meta, row} {
-		if height, err := strconv.Atoi(mapString(source, "vheight", "height")); err == nil && height > 0 {
-			return height
-		}
+		// 0.9.4：优先取 definition / quality_desc（"1080p" → 1080）。红果竖屏
+		// 片源的 vheight 是**长边**（1080p 报 1920），直接拿来当画质会让清晰度
+		// 菜单显示成「1920P / 1280P」；没有 definition 时再按长边折算。
 		if definition, err := strconv.Atoi(hongguoQualityNumber.FindString(mapString(source, "definition", "quality_desc"))); err == nil && definition > 0 {
 			return definition
 		}
+		if height, err := strconv.Atoi(mapString(source, "vheight", "height")); err == nil && height > 0 {
+			return hongguoPortraitDefinition(height)
+		}
 	}
 	return 0
+}
+
+// hongguoPortraitDefinition 把竖屏 vheight（长边）折算成常规清晰度档位。
+func hongguoPortraitDefinition(height int) int {
+	switch height {
+	case 2560:
+		return 1440
+	case 1920:
+		return 1080
+	case 1280:
+		return 720
+	case 960:
+		return 540
+	case 640:
+		return 360
+	}
+	return height
 }
 
 func hongguoAppAddresses(row map[string]any, seed []byte) []string {

@@ -18,6 +18,10 @@ import (
 
 const hongguoBaseURL = "https://hongguoduanju.com"
 
+// hongguoWebFallbackGrace 是 App 取流成功后等待网页备用线路的最长时间。
+// 超过就只返回 App 片源（没有 360P 网页备选），不再让起播等网页接口超时。
+const hongguoWebFallbackGrace = 2 * time.Second
+
 func (d *Downloader) fetchHongguoDramas(ctx context.Context) ([]Drama, error) {
 	initialized := hongguoCatalogInitialized(d.hongguoCatalogSnapshot())
 	dramas, appErr := d.fetchHongguoAppCatalog(ctx)
@@ -199,7 +203,28 @@ func (d *Downloader) resolveHongguoMedia(ctx context.Context, task Task) (provid
 	}()
 
 	media, nativeErr := d.resolveHongguoAppMedia(ctx, videoID)
-	web := <-webCh
+	// 0.9.4：App 已经拿到片源时，网页通道只是**附带**的一条 360P 备用线路，
+	// 不能反过来拖住起播。网页接口正常 0.3~0.8 秒就回；慢网/被墙时会一直
+	// 卡到 6s 接口超时 + 5s 探测超时，用户看到的就是"每集起播都要等好几秒"。
+	// 这里最多再等 grace，超时就放弃这条备选（defer webCancel 会取消它）。
+	// App 失败时网页是唯一兜底，仍然等完整结果；父 ctx 取消（切集/退出）
+	// 两种情况都立刻返回，不再白等网页通道跑完超时。
+	var web webResult
+	if nativeErr == nil {
+		select {
+		case web = <-webCh:
+		case <-time.After(hongguoWebFallbackGrace):
+			web = webResult{err: errHongguoWebFallbackUnavailable}
+		case <-ctx.Done():
+			return providerMedia{}, ctx.Err()
+		}
+	} else {
+		select {
+		case web = <-webCh:
+		case <-ctx.Done():
+			return providerMedia{}, ctx.Err()
+		}
+	}
 	webOK := web.err == nil && ctx.Err() == nil
 	if webOK {
 		web.media.SourceKind = hongguoSourceWeb
