@@ -1735,6 +1735,18 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
   /// 复用计划迟迟不起播时大概率是会话已失效，健康检查快速穿透重取。
   bool _planReused = false;
 
+  /// 当前这次 open 之后是否**真的**出过画面 / 推进过进度（0.9.4）。
+  ///
+  /// media_kit 的 `Player.open(play: true)` 在命令发完那一刻就立刻发一次
+  /// `playing=true`，并不代表解码出了帧；拿它当"已起播"会让恢复计数在
+  /// 每次切备用线路时被清零（`_recovery` 永远到不了 refresh），坏计划也会
+  /// 被当成起播过写进本页缓存，切回来继续命中同一份坏地址。
+  bool _planConfirmed = false;
+
+  /// 本次 open 的起播基准位置（续播起点）。位置流超过它才说明真的在前进，
+  /// 避免续播时 `open()` 直接带上起点位置被误当成"已起播"（0.9.4）。
+  Duration _playbackBaseline = Duration.zero;
+
   /// 已对哪份会话做过「失效穿透重取」，防止同一份坏计划反复触发。
   final Set<String> _deadPlanRetriedSessions = {};
 
@@ -2486,8 +2498,28 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     _firstFrameTicks = 0;
     _noFrameTicks = 0;
     if (mounted && !_closed) _toast('画面解码异常，已改用软件解码重试');
-    unawaited(_prepare(force: true));
+    // 复用当前计划重开，不要重新 resolve：重开会命中片源缓存并回到第 0 条
+    // 线路，把恢复流程已经切到的备用线路又丢掉（0.9.4）。
+    final currentPlan = _plan;
+    unawaited(
+      currentPlan == null
+          ? _prepare(force: true)
+          : _prepare(force: true, reusePlan: currentPlan),
+    );
     return true;
+  }
+
+  /// 确认当前计划真的出过画面 / 播过进度（0.9.4）。
+  ///
+  /// 只有到这一步才算"起播过"：允许进本页计划缓存，并把恢复计数清零。
+  /// 之前放在 `playing` 流里做，但 `open(play: true)` 会立刻发一次
+  /// `playing=true`，坏计划也会被确认，恢复计数因此永远清零。
+  void _confirmPlayback() {
+    final plan = _plan;
+    if (plan == null || _planConfirmed) return;
+    _planConfirmed = true;
+    _startedPlanSessions.add(plan.session);
+    _recovery.reset();
   }
 
   /// 自动恢复（0.6.0，迁移自老播放器）。
@@ -2510,10 +2542,9 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       return;
     }
     final position = _player?.state.position ?? Duration.zero;
-    // 从未起播的复用计划：会话失效概率最高，直接穿透缓存重新解析，
+    // 从未真正出过画面的复用计划：会话失效概率最高，直接穿透缓存重新解析，
     // 不要先切备用线路（备用线路仍挂在同一份可能已失效的会话上）。
-    final deadReused =
-        _planReused && !_startedPlanSessions.contains(current.session);
+    final deadReused = _planReused && !_planConfirmed;
     // 本地文件没有备用线路可切，直接停止，避免无意义地反复重试。
     final action = current.local
         ? PlaybackRecoveryAction.stop
@@ -3044,15 +3075,24 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     });
     // (流, 是否驱动进度条 tick)：buffer/buffering 事件不重建进度条，
     // 缓冲条随 position tick 一起刷新即可，少一半重建。
-    for (final (stream, drivesTick) in <(Stream<dynamic>, bool)>[
-      (player.stream.position, true),
-      (player.stream.duration, true),
-      (player.stream.buffer, false),
-      (player.stream.playing, true),
-      (player.stream.buffering, false),
+    for (final (stream, drivesTick, isPosition) in <(Stream<dynamic>, bool, bool)>[
+      (player.stream.position, true, true),
+      (player.stream.duration, true, false),
+      (player.stream.buffer, false, false),
+      (player.stream.playing, true, false),
+      (player.stream.buffering, false, false),
     ]) {
       _subscriptions.add(
-        stream.listen((_) {
+        stream.listen((value) {
+          // 0.9.4：位置真的往前走过基准点才算起播过 —— 这是唯一不受
+          // `open()` 立即发 playing=true（以及续播起点）影响的确认信号。
+          if (isPosition &&
+              value is Duration &&
+              value > Duration.zero &&
+              value > _playbackBaseline &&
+              player.state.playing) {
+            _confirmPlayback();
+          }
           // 0.7.13：起播后若播放器一直不报画面尺寸（部分 m3u8 如此），
           // 就永远撤不掉「正在加载视频…」。这里用"起播状态下位置流持续推进"
           // 兜底认定画面已出（约 1 秒后），只在首次置位时重建一次。
@@ -3119,7 +3159,11 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
         if (!text.contains('410') && !text.contains('播放已结束')) return;
         final plan = _plan;
         if (plan == null || plan.local) return;
-        if (_startedPlanSessions.contains(plan.session)) return;
+        // 0.9.4：以前只对「从未起播过」的会话穿透重取，但本页缓存复用的
+        // 计划早就起播过、原生会话却被会话池淘汰了，410 被直接忽略，只能
+        // 干等 20 秒兜底甚至卡住。这里统一按「每份会话最多穿透一次」处理。
+        // 正在加载时忽略：那可能是上一条流迟到的 410，别打断新的解析。
+        if (_loading || _error != null) return;
         if (!_deadPlanRetriedSessions.add(plan.session)) return;
         unawaited(_prepare(force: true, bypassCache: true));
       }),
@@ -3147,10 +3191,20 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
         if (playing && _loadingOverlay) _refreshLoadingOverlay();
         // 0.7.13：起播时若播放器已经报了宽高，直接认定"画面已出"，
         // 避免正常播放时「正在加载视频…」一直挂着。
-        if (playing && !_hasVideoFrame && (_player?.state.width ?? 0) > 0) {
-          _hasVideoFrame = true;
-          if (mounted && !_closed) setState(() {});
-          _refreshFullscreen(immediate: true);
+        //
+        // 0.9.4：`_hasVideoFrame` 在静默换集（命中预载/本页缓存）时会沿用
+        // 上一集的值，不能因为"早就置过 true"就跳过起播确认 —— 否则这一集
+        // 的计划永远不会被写进本页缓存，来回切又会重新解析。只要播放器报
+        // playing 且已有画面尺寸，就确认这一轮起播。
+        if (playing && (_player?.state.width ?? 0) > 0) {
+          if (!_hasVideoFrame) {
+            _hasVideoFrame = true;
+            _confirmPlayback();
+            if (mounted && !_closed) setState(() {});
+            _refreshFullscreen(immediate: true);
+          } else {
+            _confirmPlayback();
+          }
         }
         // 局域网推送（0.6.4）：播放真正开始后回报发送端。
         if (playing && _autoAdvancing) {
@@ -3160,13 +3214,11 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
           _refreshFullscreen(immediate: true);
         }
         if (playing) {
-          // 真正起播才算这份计划可用：允许进计划缓存，并清恢复计数。
-          // 此前 open() 成功就清计数，坏计划恢复后又清零、滑走滑回
-          // 无限循环在同一份坏计划上，永远不穿透重取。
-          final plan = _plan;
-          if (plan != null && _startedPlanSessions.add(plan.session)) {
-            _recovery.reset();
-          }
+          // 0.9.4：这里**不再**标记"已起播 / 清恢复计数"。media_kit 的
+          // `open(play: true)` 会立刻发一次 playing=true，并不代表出了帧；
+          // 放这里会让每次切备用线路都把恢复计数清零（永远走不到穿透重取），
+          // 坏计划也会被当成起播过写进本页缓存。改由 `_confirmPlayback()`
+          // 在真正出画面 / 位置推进时确认。
           _scheduleHide();
           _acknowledgeHandoff();
         }
@@ -3209,6 +3261,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     // 0.7.13：拿到有效画面比例 → 认定"画面已出"，立刻撤掉加载提示。
     if (!_hasVideoFrame) {
       _hasVideoFrame = true;
+      _confirmPlayback();
       if (mounted && !_closed) setState(() {});
     }
     if ((ratio - _aspectRatio).abs() < 0.01) return;
@@ -3600,6 +3653,9 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
   void _retryPlayback() {
     if (_closed || _loading) return;
     _ready = false;
+    // 0.9.4：用户明确点重试 = 重新给满恢复预算；否则上一轮恢复耗尽后，
+    // 下一次偶发卡顿会直接停在「播放已中断」。
+    _recovery.reset();
     // 0.8.22：手动重试同样给"瞬时失败自动再试一次"一个全新的名额 ——
     // 用户点是他的选择，但点多一次不该让本集彻底失去静默自愈的机会。
     _autoMediaRetried = false;
@@ -4110,6 +4166,8 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     // 0.8.22：换集（或同集手动重进）重置"自动重试片源"的次数，
     // 每集各有一次机会。
     _autoMediaRetried = false;
+    // 0.9.4：每集各自拥有完整的恢复预算，不把上一集耗尽的次数带过来。
+    _recovery.reset();
     _mediaRetryTimer?.cancel();
     _mediaRetryTimer = null;
     // 0.7.2（XQ-0104）：auto = 自动连播切来的，本次换集不弹整套控件。
@@ -4141,16 +4199,21 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     await _prepare(force: true);
   }
 
-  /// [bypassCache] 只给失败重试路径用：丢掉本页计划缓存 / 预载结果 /
-  /// native 短缓存后现场重新取流。[force] 只是绕过 `_ready` 早退，
-  /// 换集、切清晰度、软解降级都必须继续复用缓存，别把两者混为一谈。
+  /// [bypassCache] 丢掉本页计划缓存 / 预载结果 / native 短缓存后现场重新
+  /// 取流：失败重试、切清晰度（换一路流，且要绕开可能已经坏掉的 10 分钟
+  /// 片源短缓存）以及自动恢复的「穿透重取」都要用。[force] 只是绕过 `_ready`
+  /// 早退，换集、软解降级继续复用缓存。
   ///
   /// [fallbackFrom] 给自动恢复的「切换备用线路」用：不复用本页缓存 / 预载，
   /// 直接向原生要**同一份播放计划里的下一条线路**（`repository.fallback`）。
+  ///
+  /// [reusePlan] 给软解降级用：直接拿当前计划重开（换解码器），不重新解析、
+  /// 也不打回第 0 条线路。
   Future<void> _prepare({
     bool force = false,
     bool bypassCache = false,
     PlaybackPlan? fallbackFrom,
+    PlaybackPlan? reusePlan,
   }) async {
     if (_closed) return;
     if (!_ensurePlayer()) {
@@ -4234,7 +4297,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
           await widget.repository.detail(widget.drama);
       // 0.3.5：除代次外还要确认播放器实例没被替换/释放
       // （滑走页面会释放播放器，此时继续加载就是在操作已释放的实例）。
-      if (!_attemptAlive(player)) return;
+      if (!_attemptAlive(player) || generation != _generation) return;
       if (detail.episodes.isEmpty) {
         throw AppFailure('该剧暂无可用剧集');
       }
@@ -4254,14 +4317,16 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       //
       // 两个来源都要探一遍：`_preloader.take` 顺带会重置预缓存队列，
       // 命中缓存时也不能跳过它，否则下一批预缓存目标会停在旧位置。
-      final fromPreloader = widget.localOnly
+      final fromPreloader = reusePlan != null || widget.localOnly
           ? null
           : _preloader.take(
               detail.drama,
               detail.episodes[index],
               quality: _quality,
             );
-      final cachedPlan = widget.localOnly ? null : _takeCachedPlan(index);
+      final cachedPlan = reusePlan != null || widget.localOnly
+          ? null
+          : _takeCachedPlan(index);
       PlaybackPlan? prepared;
       if (discardCached) {
         // 0.8.30：失败重试 / 切备用线路连「刚解析好的」计划也不复用。两份都
@@ -4283,12 +4348,16 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
         }
         prepared = cachedPlan ?? fromPreloader;
       }
+      if (reusePlan != null && reusePlan.url.isNotEmpty) {
+        // 软解降级：直接重开当前计划，不重新解析、不回到第 0 条线路。
+        prepared = reusePlan;
+      }
       // 单剧模式的本地文件模式（0.2.29，下载页）：
       // 用 `localPlayback` 取已下载的本地文件，而不是拉在线流。
       // 两者返回的都是 `PlaybackPlan`，后续处理完全一致
       // （`plan.local` 为 true 时下面会走 file/crypto/data 协议白名单）。
       late final PlaybackPlan plan;
-      _planReused = prepared != null;
+      _planReused = reusePlan == null && prepared != null;
       if (prepared != null) {
         plan = prepared;
       } else if (widget.localOnly) {
@@ -4301,7 +4370,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
         try {
           plan = await widget.repository.fallback(fallbackFrom);
         } catch (_) {
-          if (!_attemptAlive(player)) return;
+          if (!_attemptAlive(player) || generation != _generation) return;
           // 备用线路不可用（会话已过期 / 被淘汰 / 没有下一条）：直接穿透
           // 缓存重新解析一次，别把错误抛给用户。
           plan = await widget.repository.resolveFresh(
@@ -4323,9 +4392,14 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
           quality: _quality,
         );
       }
-      if (!_attemptAlive(player)) {
-        // 页面已不可用：把刚解析出来的会话还回去，避免会话泄漏。
-        unawaited(widget.repository.release(plan.session));
+      if (!_attemptAlive(player) || generation != _generation) {
+        // 页面已不可用 / 已被更新的一轮加载取代：把刚解析出来的会话还回去，
+        // 避免会话泄漏，也避免旧结果覆盖新清晰度/新一集。
+        if (plan.session != _plan?.session) {
+          unawaited(
+            widget.repository.release(plan.session).catchError((Object _) {}),
+          );
+        }
         return;
       }
       if (plan.url.isEmpty) {
@@ -4337,9 +4411,18 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       // 0.8.19：拆成"静态属性（每个播放器实例一次）"与"逐集属性（解密密钥）"，
       // 见 [_configurePlayer]。
       await _serialize(() => _configurePlayer(player, plan));
-      if (!_attemptAlive(player)) return;
+      if (!_attemptAlive(player) || generation != _generation) {
+        if (plan.session != _plan?.session) {
+          unawaited(
+            widget.repository.release(plan.session).catchError((Object _) {}),
+          );
+        }
+        return;
+      }
       _detail = detail;
       _plan = plan;
+      // 新一轮 open 还没被确认（出画面/推进度）之前，不能算"已起播"。
+      _planConfirmed = false;
       // 记住这一集现在用的是哪份计划（下次换集时按这个集号存进缓存）。
       _planEpisode = index;
       // 弹幕（0.8.11）：换集后重挂计划，控制器会清空上一集的缓存。
@@ -4350,6 +4433,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       // 续播位置（0.2.29）：只有首次打开、且传入了非零位置时才生效；
       // 换集时 `_playEpisode` 会把 `_pendingStart` 清空，避免每集都跳。
       final start = _takeStartPosition();
+      _playbackBaseline = start ?? Duration.zero;
       // 0.7.4 修复（真机反馈"全屏连播下一集仍会弹控件"）：
       // 0.7.4 修复：`open()` 可能在 await 返回前就报告 playing，
       // 因此在 open 之前快照本轮"是否自动连播"，避免被异步回调改掉。
@@ -4364,9 +4448,9 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       );
       // 0.3.5：open 之后再次确认播放器仍然有效
       // （用户可能在加载中滑走页面，此时播放器已被释放）。
-      if (!_attemptAlive(player)) return;
+      if (!_attemptAlive(player) || generation != _generation) return;
       await _interactions?.applySpeed();
-      if (!_attemptAlive(player)) return;
+      if (!_attemptAlive(player) || generation != _generation) return;
       if (previous != null && previous.session != plan.session) {
         if (discardCached) {
           // 0.8.30：重试 / 切备用线路时 previous 正是那份播不了的计划。
@@ -4420,7 +4504,7 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       _health.reset();
       // 恢复计数不在 open() 成功后清零（切集死集修复）：open 只代表
       // 地址交出去了，坏计划也能 open 成功；清零会让滑走滑回在同一份
-      // 坏计划上无限循环。真正起播时在 playing 监听里清零。
+      // 坏计划上无限循环。真正出画面 / 推进度时由 `_confirmPlayback()` 清零。
       // 局域网推送（0.6.4）：内容就绪后重新注册"本机正在播什么"，
       // 并尝试回报握手（真正开始播放后才会 acknowledge）。
       _attachLanPlayback();
@@ -5116,12 +5200,23 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
 
   Future<void> _setQuality(int value) async {
     if (_closed || value == _quality) return;
-    _quality = value;
-    await widget.store.setPlaybackPreferences(
-      widget.store.playbackPreferences.copyWith(quality: value),
+    setState(() => _quality = value);
+    // 0.9.4：偏好落盘不阻塞切清晰度。写盘慢（或存储异常）时也必须立刻
+    // 重取流，不能像以前那样卡在 `await setPlaybackPreferences` 上，
+    // 让用户点了清晰度却毫无反应。
+    unawaited(
+      widget.store
+          .setPlaybackPreferences(
+            widget.store.playbackPreferences.copyWith(quality: value),
+          )
+          .catchError((Object _) {}),
     );
+    // 0.9.4：切清晰度必须穿透进程内片源短缓存。红果的 10 分钟短缓存只按
+    // videoID 存一份片源，坏地址会被原样返回 —— 用户点了别的清晰度，地址
+    // 却还是刚才那条，看起来就是"切换清晰度无效"。同时给满恢复预算。
+    _recovery.reset();
     _ready = false;
-    await _prepare(force: true);
+    await _prepare(force: true, bypassCache: true);
   }
 
   /// 打开倍速 / 清晰度 / 选集弹窗。

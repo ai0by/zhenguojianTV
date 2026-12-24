@@ -212,6 +212,102 @@ class _AllRoutesBadRepo extends FixtureRepository {
   }
 }
 
+/// 0.9.4：模拟真实 media_kit —— `open(play: true)` 会**立刻**发一次
+/// `playing=true`，但并没有解码出画面（width=0、位置停在 0）。
+///
+/// 页面此前把这次 playing 当成"已起播"：每次切备用线路都清零恢复计数
+/// （永远走不到穿透重取），坏计划还会被写进本页缓存。
+class _PlaysOnOpenNoFrame extends ScriptedPlayer {
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {
+    final media = playable as Media;
+    opened.add(media);
+    played.add(play);
+    state = state.copyWith(
+      position: Duration.zero,
+      duration: const Duration(minutes: 2),
+      playing: play,
+      completed: false,
+      buffering: false,
+      width: 0,
+      height: 0,
+    );
+    positionController.add(Duration.zero);
+    durationController.add(state.duration);
+    if (play) playingController.add(true);
+  }
+}
+
+/// 0.9.4：切清晰度必须穿透进程内片源短缓存（走 resolveFresh 且带上新清晰度）。
+class _QualityRepo extends FixtureRepository {
+  final resolveQualities = <int>[];
+  final freshQualities = <int>[];
+  int freshCalls = 0;
+
+  @override
+  Future<DramaDetail> detail(Drama drama) async => DramaDetail(drama, [
+    Episode({'id': '1', 'title': '第1集', 'currentEpisode': 1}, 1),
+  ]);
+
+  @override
+  Future<PlaybackPlan> resolve(
+    Drama drama,
+    Episode episode, {
+    int quality = 0,
+  }) async {
+    resolveQualities.add(quality);
+    return PlaybackPlan(
+      url: 'https://example.test/q$quality-${resolveQualities.length}.mp4',
+      session: 'Q-${resolveQualities.length}',
+      quality: 1080,
+      qualities: const [1080, 720],
+    );
+  }
+
+  @override
+  Future<PlaybackPlan> resolveFresh(
+    Drama drama,
+    Episode episode, {
+    int quality = 0,
+  }) async {
+    freshCalls++;
+    freshQualities.add(quality);
+    return PlaybackPlan(
+      url: 'https://example.test/fresh-q$quality-$freshCalls.mp4',
+      session: 'FQ-$freshCalls',
+      quality: quality == 0 ? 1080 : quality,
+      qualities: const [1080, 720],
+    );
+  }
+}
+
+/// 0.9.4：两集仓库，用来验证"没真正起播过的计划不能被写进本页缓存"。
+class _EpisodeRepo extends FixtureRepository {
+  final resolved = <int>[];
+
+  @override
+  Future<DramaDetail> detail(Drama drama) async {
+    return DramaDetail(drama, [
+      Episode({'id': '1', 'title': '第1集', 'currentEpisode': 1}, 1),
+      Episode({'id': '2', 'title': '第2集', 'currentEpisode': 2}, 2),
+    ]);
+  }
+
+  @override
+  Future<PlaybackPlan> resolve(
+    Drama drama,
+    Episode episode, {
+    int quality = 0,
+  }) async {
+    resolved.add(episode.number);
+    final count = resolved.where((number) => number == episode.number).length;
+    return PlaybackPlan(
+      url: 'https://example.test/ep${episode.number}-$count.mp4',
+      session: 'E${episode.number}-$count',
+    );
+  }
+}
+
 Future<void> _pump(WidgetTester tester, int frames) async {
   for (var i = 0; i < frames; i++) {
     await tester.pump(const Duration(milliseconds: 20));
@@ -260,6 +356,52 @@ void main() {
     );
     await _pump(tester, 60);
     return platforms;
+  }
+
+  Future<List<ScriptedPlayer>> mountWith(
+    WidgetTester tester,
+    FixtureRepository repo,
+    ScriptedPlayer Function() create,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(420, 880);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final platforms = <ScriptedPlayer>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: Scaffold(
+          body: VerticalFeedScreen(
+            key: const ValueKey('feed'),
+            repository: repo,
+            store: store,
+            embedded: true,
+            active: true,
+            singleDrama: _a,
+            playerFactory: () {
+              final p = create();
+              platforms.add(p);
+              return Player(platformPlayer: p);
+            },
+            videoBuilder: (controls) => controls,
+          ),
+        ),
+      ),
+    );
+    await _pump(tester, 60);
+    return platforms;
+  }
+
+  Future<void> swipe(WidgetTester tester, {required bool up}) async {
+    final gesture = await tester.startGesture(const Offset(210, 420));
+    final delta = up ? -300.0 : 300.0;
+    await gesture.moveBy(Offset(0, delta));
+    await tester.pump(const Duration(milliseconds: 16));
+    await gesture.moveBy(Offset(0, delta * 0.4));
+    await tester.pump(const Duration(milliseconds: 16));
+    await gesture.up();
+    await _pump(tester, 40);
   }
 
   testWidgets(
@@ -414,6 +556,87 @@ void main() {
         platforms.last.opened.last.uri.toString(),
         'https://example.test/fresh-1.mp4',
         reason: '最终应打开穿透缓存后取到的新地址',
+      );
+    },
+  );
+
+  testWidgets(
+    '0.9.4：open 立刻报 playing 但始终没画面时，恢复次数不被清零，仍会穿透缓存',
+    (tester) async {
+      final repo = _AllRoutesBadRepo();
+      final platforms = await mountWith(tester, repo, _PlaysOnOpenNoFrame.new);
+
+      expect(
+        platforms.last.opened.last.uri.toString(),
+        'https://example.test/bad-1.mp4',
+      );
+      // 推进 70 秒：覆盖 2 次切备用线路（中间夹一次软解降级重开）+ 1 次穿透重取。
+      await _pump(tester, 3500);
+
+      expect(
+        repo.fallbacks.length,
+        2,
+        reason: '恢复计数不能被 open 时的 playing 事件清零，否则会无限切备用线路',
+      );
+      expect(repo.freshCalls, 1, reason: '备用线路全坏后应穿透缓存重取一次');
+      expect(
+        platforms.last.opened.last.uri.toString(),
+        'https://example.test/fresh-1.mp4',
+        reason: '最终应打开穿透缓存后取到的新地址',
+      );
+    },
+  );
+
+  testWidgets(
+    '0.9.4：切清晰度走 resolveFresh 并带新清晰度，不被坏片源缓存卡住',
+    (tester) async {
+      final repo = _QualityRepo();
+      final player = ScriptedPlayer();
+      await mountWith(tester, repo, () => player);
+
+      expect(repo.resolveQualities, [0]);
+      await tester.tap(find.byKey(const ValueKey('feed-quality')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('quality-720')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('quality-720')));
+      await _pump(tester, 40);
+
+      expect(repo.freshQualities, [720], reason: '切清晰度必须穿透片源短缓存');
+      expect(
+        player.opened.last.uri.toString(),
+        'https://example.test/fresh-q720-1.mp4',
+        reason: '应打开新清晰度对应的新地址',
+      );
+    },
+  );
+
+  testWidgets(
+    '0.9.4：没真正出过画面的计划不会被写进本页缓存，滑回会重新解析',
+    (tester) async {
+      final repo = _EpisodeRepo();
+      final platforms = await mountWith(tester, repo, _PlaysOnOpenNoFrame.new);
+
+      expect(
+        platforms.last.opened.last.uri.toString(),
+        'https://example.test/ep1-1.mp4',
+      );
+      expect(repo.resolved, [1]);
+
+      await swipe(tester, up: true);
+      expect(
+        platforms.last.opened.last.uri.toString(),
+        'https://example.test/ep2-1.mp4',
+      );
+
+      await swipe(tester, up: false);
+      expect(
+        repo.resolved.where((number) => number == 1).length,
+        2,
+        reason: '没出过画面的坏计划不能进本页缓存，滑回必须重新解析而不是复用坏地址',
+      );
+      expect(
+        platforms.last.opened.last.uri.toString(),
+        'https://example.test/ep1-2.mp4',
       );
     },
   );

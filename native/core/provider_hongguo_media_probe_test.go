@@ -421,3 +421,78 @@ func TestHongguoPublicMediaRejectsUnknownDuration(t *testing.T) {
 		t.Fatal("读不出时长时应拒收，不能放行")
 	}
 }
+
+// 0.9.4：最高清那档的 CDN 地址 403 时不能当首选"放行"并写进 10 分钟短缓存
+// （用户侧就是这一集怎么都播不了、重启 App 才好），要退到下一档可用地址。
+func TestHongguoAppMediaSkipsDeadDefinition(t *testing.T) {
+	const videoID = "7694655440692448281"
+	body := hongguoModelBody(t, videoID, map[string]any{
+		"status":         10,
+		"video_duration": 79.534,
+		"video_list": []any{
+			map[string]any{
+				"main_url":   "https://v5-reading-video-d.qznovelvod.com/a/1080p.mp4",
+				"video_meta": map[string]any{"codec_type": "h264", "vheight": 1920},
+			},
+			map[string]any{
+				"main_url":   "https://v5-reading-video-d.qznovelvod.com/a/720p.mp4",
+				"video_meta": map[string]any{"codec_type": "h264", "vheight": 1280},
+			},
+		},
+	})
+	d := sourceFixtureDownloader(t, withHongguoPlaybackRegistration(func(request *http.Request) (*http.Response, error) {
+		if strings.Contains(request.URL.Path, "multi_video_model") {
+			return sourceFixtureResponse(request, http.StatusOK, body), nil
+		}
+		if strings.Contains(request.URL.Path, "1080p") {
+			return sourceFixtureResponse(request, http.StatusForbidden, "forbidden"), nil
+		}
+		return hongguoProbeResponse(request, 79*time.Second), nil
+	}))
+	media, err := d.resolveHongguoAppMedia(context.Background(), videoID)
+	if err != nil {
+		t.Fatalf("应退到可用的 720p，实际报错：%v", err)
+	}
+	if !strings.HasSuffix(media.URL, "720p.mp4") {
+		t.Fatalf("应选 720p，实际 %s", media.URL)
+	}
+	if media.unverified {
+		t.Fatal("探测成功的地址不应标记 unverified")
+	}
+	if cached, ok := d.hongguoMediaCacheGet(videoID); !ok || !strings.HasSuffix(cached.URL, "720p.mp4") {
+		t.Fatalf("校验通过的片源应写入短缓存，实际 ok=%v url=%s", ok, cached.URL)
+	}
+}
+
+// 0.9.4：所有候选都探测失败时仍允许试播，但绝不能写进短缓存 ——
+// 否则坏地址会在 10 分钟内被每次重试原样返回，只有重启 App 才能清掉。
+func TestHongguoAppMediaDoesNotCacheUnverified(t *testing.T) {
+	const videoID = "7694655440692448281"
+	body := hongguoModelBody(t, videoID, map[string]any{
+		"status":         10,
+		"video_duration": 79.534,
+		"video_list": []any{map[string]any{
+			"main_url":   "https://v5-reading-video-d.qznovelvod.com/a/1080p.mp4",
+			"video_meta": map[string]any{"codec_type": "h264", "vheight": 1920},
+		}},
+	})
+	d := sourceFixtureDownloader(t, withHongguoPlaybackRegistration(func(request *http.Request) (*http.Response, error) {
+		if strings.Contains(request.URL.Path, "multi_video_model") {
+			return sourceFixtureResponse(request, http.StatusOK, body), nil
+		}
+		return sourceFixtureResponse(request, http.StatusForbidden, "forbidden"), nil
+	}))
+	media, err := d.resolveHongguoAppMedia(context.Background(), videoID)
+	if err != nil {
+		t.Fatalf("探测失败应兜底放行，实际报错：%v", err)
+	}
+	if !strings.HasSuffix(media.URL, "1080p.mp4") {
+		t.Fatalf("兜底应保留第一档，实际 %s", media.URL)
+	}
+	if !media.unverified {
+		t.Fatal("探测失败的片源应标记 unverified")
+	}
+	if _, ok := d.hongguoMediaCacheGet(videoID); ok {
+		t.Fatal("探测失败的片源不能写入 10 分钟短缓存")
+	}
+}

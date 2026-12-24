@@ -42,12 +42,19 @@ type nativeStreamSession struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 	lastUsed    time.Time
-	// 播放器真正来拉过分片的次数（0.8.13）。
+	// serves 是播放器来拉过的请求次数（0.8.13）；inflightServes 是此刻仍在
+	// 传输中的请求数（0.9.4）。
 	//
 	// 只用来区分"会话建好了但没人用"与"正在播"：`lastUsed` 在创建时就等于
 	// `now`，光看它没法判断一个刚建的会话是不是马上要播；
 	// 而 `serves == 0` 说明播放器一次都没来取过，可以放心回收。
-	serves int64
+	//
+	// inflightServes 必须单独算：长视频（整集 MP4）一次 Range 请求可能持续
+	// 几分钟，`lastUsed` 只在请求开始时刷新，超过 2 分钟后这个正在播的会话
+	// 就不再算"热"，后台预缓存一挤就被 `cancel()` 掐断，表现正是"看着看着
+	// 突然卡住"。
+	serves         int64
+	inflightServes int
 	// pinnedAt 是预载钉住时刻（切集死集修复）：预载的下一集会话播放器
 	// 还没来拉过（serves==0），旧淘汰规则恰好优先淘汰它，后台预缓存
 	// 一挤就把下一集准备结果作废，Dart 却仍拿旧 plan 切过去打到 410，
@@ -90,6 +97,9 @@ func (stream *nativeStreamServer) nativeHot(token string, window time.Duration) 
 		return false
 	}
 	if !session.pinnedAt.IsZero() && time.Since(session.pinnedAt) < nativePreloadPinWindow {
+		return true
+	}
+	if session.inflightServes > 0 {
 		return true
 	}
 	return session.serves > 0 && time.Since(session.lastUsed) < window
@@ -168,6 +178,9 @@ func (stream *nativeStreamServer) nativeOpen(media providerMedia) (string, strin
 	session := &nativeStreamSession{assets: map[string]nativeStreamAsset{}, referer: media.Referer, key: media.HLSKey, ctx: ctx, cancel: cancel, lastUsed: time.Now(), credentials: media.credentials, source: source, segmentIndex: map[string]int{}, inflight: map[string]*senlinInflight{}}
 	stream.mu.Lock()
 	for id, old := range stream.sessions {
+		if old.inflightServes > 0 {
+			continue
+		}
 		if time.Since(old.lastUsed) > 10*time.Minute {
 			old.cancel()
 			delete(stream.sessions, id)
@@ -185,6 +198,9 @@ func (stream *nativeStreamServer) nativeOpen(media providerMedia) (string, strin
 	if len(stream.sessions) >= 12 {
 		victim := ""
 		for id, old := range stream.sessions {
+			if old.inflightServes > 0 {
+				continue
+			}
 			if !old.pinnedAt.IsZero() && time.Since(old.pinnedAt) < nativePreloadPinWindow {
 				continue
 			}
@@ -384,12 +400,24 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 	if session != nil {
 		session.lastUsed = time.Now()
 		session.serves++
+		session.inflightServes++
 	}
 	stream.mu.Unlock()
 	if session == nil {
 		http.Error(writer, "播放已结束", http.StatusGone)
 		return
 	}
+	// 0.9.4：请求结束前都算"在播"，并且结束也刷新 lastUsed —— 长视频单次
+	// Range 请求可能持续数分钟，旧逻辑只按请求开始时间算热度，过了 2 分钟
+	// 就会被后台预缓存顶掉（session.cancel 当场掐断上游流）。
+	defer func() {
+		stream.mu.Lock()
+		if session.inflightServes > 0 {
+			session.inflightServes--
+		}
+		session.lastUsed = time.Now()
+		stream.mu.Unlock()
+	}()
 	session.mu.Lock()
 	asset, found := session.assets[parts[1]]
 	session.mu.Unlock()

@@ -260,7 +260,9 @@ func (downloader *Downloader) resolveHongguoAppMedia(ctx context.Context, videoI
 	if err != nil {
 		return providerMedia{}, err
 	}
-	if !unrescued {
+	// 0.9.4：没通过时长探测的片源（探测报错后兜底放行）不落短缓存 ——
+	// 坏地址一旦缓存就是 10 分钟"这一集怎么都播不了"，只能重启。
+	if !unrescued && !media.unverified {
 		downloader.hongguoMediaCachePut(videoID, media)
 	}
 	return media, nil
@@ -319,8 +321,10 @@ func (downloader *Downloader) hongguoMediaFromModel(ctx context.Context, model m
 // 策略：
 //   - 依次探测前几档（最高清优先），第一档不是预告就用它；
 //   - 某一档是预告就换下一档（可能只有 1080p 被替换成试看）；
-//   - **探测失败就放行**：地址来自官方接口、带 CENC 密钥，可信度远高于
-//     公开片源；不能因为一次 4 秒超时就把正常剧集判死。
+//   - 某一档探测失败（HTTP 非 2xx / 响应不是媒体 / 超时）也换下一档：
+//     最高清那档的 CDN 地址挂了时，以前直接"放行"把它当首选并缓存 10 分钟，
+//     用户侧就是某一集怎么都播不了、重启才好（0.9.4）；全失败才回退到
+//     第一档并标记 `unverified`（允许试播但不落缓存）。
 func (downloader *Downloader) verifyHongguoAppMedia(ctx context.Context, media providerMedia) (providerMedia, error) {
 	candidates := make([]providerMedia, 0, 1+len(media.Variants))
 	candidates = append(candidates, media)
@@ -333,20 +337,20 @@ func (downloader *Downloader) verifyHongguoAppMedia(ctx context.Context, media p
 		candidates = candidates[:hongguoAppProbeLimit]
 	}
 	var shortest time.Duration
+	var unverified *providerMedia
 	for _, candidate := range candidates {
 		duration, err := downloader.hongguoProbeMediaDuration(ctx, candidate)
 		if err != nil {
 			if ctx.Err() != nil {
 				return providerMedia{}, ctx.Err()
 			}
-			// 探测不出来 → 当作可信，放行（见上面的说明）。
-			chosen := candidate
-			chosen.Variants = media.Variants
-			chosen.SourceKind = hongguoSourceApp
-			for i := range chosen.Variants {
-				chosen.Variants[i].SourceKind = hongguoSourceApp
+			if unverified == nil {
+				fallback := candidate
+				unverified = &fallback
 			}
-			return chosen, nil
+			// 不管哪种探测失败都换下一档 / 下一条地址再试：最高清那档挂了
+			// 不代表备份地址或低一档也挂。全失败才回退第一档试播（不缓存）。
+			continue
 		}
 		if !hongguoLooksLikePreview(duration) {
 			chosen := candidate
@@ -364,10 +368,35 @@ func (downloader *Downloader) verifyHongguoAppMedia(ctx context.Context, media p
 			shortest = duration
 		}
 	}
+	if unverified != nil {
+		chosen := *unverified
+		chosen.Variants = media.Variants
+		chosen.SourceKind = hongguoSourceApp
+		for i := range chosen.Variants {
+			chosen.Variants[i].SourceKind = hongguoSourceApp
+		}
+		chosen.unverified = true
+		return chosen, nil
+	}
 	if shortest == 0 {
 		shortest = hongguoPreviewMaxDuration
 	}
 	return providerMedia{}, fmt.Errorf("红果只返回了 %.0f 秒试看片段，未取得正片", shortest.Seconds())
+}
+
+// hongguoProbeContentError 表示探测拿到了响应，但地址明确不可用
+// （HTTP 非 2xx / 响应内容不是可解析媒体）。与网络超时区分开便于诊断；
+// 目前两者都按"这一档探测失败"处理，换下一档继续试。
+type hongguoProbeContentError struct {
+	status int
+	reason string
+}
+
+func (e *hongguoProbeContentError) Error() string {
+	if e.status > 0 {
+		return fmt.Sprintf("片源返回 HTTP %d", e.status)
+	}
+	return e.reason
 }
 
 // hongguoProbeMediaDuration 读片源头部 64KB 判断真实时长。
@@ -393,13 +422,17 @@ func (downloader *Downloader) hongguoProbeMediaDuration(ctx context.Context, med
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusPartialContent && response.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("片源返回 HTTP %d", response.StatusCode)
+		return 0, &hongguoProbeContentError{status: response.StatusCode}
 	}
 	prefix, readErr := io.ReadAll(io.LimitReader(response.Body, hongguoMediaProbeBytes))
 	if readErr != nil {
 		return 0, readErr
 	}
-	return hongguoMediaDurationFromPrefix(prefix)
+	duration, parseErr := hongguoMediaDurationFromPrefix(prefix)
+	if parseErr != nil {
+		return 0, &hongguoProbeContentError{reason: parseErr.Error()}
+	}
+	return duration, nil
 }
 
 // hongguoRejectPreview 挡掉"只给预告"的片源（0.8.14）。
