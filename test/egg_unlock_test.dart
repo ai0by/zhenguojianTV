@@ -225,9 +225,10 @@ void main() {
     addTearDown(store.dispose);
 
     await openAbout(tester);
-    final author = find.byKey(const ValueKey('about-credit-ai0by'));
+    expect(find.byKey(const ValueKey('about-credit-ai0by')), findsOneWidget);
     // 遥控方向键把焦点移到作者框（InkWell 可聚焦），再连按 OK。
-    Focus.of(tester.element(author)).requestFocus();
+    // InkWell 的 Focus 在它内部（是后代不是祖先），要从卡片内的文字节点取焦点。
+    Focus.of(tester.element(find.text('ai0by'))).requestFocus();
     await tester.pumpAndSettle();
     for (var i = 0; i < 5; i++) {
       await tester.sendKeyEvent(LogicalKeyboardKey.select);

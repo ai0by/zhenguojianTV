@@ -82,3 +82,32 @@ func TestGiriCatalogSearchCategoryAndDetail(t *testing.T) {
 		t.Fatal("Giri 缓存分类匹配错误")
 	}
 }
+
+func TestGiriCoverAddressUsesJpgHost(t *testing.T) {
+	// 详情接口返回相对路径：必须落到 jpg 封面主机，不能按 ani 站点基准解析
+	// （ani 的上传目录返回 HTML 页面，封面会全坏）。
+	if got := giriCoverAddress("upload/vod/20260929-1/a.webp"); got != "https://jpg.girigirilove.com/upload/vod/20260929-1/a.webp" {
+		t.Fatalf("相对封面地址解析错误: %q", got)
+	}
+	// 绝对地址：jpg 保持不变，ani/m3u8 改写到 jpg 主机。
+	for _, pic := range []string{
+		"https://jpg.girigirilove.com/upload/vod/a.webp",
+		"https://ani.girigirilove.com/upload/vod/a.webp",
+		"https://m3u8.girigirilove.com/upload/vod/a.webp",
+		"https://girigirilove.com/upload/vod/a.webp",
+	} {
+		if got := giriCoverAddress(pic); got != "https://jpg.girigirilove.com/upload/vod/a.webp" {
+			t.Fatalf("封面主机改写错误: %q -> %q", pic, got)
+		}
+	}
+	if got := giriCoverAddress("https://cdn.example.test/poster.webp"); got != "https://cdn.example.test/poster.webp" {
+		t.Fatalf("其它封面主机不应被改写: %q", got)
+	}
+	if got := giriCoverAddress("   "); got != "" {
+		t.Fatalf("空封面应返回空串: %q", got)
+	}
+	row := giriRow{ID: 101, Name: "示例番剧", Pic: "upload/vod/20260929-1/a.webp", Area: "十月", Year: "2026"}
+	if drama := giriDramaFromRow(row); drama.Cover != "https://jpg.girigirilove.com/upload/vod/20260929-1/a.webp" || drama.CoverURL != drama.Cover {
+		t.Fatalf("详情行封面未改写: %+v", drama)
+	}
+}

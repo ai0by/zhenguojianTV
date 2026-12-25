@@ -9,6 +9,7 @@ import 'follow_state.dart';
 import 'local_store.dart';
 import 'models.dart';
 import 'remote_widgets.dart';
+import 'tv_dialogs.dart';
 import 'widgets.dart';
 
 class SavedLibrary extends StatefulWidget {
@@ -107,24 +108,14 @@ class _SavedLibraryState extends State<SavedLibrary> {
 
   Future<void> _deleteFolder(FavoriteFolder folder) async {
     final epoch = widget.store.profileEpoch;
-    final accepted = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text('删除「${folder.name}」？'),
-        content: const Text('夹内剧集会移回默认收藏夹，不会取消收藏。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
+    // 0.9.4：统一走电视友好确认框（RemoteButton 焦点样式 + 默认焦点在取消）。
+    final accepted = await showTvConfirmDialog(
+      context,
+      title: '删除「${folder.name}」？',
+      message: '夹内剧集会移回默认收藏夹，不会取消收藏。',
+      confirmLabel: '删除',
     );
-    if (accepted != true || !mounted || epoch != widget.store.profileEpoch) {
+    if (!accepted || !mounted || epoch != widget.store.profileEpoch) {
       return;
     }
     try {

@@ -71,7 +71,8 @@ class TvHomeScreen extends StatefulWidget {
 
   final VoidCallback onRefresh;
 
-  /// 当前生效的拼音/首字母关键词（0.8.4），空串表示不在搜索态。
+  /// 当前生效的搜索关键词（0.8.4 起为拼音/首字母；0.9.4 起也包含在线搜索的
+  /// 中文/英文关键词），空串表示不在搜索态。
   ///
   /// 非空时首页整页切换成"搜索结果"，不再显示海报行和分类行——
   /// 否则搜索结果会混在「热门短剧」里，电视用户根本判断不出搜到没有。
@@ -288,7 +289,12 @@ class _TvHomeScreenState extends State<TvHomeScreen> {
   /// 找邻居，而横向 `ListView` 只有左右可用，搜出几十部时得一路按到头。
   Widget _searchResults() {
     final items = widget.items.take(40).toList();
-    final subtitle = items.isEmpty
+    // 在线搜索提交后要先等站源返回：这段空窗不能显示「没有找到」，
+    // 否则用户会以为关键词没搜到而直接退出搜索态。
+    final searching = widget.loading && items.isEmpty;
+    final subtitle = searching
+        ? '正在向站源搜索，请稍候…'
+        : items.isEmpty
         ? '换个关键词再试，或按「返回」回到首页'
         : '支持子序列：hjdnz / hdz / hnz 都能搜到「黄金大逆转」';
     return ListView(
@@ -298,7 +304,9 @@ class _TvHomeScreenState extends State<TvHomeScreen> {
           children: [
             Expanded(
               child: Text(
-                items.isEmpty
+                searching
+                    ? '正在搜索「${widget.searchQuery}」'
+                    : items.isEmpty
                     ? '「${widget.searchQuery}」没有找到匹配的短剧'
                     : '「${widget.searchQuery}」· 找到 ${items.length} 部',
                 maxLines: 1,
@@ -351,7 +359,12 @@ class _TvHomeScreenState extends State<TvHomeScreen> {
           ),
         ),
         const SizedBox(height: 14),
-        if (items.isNotEmpty)
+        if (searching)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 48),
+            child: Center(child: CircularProgressIndicator(strokeWidth: 3)),
+          )
+        else if (items.isNotEmpty)
           Wrap(
             spacing: 10,
             runSpacing: 12,

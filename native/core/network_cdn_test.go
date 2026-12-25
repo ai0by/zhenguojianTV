@@ -68,6 +68,71 @@ func TestCDNKeyEOFUsesVerifiedDNSAndKeepsMediaIdentity(t *testing.T) {
 	}
 }
 
+func TestRacingCDNProbesAddressesWithoutDefaultDial(t *testing.T) {
+	var direct, badDials, goodDials, lookups atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Host != "ani.girigirilove.com" || request.TLS.ServerName != "ani.girigirilove.com" || request.URL.Path != "/api.php/Vod/get_list" {
+			t.Error("racing DNS changed host or SNI", request.Host, request.TLS.ServerName, request.URL.Path)
+		}
+		_, _ = writer.Write([]byte("ok"))
+	}))
+	defer server.Close()
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	base.Proxy = nil
+	base.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	base.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		switch address {
+		case "ani.girigirilove.com:443":
+			direct.Add(1)
+			return nil, io.EOF
+		case "8.8.4.4:443":
+			badDials.Add(1)
+			return nil, io.EOF
+		case "93.184.216.34:443":
+			goodDials.Add(1)
+			return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+		}
+		t.Error("unexpected dial destination", address)
+		return nil, io.EOF
+	}
+	resolver := newDNSResolver(base)
+	resolver.client.Transport = sourceFixtureTransport(func(request *http.Request) (*http.Response, error) {
+		lookups.Add(1)
+		if request.URL.Query().Get("name") != "ani.girigirilove.com" {
+			t.Error("unexpected DNS query", request.URL.Query().Get("name"))
+		}
+		// 坏地址排在前面（Giri 实测 DoH 首条就是 TLS 挂死的 IP）：
+		// 并发探测必须跳过它直接命中好地址，而不是等默认拨号 TLS 握手超时。
+		return sourceFixtureResponse(request, 200, `{"Status":0,"Answer":[{"type":1,"TTL":1,"data":"8.8.4.4"},{"type":1,"TTL":1,"data":"93.184.216.34"}]}`), nil
+	})
+	transport := newCDNTransport(base, resolver)
+	defer transport.CloseIdleConnections()
+	d := &Downloader{client: &http.Client{Transport: transport}}
+	for index := 0; index < 2; index++ {
+		response, err := d.client.Get("https://ani.girigirilove.com/api.php/Vod/get_list")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || string(body) != "ok" {
+			t.Fatal("racing request failed", err)
+		}
+	}
+	if direct.Load() != 0 {
+		t.Fatalf("racing host must not use default dialer, got %d", direct.Load())
+	}
+	if badDials.Load() != 1 {
+		t.Fatalf("bad address should be probed once, got %d", badDials.Load())
+	}
+	if lookups.Load() != 1 {
+		t.Fatalf("working address should be remembered, lookups=%d", lookups.Load())
+	}
+	if goodDials.Load() < 1 {
+		t.Fatalf("good address was never dialed")
+	}
+}
+
 func TestCoverDNSRecoveryAcceptsNewImageHosts(t *testing.T) {
 	var direct, lookups atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {

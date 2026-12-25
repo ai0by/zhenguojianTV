@@ -184,7 +184,7 @@ func providerSourceForURL(raw string) string {
 		host == "www.mdzyapi.com" || strings.HasSuffix(host, ".modujx17.com") ||
 		host == "mdzypic.com" || strings.HasSuffix(host, ".mdzypic.com"):
 		return sourceModu
-	case strings.HasSuffix(host, ".girigirilove.com"):
+	case strings.HasSuffix(host, ".girigirilove.com") || strings.HasSuffix(host, ".girigirilove.net"):
 		return sourceGiri
 	case host == "relang66.com" || host == "www.relang66.com" ||
 		strings.HasSuffix(host, ".bcumrxvb.cc") || strings.HasSuffix(host, ".hukznunz.cc") ||

@@ -22,11 +22,15 @@ import (
 const (
 	sourceGiri      = "giri"
 	giriSiteBaseURL = "https://ani.girigirilove.com"
-	giriAPIPath     = "/api.php/Vod/"
-	giriPageSize    = 24
-	giriMaxPage     = 100000
-	giriMaxKeyword  = 128
-	giriRequestTTL  = 15 * time.Second
+	// 封面主机与站点/接口主机不同：详情接口返回的 vod_pic 是相对路径
+	// （upload/vod/...），按 ani 解析会得到 HTML 页面而不是图片（2026-12 实测），
+	// 必须统一按 jpg 封面主机解析；目录接口返回的也正是 jpg 绝对地址。
+	giriCoverBaseURL = "https://jpg.girigirilove.com/"
+	giriAPIPath      = "/api.php/Vod/"
+	giriPageSize     = 24
+	giriMaxPage      = 100000
+	giriMaxKeyword   = 128
+	giriRequestTTL   = 15 * time.Second
 )
 
 var giriBuiltins = []string{"https://m3u8.girigirilove.com"}
@@ -158,6 +162,28 @@ func giriEpisodeCount(remarks string) int {
 	return count
 }
 
+// giriCoverAddress 把 Giri 的 vod_pic 统一成可访问的图片地址。
+//
+// 目录接口给的是 https://jpg.girigirilove.com/upload/... 绝对地址；详情接口
+// 却给相对路径 upload/vod/...，且个别记录直接指向 ani.girigirilove.com
+// （该主机对上传目录返回 HTML，不是图片）。统一按封面主机解析/改写。
+func giriCoverAddress(pic string) string {
+	address := providerCoverAddress(strings.TrimSpace(pic), giriCoverBaseURL)
+	if address == "" {
+		return ""
+	}
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return address
+	}
+	switch strings.ToLower(parsed.Hostname()) {
+	case "girigirilove.com", "www.girigirilove.com", "ani.girigirilove.com", "m3u8.girigirilove.com":
+		parsed.Host = "jpg.girigirilove.com"
+		return parsed.String()
+	}
+	return address
+}
+
 func giriDramaFromRow(row giriRow) Drama {
 	id := strconv.FormatInt(int64(row.ID), 10)
 	desc := strings.TrimSpace(row.Content)
@@ -183,7 +209,7 @@ func giriDramaFromRow(row giriRow) Drama {
 	if row.Time > 0 {
 		online = time.Unix(int64(row.Time), 0).Format("2006-01-02")
 	}
-	cover := providerCoverAddress(row.Pic, giriSiteBaseURL+"/")
+	cover := giriCoverAddress(row.Pic)
 	return Drama{
 		ID: providerDramaID(sourceGiri, id), Source: sourceGiri, SourceID: id,
 		Title: strings.TrimSpace(row.Name), Name: strings.TrimSpace(row.Name),

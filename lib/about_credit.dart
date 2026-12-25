@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'app_layout.dart';
+import 'remote_widgets.dart';
+
 /// 「关于」对话框里的署名条目（0.2.30 新增，0.9.3 改造）。
 ///
 /// 展示形式：一行一个独立卡片框，`label name`——label 为灰色小字（如 `author : `），
@@ -149,6 +152,23 @@ class _AboutCreditState extends State<AboutCredit> {
       child: card,
     );
     if (widget.onEggTrigger != null) {
+      // 0.9.4：电视上统一走 RemoteTarget（与全站按钮同一套 2.5px 主色焦点
+      // 描边 + 淡底），遥控方向键移到作者框后连按 OK（select/enter →
+      // ActivateIntent）同样计数触发；InkWell 的 focusColor 在电视上太淡，
+      // 与其它按钮的焦点语言不一致。
+      if (AppLayout.isTelevision(context)) {
+        return RemoteTarget(
+          key: ValueKey('about-credit-${widget.name}'),
+          onPressed: _handleTap,
+          label: '作者 ${widget.name}，连点 ${AboutCredit.eggTapCount} 次解锁',
+          child: Material(
+            color: color.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(14),
+            clipBehavior: Clip.antiAlias,
+            child: card,
+          ),
+        );
+      }
       // 作者：整框按钮、连点 5 次触发彩蛋。InkWell 自带按下水波纹/高亮，
       // 再叠一层轻微缩放，按下效果明确；InkWell 可聚焦，TV 遥控方向键
       // 移到作者框后连按 OK（全局 Shortcuts 把 select 映射为
@@ -181,7 +201,15 @@ class _AboutCreditState extends State<AboutCredit> {
         ),
       );
     }
-    // 仓库：整框可点击，跳 GitHub。
+    // 仓库：整框可点击，跳 GitHub。电视上同样走 RemoteTarget 统一焦点样式。
+    if (AppLayout.isTelevision(context)) {
+      return RemoteTarget(
+        key: ValueKey('about-credit-${widget.name}'),
+        onPressed: () => _open(context),
+        label: '打开项目仓库 ${widget.name}',
+        child: material,
+      );
+    }
     return InkWell(
       key: ValueKey('about-credit-${widget.name}'),
       onTap: () => _open(context),

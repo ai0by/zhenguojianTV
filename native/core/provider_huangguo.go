@@ -215,6 +215,11 @@ func isHuangguoProviderSource(source string) bool {
 
 func canonicalProviderSource(source string) string {
 	trimmed := strings.ToLower(strings.TrimSpace(source))
+	// Giri动漫所有子域（ani/m3u8 接口、akua/ana 媒体、jpg 封面）都归同一个源；
+	// 子域较多，按后缀统一识别，避免漏掉媒体/封面主机。
+	if strings.HasSuffix(trimmed, ".girigirilove.com") || strings.HasSuffix(trimmed, ".girigirilove.net") {
+		return sourceGiri
+	}
 	switch trimmed {
 	case "huangguo", "huangguoai", "huangguoai.com":
 		return sourceHuangguoAI

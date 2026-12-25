@@ -353,7 +353,15 @@ class DuanjuApp extends StatelessWidget {
                         navigatorKey?.currentState?.maybePop();
                       },
                     },
-                    child: FocusTraversalGroup(child: child!),
+                    // 0.9.4：恢复电视过扫描安全边距（0.8.6 移除后 TV 侧栏首项、
+                    // 播放页底部控件与进度条两端都贴到屏幕边缘，部分电视/投影仪
+                    // 3%~5% 的过扫描会把它们裁掉）。
+                    child: FocusTraversalGroup(
+                      child: Padding(
+                        padding: tv ? AppLayout.overscan : EdgeInsets.zero,
+                        child: child!,
+                      ),
+                    ),
                   ),
                 ),
               ),

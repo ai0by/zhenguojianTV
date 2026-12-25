@@ -16,6 +16,7 @@ import 'models.dart';
 import 'remote_widgets.dart';
 import 'widgets.dart';
 import 'sources_screen.dart';
+import 'tv_dialogs.dart';
 import 'episode_browser.dart';
 import 'follow_state.dart';
 import 'vertical_feed_screen.dart';
@@ -240,25 +241,14 @@ class _DetailScreenState extends State<DetailScreen> {
       return;
     }
     if (detail.episodes[index].vip) {
-      final accepted = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('这是一集 VIP 内容'),
-          content: const Text('站源可能只提供试看或限制播放。'),
-          actions: [
-            TextButton(
-              autofocus: AppLayout.isTelevision(context),
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('尝试播放'),
-            ),
-          ],
-        ),
+      // 0.9.4：统一走电视友好确认框（默认焦点在取消，遥控连按不会误触播放）。
+      final accepted = await showTvConfirmDialog(
+        context,
+        title: '这是一集 VIP 内容',
+        message: '站源可能只提供试看或限制播放。',
+        confirmLabel: '尝试播放',
       );
-      if (accepted != true || !mounted) {
+      if (!accepted || !mounted) {
         return;
       }
     }

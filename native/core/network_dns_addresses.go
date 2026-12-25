@@ -27,6 +27,26 @@ func protectedCDNHost(host string) bool {
 	return false
 }
 
+// cdnRacingDomains 是 DNS 返回多个 A 记录、其中混有「TCP 可连但 TLS 握手
+// 挂死」坏 IP 的域名。Go 默认拨号（Happy Eyeballs）只看 TCP 是否连上，一旦
+// 落到坏 IP 就会一直等到 TLS 握手超时（10s），整个请求失败。
+//
+// girigirilove.com（Giri动漫，2026-12 实测）：ani/m3u8 的 7 个 A 记录里
+// 108.181.7.69、173.224.219.126、173.224.219.166 三个 TLS 挂死；默认拨号
+// 首请求稳定 TLS handshake timeout，目录/搜索/详情/播放全部表现为不可用。
+// 对这类域名改为并发探测 DoH 返回的地址，取最先成功的并记住。
+var cdnRacingDomains = []string{"girigirilove.com", "girigirilove.net"}
+
+func racingCDNHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, domain := range cdnRacingDomains {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			return true
+		}
+	}
+	return false
+}
+
 func validateCDNAddresses(addresses []string) error {
 	if len(addresses) == 0 {
 		return errors.New("CDN 没有可用的公网地址")

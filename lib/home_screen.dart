@@ -2274,6 +2274,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return result;
   }
 
+  /// 电视首页「搜索结果」页当前展示的关键词（0.9.4）。
+  ///
+  /// 不能只看 `_pinyinQuery`：有在线搜索能力的站源搜中文/英文时，关键词已
+  /// 发给站源、`_items` 就是搜索结果，但 `_pinyinQuery` 只在纯拼音时才有值，
+  /// 导致电视上搜中文永远进不了搜索结果页（仍停在常规海报行）。
+  /// 电视搜索走弹窗提交制，`_search.text` 非空即处于搜索态；清除搜索、
+  /// 换站源、返回都会同步清掉它。
+  String get _tvSearchQuery =>
+      _pinyinQuery.isNotEmpty ? _pinyinQuery : _search.text.trim();
+
   List<Drama> _computeVisible() {
     final query = _search.text.trim().toLowerCase();
 
@@ -2409,6 +2419,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
               ),
             ),
+          ),
+          // 0.9.4：电视没有顶部栏「更多」菜单，关于页/作者彩蛋（解锁黑洞站源
+          // 入口）在电视上原先完全点不到，这里补一个直达入口。
+          item(
+            Icons.info_outline_rounded,
+            '关于',
+            key: const ValueKey('tv-nav-about'),
+            onPressed: () => unawaited(_showAbout()),
           ),
         ],
       ),
@@ -2662,7 +2680,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               items: _visible,
                               history: widget.store.history,
                               loading: _loading,
-                              searchQuery: _pinyinQuery,
+                              searchQuery: _tvSearchQuery,
                               onClearSearch: _clearSearch,
                               emptyMessage: widget.store.sources.isEmpty
                                   ? '暂无可用站源，请联系管理员开放'
