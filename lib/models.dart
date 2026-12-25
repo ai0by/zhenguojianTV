@@ -32,6 +32,11 @@ class SourceSite {
       id == 'naixx' ||
       id == 'changzhang' ||
       id == 'heitao' ||
+      // 魔都动漫 / 魔都里番（2026-12）：MacCMS 接口，搜索走 wd 参数。
+      id == 'modu' ||
+      id == 'modu-r18' ||
+      // Giri动漫（2026-12）：纯 JSON 接口，搜索走 vod_name 参数。
+      id == 'giri' ||
       // 苹果CMS 采集站（0.8.11）：网果的搜索页被 WAF 拦死（返回"安全验证"），
       // 没有在线搜索，所以不在这个列表里。
       id == 'huaguo' ||
@@ -58,6 +63,9 @@ class SourceSite {
     'zy155' ||
     'changzhang' ||
     'heitao' ||
+    'modu' ||
+    'modu-r18' ||
+    'giri' ||
     'huangguoai' ||
     'faguo' ||
     'wuguo' ||
@@ -103,6 +111,11 @@ class SourceSite {
   // 厂长资源（2026-12）：普通短剧采集站，只接短剧分类，逐集。
   static const changzhang = SourceSite('changzhang', '厂长资源', '短剧 · 全集免费');
   static const heitao = SourceSite('heitao', '黑桃短剧', '短剧 · 成人向');
+  // 魔都动漫（2026-12）：只接普通动漫五类；里番单独拆黑洞源，两边互不串。
+  static const modu = SourceSite('modu', '魔都动漫', '日漫 · 国漫 · 剧场版');
+  static const moduR18 = SourceSite('modu-r18', '魔都里番', '里番 · 成人向');
+  // Giri动漫（2026-12）：日番季番追更，纯 JSON 接口，无拼接广告。
+  static const giri = SourceSite('giri', 'Giri动漫', '日番 · 季番追更');
   // 苹果CMS 采集站（0.8.11）。四个站都是整部剧一个视频，只有发果按集拆开。
   static const huaguo = SourceSite('huaguo', '花果', '短剧 · 花生短剧');
   static const wangguo = SourceSite('wangguo', '网果', '短剧 · 短剧网');
@@ -154,6 +167,9 @@ class SourceSite {
     naixx,
     changzhang,
     heitao,
+    modu,
+    moduR18,
+    giri,
     huaguo,
     wangguo,
     faguo,
@@ -190,7 +206,10 @@ class SourceSite {
           zy155,
           naixx,
           changzhang,
-    heitao,
+          heitao,
+          modu,
+          moduR18,
+          giri,
           huaguo,
           wangguo,
           faguo,
@@ -236,6 +255,7 @@ class SourceSite {
     'zy155',
     'naixx',
     'heitao',
+    'modu-r18',
     // 黄果三入口（剧场 / AI / 旧版）都算黑洞；0.8.36 起它们展示上已拆开，
     // 但开关仍共用一个「黑洞」口令，避免用户只开一个却漏掉另外两个。
     'huangguo-video',

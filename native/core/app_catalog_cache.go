@@ -248,6 +248,15 @@ func nativeGenericCategory(category string) bool {
 	return false
 }
 
+// catalogDumpNoDiskWrite：catalogdump 远端采集时跳过剧库落盘。
+// 采集逐页 saveCatalogCache、逐条详情 saveDetailMetadata 都会 gzip
+// 重写整个剧库（魔都+Giri 全量时单次 7MB+），实测把 Giri 详情回查
+// 拖到 25 分钟预算内补不完 3807 条。采集只读接口响应与内存状态，
+// 不依赖磁盘缓存；App 正常运行不设此环境变量，行为不变。
+func catalogDumpNoDiskWrite() bool {
+	return os.Getenv("DUANJU_CATALOG_DUMP") != ""
+}
+
 func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalogResult) error {
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
@@ -307,7 +316,10 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 		engine.catalogs[base] = mergeNativeCatalog(engine.catalogs[base], items)
 	}
 	engine.pruneLocalCatalogCacheLocked()
-	err := engine.writeCatalogDiskLocked()
+	var err error
+	if !catalogDumpNoDiskWrite() {
+		err = engine.writeCatalogDiskLocked()
+	}
 	result.saveError = err
 	if err != nil {
 		result.Warning = joinNativeWarnings(result.Warning, err.Error())
@@ -393,7 +405,7 @@ func (engine *nativeEngine) saveDetailMetadata(drama nativeDrama) error {
 			}
 		}
 	}
-	if changed {
+	if changed && !catalogDumpNoDiskWrite() {
 		return engine.writeCatalogDiskLocked()
 	}
 	return nil
@@ -413,7 +425,7 @@ func (engine *nativeEngine) saveDetailMetadata(drama nativeDrama) error {
 // 返回被刷新过字段的条目数，供调用方判断要不要通知 UI。
 func (engine *nativeEngine) absorbDramas(source string, items []nativeDrama) (changed int, err error) {
 	source = canonicalProviderSource(source)
-	if source == "" || len(items) == 0 || source == sourceSenlin || source == source155 {
+	if source == "" || len(items) == 0 || source == sourceSenlin || source == source155 || source == sourceModuR18 {
 		return 0, nil
 	}
 	engine.mu.Lock()
@@ -446,6 +458,9 @@ func (engine *nativeEngine) absorbDramas(source string, items []nativeDrama) (ch
 		return 0, nil
 	}
 	engine.catalogs[source] = append(append([]nativeDrama{}, previous...), fresh...)
+	if catalogDumpNoDiskWrite() {
+		return changed, nil
+	}
 	return changed, engine.writeCatalogDiskLocked()
 }
 

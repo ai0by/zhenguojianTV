@@ -28,10 +28,11 @@ import (
 // （见 vertical_feed_screen.dart）；代理层 singleflight 让
 // 播放器请求与预取共享同一份下载，seek 取消旧窗口预取，
 // 预取让路播放器在途请求（首帧优先）。
-// isLongVideoSource：单集长视频站源（森林/155/奶香香），共用窗口预取、
+// isLongVideoSource：单集长视频站源（森林/155/奶香香/魔都/Giri动漫），共用窗口预取、
 // singleflight 与拼接广告剥离。厂长是逐集短剧，不在此列。
 func isLongVideoSource(source string) bool {
-	return source == sourceSenlin || source == source155 || source == sourceNaixx
+	return source == sourceSenlin || source == source155 || source == sourceNaixx ||
+		source == sourceModu || source == sourceModuR18 || source == sourceGiri
 }
 
 const (

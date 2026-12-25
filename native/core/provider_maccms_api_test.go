@@ -448,3 +448,200 @@ func TestMaccmsAPICandidateBasesKeepProxyTemplate(t *testing.T) {
 		t.Fatalf("反代模板候选顺序错误: %v", bases)
 	}
 }
+
+func TestModuProfilesWhitelistMergedAllAndR18Split(t *testing.T) {
+	if validNativeCategory(sourceModu, "6") || validNativeCategory(sourceModu, "39") ||
+		!validNativeCategory(sourceModu, "2") || !validNativeCategory(sourceModu, "h:24") {
+		t.Fatal("魔都普通源分类白名单错误")
+	}
+	if !validNativeCategory(sourceModuR18, "6") || validNativeCategory(sourceModuR18, "2") {
+		t.Fatal("魔都里番分类白名单错误")
+	}
+	if canonicalProviderSource("caiji.moduapi.cc") != sourceModu ||
+		canonicalProviderSource("魔都里番") != sourceModuR18 ||
+		providerSourceForURL("https://bf.modujx17.com/a/b.ts") != sourceModu {
+		t.Fatal("魔都别名/媒体域名未注册")
+	}
+	// 魔都双源 + Giri 进远端快照采集（2026-12 用户要求）。
+	previousBuild := buildAllSources
+	buildAllSources = "true"
+	defer func() { buildAllSources = previousBuild }()
+	snapshotSources := map[string]bool{}
+	for _, source := range CatalogSnapshotSources() {
+		snapshotSources[source] = true
+	}
+	for _, source := range []string{sourceModu, sourceModuR18, sourceGiri} {
+		if !snapshotSources[source] {
+			t.Fatalf("%s 应进快照采集", source)
+		}
+	}
+	moduProfile, _ := maccmsAPIProfileFor(sourceModu)
+	r18Profile, _ := maccmsAPIProfileFor(sourceModuR18)
+	if !moduProfile.storeEpisodeURLs || !r18Profile.storeEpisodeURLs {
+		t.Fatal("魔都双源快照应带全部分集地址")
+	}
+	if !isLongVideoSource(sourceModu) || !isLongVideoSource(sourceModuR18) || !isBoundedCatalogSource(sourceModu) {
+		t.Fatal("魔都应走长视频策略与有界缓存")
+	}
+	downloader := senlinFixture(t, []string{"https://api.modu.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		query := request.URL.Query()
+		if query.Get("ac") != "detail" {
+			t.Errorf("魔都目录应走 ac=detail: %s", request.URL.RawQuery)
+		}
+		switch {
+		case query.Get("wd") != "":
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":3,"list":[
+			 {"vod_id":"11","vod_name":"示例番剧","type_id":"2","type_name":"日韩动漫","vod_pic":"https://img.test/a.jpg"},
+			 {"vod_id":"12","vod_name":"示例里番","type_id":"6","type_name":"里番动漫"},
+			 {"vod_id":"13","vod_name":"示例伦理","type_id":"39","type_name":"伦理片"}]}`), nil
+		case query.Get("ids") == "12":
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":1,"list":[
+			 {"vod_id":"12","vod_name":"示例里番","type_id":"6","type_name":"里番动漫","vod_play_url":"第1集$https://cdn.test/r.m3u8"}]}`), nil
+		case query.Get("ids") == "11":
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":1,"list":[
+			 {"vod_id":"11","vod_name":"示例番剧","type_id":"2","type_name":"日韩动漫","vod_play_url":"第1集$https://cdn.test/a.m3u8#第2集$https://cdn.test/b.m3u8"}]}`), nil
+		case query.Get("t") == "6":
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":2,"total":30,"list":[
+			 {"vod_id":"21","vod_name":"示例里番甲","type_id":"6","type_name":"里番动漫","vod_pic":"https://img.test/r.jpg"},
+			 {"vod_id":"22","vod_name":"学生示例乙","type_id":"6","type_name":"里番动漫"},
+			 {"vod_id":"23","vod_name":"示例番剧丙","type_id":"2","type_name":"日韩动漫"}]}`), nil
+		case query.Get("t") != "":
+			typeID := query.Get("t")
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":2,"total":40,"list":[
+			 {"vod_id":"3`+typeID+`","vod_name":"示例动漫`+typeID+`","type_id":"`+typeID+`","type_name":"动漫","vod_pic":"https://img.test/a.jpg","vod_time":"2026-12-2`+typeID+` 10:00:00"},
+			 {"vod_id":"99","vod_name":"混入里番","type_id":"6","type_name":"里番动漫","vod_time":"2026-12-25 10:00:00"}]}`), nil
+		}
+		t.Fatalf("意外请求 %s", request.URL.RawQuery)
+		return nil, errors.New("unexpected")
+	})
+	// 「全部」逐类合并：5 类各 1 条，混入的里番行被白名单挡掉，按时间倒序。
+	items, more, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceModu, 1, "", "")
+	if err != nil || len(items) != 5 || !more {
+		t.Fatalf("魔都全部合并失败: %d more=%v %v", len(items), more, err)
+	}
+	if items[0].ID != "modu:35" || items[4].ID != "modu:31" {
+		t.Fatalf("魔都全部未按更新时间倒序: %s ... %s", items[0].ID, items[4].ID)
+	}
+	// 搜索全局 wd 混入里番/伦理，只留普通动漫。
+	items, _, err = downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceModu, 1, "", "示例")
+	if err != nil || len(items) != 1 || items[0].ID != "modu:11" {
+		t.Fatalf("魔都搜索过滤失败: %v %v", items, err)
+	}
+	// 普通源详情拒绝里番 id；里番源详情拒绝普通番 id。
+	if _, _, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceModu, "12"); !errors.Is(err, errContentExcluded) {
+		t.Fatalf("普通源应拒绝里番详情: %v", err)
+	}
+	if _, _, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceModuR18, "11"); !errors.Is(err, errContentExcluded) {
+		t.Fatalf("里番源应拒绝普通番详情: %v", err)
+	}
+	// 里番「全部」钉死 t=6，标题边界词与普通番行都被挡。
+	items, _, err = downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceModuR18, 1, "", "")
+	if err != nil || len(items) != 1 || items[0].ID != "modu-r18:21" {
+		t.Fatalf("魔都里番目录过滤失败: %v %v", items, err)
+	}
+	// 本地兜底复检：普通源缓存里的里番分类条目不许复活。
+	if maccmsFallbackAllowed(sourceModu, nativeDrama{Title: "示例", Category: "里番动漫"}) {
+		t.Fatal("魔都普通源兜底应拒绝里番分类")
+	}
+	if !maccmsFallbackAllowed(sourceModu, nativeDrama{Title: "示例", Category: "日韩动漫"}) {
+		t.Fatal("魔都普通源兜底应放行日韩动漫")
+	}
+}
+
+func TestModuSplicedAdSegmentsStripped(t *testing.T) {
+	// 2026-12 实测形态：正片 bf.modujx17.com，中段+片尾各 6 段 18 秒
+	// 广告在 play.modujx17.com，带 DISCONTINUITY。
+	var builder strings.Builder
+	builder.WriteString("#EXTM3U\n#EXT-X-TARGETDURATION:3\n")
+	writeSegs := func(host, dir string, count int) {
+		for i := 0; i < count; i++ {
+			builder.WriteString("#EXTINF:3.0,\nhttps://" + host + "/" + dir + "/seg.ts\n")
+		}
+	}
+	writeSegs("bf.modujx17.com", "main", 60)
+	builder.WriteString("#EXT-X-DISCONTINUITY\n")
+	writeSegs("play.modujx17.com", "ad", 6)
+	builder.WriteString("#EXT-X-DISCONTINUITY\n")
+	writeSegs("bf.modujx17.com", "main", 40)
+	builder.WriteString("#EXT-X-DISCONTINUITY\n")
+	writeSegs("play.modujx17.com", "ad", 6)
+	builder.WriteString("#EXT-X-ENDLIST\n")
+	out := stripSenlinSpliceSegments(builder.String())
+	if strings.Contains(out, "play.modujx17.com") {
+		t.Fatalf("魔都广告段未剥离:\n%s", out)
+	}
+	if got := strings.Count(out, "bf.modujx17.com"); got != 100 {
+		t.Fatalf("正片分片被误删: 剩 %d/100", got)
+	}
+	if got := strings.Count(out, "#EXTINF:"); got != 100 {
+		t.Fatalf("剥离后 EXTINF 应为 100，实际 %d", got)
+	}
+	// 异域名占多数（正片多 CDN）时不剥，避免误删正片。
+	var multi strings.Builder
+	multi.WriteString("#EXTM3U\n")
+	for i := 0; i < 30; i++ {
+		multi.WriteString("#EXTINF:3.0,\nhttps://a.test/main/seg.ts\n#EXTINF:3.0,\nhttps://b.test/main/seg.ts\n")
+	}
+	multi.WriteString("#EXT-X-ENDLIST\n")
+	if stripSenlinSpliceSegments(multi.String()) != multi.String() {
+		t.Fatal("正片多域名时不应剥离")
+	}
+}
+
+func TestSnapshotPlayURLCompactRoundTrip(t *testing.T) {
+	// 长番：共同前缀折叠 + 通用集名省略，解析完整还原。
+	chapters := make([]Chapter, 0, 60)
+	for index := 0; index < 60; index++ {
+		title := "第" + itoaForTest(index+1) + "集"
+		if index == 5 {
+			title = "特别篇"
+		}
+		chapters = append(chapters, Chapter{
+			Title:    title,
+			VideoURL: "https://play.example.test/20261225/ep" + itoaForTest(index+1) + "/index.m3u8",
+		})
+	}
+	encoded := encodeMaccmsAPIPlayURL(chapters)
+	if !strings.HasPrefix(encoded, "@https://play.example.test/") {
+		t.Fatalf("长列表应紧凑编码: %.80s", encoded)
+	}
+	parsed := parseMaccmsAPIPlayURL(encoded)
+	if len(parsed) != 60 {
+		t.Fatalf("紧凑编码解析集数错误: %d", len(parsed))
+	}
+	for index, chapter := range parsed {
+		if chapter.VideoURL != chapters[index].VideoURL {
+			t.Fatalf("第 %d 集地址还原错误: %s", index+1, chapter.VideoURL)
+		}
+	}
+	if parsed[5].Title != "特别篇" || parsed[0].Title != "第1集" {
+		t.Fatalf("集名还原错误: %q %q", parsed[0].Title, parsed[5].Title)
+	}
+	// 短列表保持旧格式（裸地址段，旧解析器可读），通用集名省略。
+	short := encodeMaccmsAPIPlayURL([]Chapter{
+		{Title: "第1集", VideoURL: "https://cdn.test/a.m3u8"},
+		{Title: "第2集", VideoURL: "https://cdn.test/b.m3u8"},
+	})
+	if short != "https://cdn.test/a.m3u8#https://cdn.test/b.m3u8" {
+		t.Fatalf("短列表编码错误: %s", short)
+	}
+	if got := parseMaccmsAPIPlayURL(short); len(got) != 2 || got[1].Title != "第2集" {
+		t.Fatalf("短列表解析错误: %+v", got)
+	}
+	// EncodeSnapshotPlayURL 与目录行同一格式（Giri 采集补分集用）。
+	if got := EncodeSnapshotPlayURL([]string{"第1集"}, []string{"https://cdn.test/a.m3u8"}); got != "https://cdn.test/a.m3u8" {
+		t.Fatalf("EncodeSnapshotPlayURL 错误: %s", got)
+	}
+}
+
+func itoaForTest(value int) string {
+	if value == 0 {
+		return "0"
+	}
+	digits := ""
+	for value > 0 {
+		digits = string(rune('0'+value%10)) + digits
+		value /= 10
+	}
+	return digits
+}

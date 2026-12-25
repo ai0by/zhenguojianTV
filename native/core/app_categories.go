@@ -65,9 +65,11 @@ func validNativeCategory(source, category string) bool {
 		return validAI2048Category(category)
 	case sourceSorani:
 		return validSoraniCategory(category)
+	case sourceGiri:
+		return validGiriCategory(category)
 	case sourceHema:
 		return validHemaCategory(category)
-	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18:
 		profile, found := maccmsAPIProfileFor(source)
 		typeID, _, valid := parseSenlinCategory(category)
 		return found && valid && (typeID == "" || profile.allowedCategory(mustAtoi(typeID)))
@@ -131,12 +133,26 @@ func (engine *nativeEngine) nativeCategoriesFull(ctx context.Context, source str
 	// 青空次元（0.8.15）：上游只有三个固定一级分类，不需要远端探测。
 	case sourceSorani:
 		return append(all, soraniCategories...), nil
+	case sourceGiri:
+		if allCategories {
+			// catalogdump 全量枚举：Giri 主排序单序全量（total 已知），
+			// 季度/年份枚举只是子集重抓，跳过。
+			return all, nil
+		}
+		return append(all, giriCategories...), nil
 	case sourceYeguo, sourceXiangjiao, sourceEZDMW, sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
 		return all, nil
-	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18:
 		profile, _ := maccmsAPIProfileFor(source)
-		if profile.timeFilter {
+		if allCategories && source == sourceModuR18 {
+			// catalogdump 全量枚举：里番主排序已钉死 t=6 即全量，
+			// 再枚举同一分类只是重复请求。
+			return all, nil
+		}
+		if profile.timeFilter && !allCategories {
+			// 时间分类是各分类的子集，采集枚举时跳过，避免重复翻页；
+			// 魔都只枚举普通动漫五类作主排序合并的完整性兜底。
 			all = append(all, senlinTimeCategories...)
 		}
 		return append(all, profile.categories...), nil

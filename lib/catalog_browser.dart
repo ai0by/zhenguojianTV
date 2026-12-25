@@ -45,7 +45,15 @@ class _CatalogSession {
 /// 2048 相反：可以本地缓存并用本地缓存筛选分类，在线请求负责补新数据，
 /// 所以不在这个集合里（搜索仍走在线）。没有在线搜索能力的站源（黄豆 /
 /// 网果 / 黄果剧场 / 黄果旧版）保留离线搜索，本地剧库条目照关键词匹配。
-const onlineFilterSources = {'senlin', 'zy155', 'naixx', 'changzhang'};
+const onlineFilterSources = {
+  'senlin',
+  'zy155',
+  'naixx',
+  'changzhang',
+  'modu',
+  'modu-r18',
+  'giri',
+};
 
 class CatalogBrowser {
   CatalogBrowser(this.repository);

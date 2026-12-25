@@ -33,7 +33,7 @@ const (
 func isBoundedCatalogSource(source string) bool {
 	base, _, _ := strings.Cut(source, "|")
 	switch canonicalProviderSource(base) {
-	case sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao:
+	case sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceGiri:
 		return true
 	}
 	return false
@@ -42,7 +42,7 @@ func isBoundedCatalogSource(source string) bool {
 func catalogFreshTTL(source string) time.Duration {
 	base, _, _ := strings.Cut(source, "|")
 	switch canonicalProviderSource(base) {
-	case sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao:
+	case sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceGiri:
 		return localCatalogTTL
 	}
 	return nativeCatalogTTL
@@ -53,7 +53,7 @@ func catalogFreshTTL(source string) time.Duration {
 // 超总量按 LRU 淘汰最久未访问的分类桶，基础桶最后淘汰）。
 func (engine *nativeEngine) pruneLocalCatalogCacheLocked() bool {
 	changed := false
-	for _, source := range []string{sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao} {
+	for _, source := range []string{sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceGiri} {
 		if engine.pruneBoundedSourceLocked(source) {
 			changed = true
 		}
@@ -61,12 +61,25 @@ func (engine *nativeEngine) pruneLocalCatalogCacheLocked() bool {
 	return changed
 }
 
+// snapshotBaseBucketExempt：进远端快照的有界源（2048/黑桃/魔都双源/Giri），
+// 基础桶装的是快照灌入的权威全目录（魔都近万条），不能被每桶 400 /
+// 每站 6000 的在线缓存上限截断——截了快照等于白同步，桶健康检查还会
+// 每轮判定没灌满反复重下。分类桶仍封顶，简介截断仍生效。
+func snapshotBaseBucketExempt(source string) bool {
+	switch canonicalProviderSource(source) {
+	case sourceAI2048, sourceHeitao, sourceModu, sourceModuR18, sourceGiri:
+		return true
+	}
+	return false
+}
+
 func (engine *nativeEngine) pruneBoundedSourceLocked(source string) bool {
 	changed := false
 	var keys []string
 	total := 0
+	baseExempt := snapshotBaseBucketExempt(source)
 	for key, items := range engine.catalogs {
-		base, _, _ := strings.Cut(key, "|")
+		base, _, categorized := strings.Cut(key, "|")
 		if canonicalProviderSource(base) != source {
 			continue
 		}
@@ -75,6 +88,9 @@ func (engine *nativeEngine) pruneBoundedSourceLocked(source string) bool {
 				items[index].Description = string(runes[:localCatalogDescMaxRunes])
 				changed = true
 			}
+		}
+		if baseExempt && !categorized {
+			continue
 		}
 		if len(items) > localCatalogBucketCap {
 			items = items[:localCatalogBucketCap]
@@ -150,7 +166,7 @@ func (engine *nativeEngine) localCachedFallback(source, category, query string, 
 
 func boundedItemMatchesCategory(source, category string, item nativeDrama) bool {
 	switch canonicalProviderSource(source) {
-	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18:
 		typeID, _, _ := parseSenlinCategory(category)
 		if typeID == "" {
 			return true
@@ -181,6 +197,14 @@ func boundedItemMatchesCategory(source, category string, item nativeDrama) bool 
 			return false
 		}
 		return false
+	case sourceGiri:
+		if season, found := strings.CutPrefix(category, "s:"); found {
+			return strings.HasSuffix(item.Category, season)
+		}
+		if year, found := strings.CutPrefix(category, "y:"); found {
+			return strings.HasPrefix(item.Category, year+"年")
+		}
+		return true
 	case sourceAI2048:
 		if category == "drama" || category == "drama:latest" {
 			return strings.HasPrefix(item.SourceID, "d") || ai2048NumericID(item.SourceID)

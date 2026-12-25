@@ -52,13 +52,13 @@ type sourceDump struct {
 	// 永久沿用，于是**永远不会自愈**，用户看到的就是"本机比远端全"。
 	//
 	// 写进产物之后，下游才能在覆盖旧快照之前知道"这一份本身就不全"。
-	Truncated bool              `json:"truncated,omitempty"`
-	Pages     int               `json:"pages,omitempty"`
+	Truncated bool `json:"truncated,omitempty"`
+	Pages     int  `json:"pages,omitempty"`
 	// Replace 表示运维手动全量且显式指定了 sources：发布侧跳过
 	// 「子集/truncated 保留旧快照」兜底，新结果直接覆盖（清下架残留）。
 	// 自动增量与全量全站不带此标记，兜底照旧。
-	Replace bool `json:"replace,omitempty"`
-	Items     []json.RawMessage `json:"items"`
+	Replace bool              `json:"replace,omitempty"`
+	Items   []json.RawMessage `json:"items"`
 }
 
 func call(payload map[string]any) (json.RawMessage, error) {
@@ -81,6 +81,9 @@ func call(payload map[string]any) (json.RawMessage, error) {
 }
 
 func main() {
+	// 采集跳过剧库落盘（见 core.catalogDumpNoDiskWrite）：逐页/逐条
+	// gzip 重写整个剧库会把全量采集拖慢一个量级。
+	os.Setenv("DUANJU_CATALOG_DUMP", "1")
 	dir := flag.String("dir", "", "工作目录（存原生缓存的临时目录，必填）")
 	out := flag.String("out", "", "输出目录（每个站源一个 <source>.json）")
 	pages := flag.Int("pages", 6, "每个站源最多翻多少页")
@@ -155,8 +158,16 @@ func main() {
 				source, *pages, len(items))
 			truncatedSources = append(truncatedSources, source)
 		}
-		if *enrich {
-			items = enrichEpisodeCounts(source, items, *enrichMax, *enrichBudget)
+		// Giri 目录行不带播放地址，快照分集只能采集时回查详情补齐；
+		// 增量也必须补——增量合并时本轮条目优先，缺 playUrl 的新条目
+		// 会盖掉上一轮带分集地址的旧条目。增量只翻 3 页（72 条），
+		// 回查量可控；全量约 3800 条详情请求，只在手动全量第一轮跑。
+		if *enrich || snapshotEpisodeSources[source] {
+			limit := *enrichMax
+			if snapshotEpisodeSources[source] {
+				limit = len(items)
+			}
+			items = enrichEpisodeCounts(source, items, limit, *enrichBudget)
 		}
 		payload := sourceDump{
 			Source:      source,
@@ -492,7 +503,7 @@ func dramaID(item json.RawMessage) string {
 // 所以全量 dump 时回查一次详情页，把集数写进快照。只对「列表缺集数」的条目
 // 发请求，条数由 -enrich-max 兜底；单条失败只跳过，不影响整站。
 func enrichEpisodeCounts(source string, items []json.RawMessage, limit int, budget time.Duration) []json.RawMessage {
-	if !enrichSources[source] || limit <= 0 {
+	if !enrichSources[source] && !snapshotEpisodeSources[source] || limit <= 0 {
 		return items
 	}
 	type target struct {
@@ -502,9 +513,18 @@ func enrichEpisodeCounts(source string, items []json.RawMessage, limit int, budg
 	var pending []target
 	for index, raw := range items {
 		var probe struct {
-			Episodes int `json:"episodes"`
+			Episodes int    `json:"episodes"`
+			PlayURL  string `json:"playUrl"`
 		}
-		if json.Unmarshal(raw, &probe) != nil || probe.Episodes > 0 {
+		if json.Unmarshal(raw, &probe) != nil {
+			continue
+		}
+		// 51 只缺集数；Giri 缺分集地址（集数卡片上有，但详情兜底要地址）。
+		if snapshotEpisodeSources[source] {
+			if probe.PlayURL != "" {
+				continue
+			}
+		} else if probe.Episodes > 0 {
 			continue
 		}
 		var item map[string]any
@@ -519,13 +539,18 @@ func enrichEpisodeCounts(source string, items []json.RawMessage, limit int, budg
 	if limit < len(pending) {
 		pending = pending[:limit]
 	}
-	fmt.Fprintf(os.Stderr, "[info] %s: %d 条卡片缺集数，回查详情页补齐\n", source, len(pending))
+	fmt.Fprintf(os.Stderr, "[info] %s: %d 条回查详情补齐集数/分集地址\n", source, len(pending))
 
+	workers := 2
+	if snapshotEpisodeSources[source] {
+		// Giri 全量约 3800 条详情，2 并发会顶满预算；接口是 JSON API，
+		// 4 并发与快照同步的站源并发同档。
+		workers = 4
+	}
 	var (
-		workers = 2
-		mu      sync.Mutex
-		filled  int
-		wg      sync.WaitGroup
+		mu     sync.Mutex
+		filled int
+		wg     sync.WaitGroup
 	)
 	jobs := make(chan target)
 	for worker := 0; worker < workers; worker++ {
@@ -533,12 +558,15 @@ func enrichEpisodeCounts(source string, items []json.RawMessage, limit int, budg
 		go func() {
 			defer wg.Done()
 			for job := range jobs {
-				chapters, err := detailChapterCount(job.item)
+				chapters, playURL, err := detailChapters(job.item)
 				if err != nil || chapters <= 0 {
 					continue
 				}
 				mu.Lock()
 				job.item["episodes"] = chapters
+				if snapshotEpisodeSources[source] && playURL != "" {
+					job.item["playUrl"] = playURL
+				}
 				encoded, err := json.Marshal(job.item)
 				if err == nil {
 					items[job.index] = encoded
@@ -561,11 +589,15 @@ func enrichEpisodeCounts(source string, items []json.RawMessage, limit int, budg
 	}
 	close(jobs)
 	wg.Wait()
-	fmt.Fprintf(os.Stderr, "[info] %s: 补集数成功 %d / %d 条（计划 %d 条）\n", source, filled, dispatched, len(pending))
+	fmt.Fprintf(os.Stderr, "[info] %s: 回查补齐成功 %d / %d 条（计划 %d 条）\n", source, filled, dispatched, len(pending))
+	if snapshotEpisodeSources[source] && filled < dispatched {
+		fmt.Fprintf(os.Stderr, "[warn] %s: %d 条未补到分集地址，快照详情兜底覆盖率不足\n",
+			source, dispatched-filled)
+	}
 	return items
 }
 
-// enrichSources 是允许回查详情的站源白名单。
+// enrichSources 是允许回查详情补集数的站源白名单。
 //
 // 只放「列表确实拿不到集数」的站源：51 的 AI 卡片就是这一类。红果 / 黄果的
 // 列表自带集数，多打一轮详情只会放大风控风险。
@@ -573,24 +605,47 @@ var enrichSources = map[string]bool{
 	"51duanju": true,
 }
 
-func detailChapterCount(item map[string]any) (int, error) {
+// snapshotEpisodeSources 是目录行不带播放地址、快照分集靠采集回查详情
+// 补齐的站源（Giri）。魔都/黑桃目录行自带 vod_play_url，不走这里。
+var snapshotEpisodeSources = map[string]bool{
+	"giri": true,
+}
+
+// detailChapters 回查详情，返回集数与编码后的全部分集地址
+// （与目录行 storeEpisodeURLs 同一 playUrl 格式）。
+func detailChapters(item map[string]any) (int, string, error) {
 	id, _ := item["id"].(string)
 	source, _ := item["source"].(string)
 	if id == "" || source == "" {
-		return 0, fmt.Errorf("缺少 id/source")
+		return 0, "", fmt.Errorf("缺少 id/source")
 	}
 	raw, err := call(map[string]any{
 		"action": "detail",
 		"drama":  map[string]any{"id": id, "source": source, "sourceId": item["sourceId"]},
 	})
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	var detail struct {
-		Chapters []json.RawMessage `json:"chapters"`
+		Chapters []struct {
+			Title    string `json:"title"`
+			VideoURL string `json:"videoUrl"`
+		} `json:"chapters"`
 	}
 	if err := json.Unmarshal(raw, &detail); err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	return len(detail.Chapters), nil
+	titles := make([]string, 0, len(detail.Chapters))
+	urls := make([]string, 0, len(detail.Chapters))
+	for _, chapter := range detail.Chapters {
+		if chapter.VideoURL == "" {
+			continue
+		}
+		titles = append(titles, chapter.Title)
+		urls = append(urls, chapter.VideoURL)
+	}
+	if len(urls) == 1 {
+		return len(detail.Chapters), urls[0], nil
+	}
+	return len(detail.Chapters), core.EncodeSnapshotPlayURL(titles, urls), nil
 }

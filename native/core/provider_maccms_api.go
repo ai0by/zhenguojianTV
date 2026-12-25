@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,8 @@ const (
 	sourceNaixx      = "naixx"
 	sourceChangzhang = "changzhang"
 	sourceHeitao     = "heitao"
+	sourceModu       = "modu"
+	sourceModuR18    = "modu-r18"
 
 	maccmsAPIRequestTTL = 15 * time.Second
 	maccmsAPIMaxRows    = 500
@@ -55,10 +58,13 @@ type maccmsAPIProfile struct {
 	searchNoType bool
 	// timeFilter：h 参数实测有效才给时间筛选菜单（森林/155/奶香香）。
 	timeFilter bool
-	// storeEpisodeURLs：目录行带全部分集播放地址存进 PlayURL（黑桃）。
-	// 黑桃接口域名用户网络不可达、播放域名可达，快照必须带分集地址，
-	// 详情在线失败时才能本地兜底起播；只给分集少、快照量小的站开，
-	// 厂长那种 80+ 集的存全量会把目录缓存撑爆。
+	// mergeAllCategories：「全部」不带 t 会混入未收录大类（魔都全站含
+	// 电影/连续剧/伦理/里番），改为逐个允许分类同页查询后按更新时间合并。
+	mergeAllCategories bool
+	// storeEpisodeURLs：目录行带全部分集播放地址存进 PlayURL（黑桃/魔都）。
+	// 接口域名不可达、播放域名可达时，快照必须带分集地址，详情在线
+	// 失败时才能本地兜底起播。长番（魔都国产均 75 集）靠
+	// encodeMaccmsAPIPlayURL 紧凑编码控制体积；厂长那种大库仍不开。
 	storeEpisodeURLs bool
 }
 
@@ -246,22 +252,120 @@ func rewriteMaccmsAPICoverHost(source, raw, playURL string) string {
 	return parsed.String()
 }
 
+// genericEpisodeTitle 判断集名是不是「第N集」这类可由序号还原的通用名。
+// 通用名存进快照纯属重复字节（魔都全库约 36 万集），编码时省略、
+// 解析时按序号补回；旧版解析器对裸地址段同样按序号补名，向后兼容。
+func genericEpisodeTitle(title string, index int) bool {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return true
+	}
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(title, "第"), "集")
+	if trimmed == title {
+		return false
+	}
+	number, err := strconv.Atoi(strings.TrimLeft(trimmed, "0"))
+	return err == nil && number == index+1
+}
+
 // encodeMaccmsAPIPlayURL 把解析后的分集重新拼回「名称$地址#名称$地址」，
-// 供快照/缓存保存（黑桃详情在线失败时 parseMaccmsAPIPlayURL 还原分集）。
+// 供快照/缓存保存（详情在线失败时 parseMaccmsAPIPlayURL 还原分集）。
+//
+// 长列表紧凑编码（魔都长番）：全部分集地址共享同一 scheme+host 前缀时，
+// 写成「@<共同前缀>\n<后缀1>#<后缀2>…」，非通用集名用「集名\t后缀」。
+// 实测魔都普通源全分集原样约 23MB，加上目录其余字段会超过快照单文件
+// 24MB 上限被发布脚本整源跳过；折叠前缀+省略通用集名后约减半。
+// 只对长列表启用，短列表（黑桃 3 集/部）保持旧格式，旧客户端可读。
 func encodeMaccmsAPIPlayURL(chapters []Chapter) string {
 	parts := make([]string, 0, len(chapters))
 	for index, chapter := range chapters {
-		title := strings.TrimSpace(chapter.Title)
-		if title == "" {
-			title = fmt.Sprintf("第%d集", index+1)
+		if genericEpisodeTitle(chapter.Title, index) {
+			parts = append(parts, chapter.VideoURL)
+		} else {
+			parts = append(parts, strings.TrimSpace(chapter.Title)+"$"+chapter.VideoURL)
 		}
-		parts = append(parts, title+"$"+chapter.VideoURL)
+	}
+	plain := strings.Join(parts, "#")
+	if len(chapters) < 8 || len(plain) <= 2048 {
+		return plain
+	}
+	prefix := chapters[0].VideoURL
+	for _, chapter := range chapters[1:] {
+		for !strings.HasPrefix(chapter.VideoURL, prefix) {
+			prefix = prefix[:len(prefix)-1]
+			if prefix == "" {
+				return plain
+			}
+		}
+	}
+	// 前缀截到最后一个 '/'，保证后缀是完整路径段、拼回无歧义。
+	if slash := strings.LastIndex(prefix, "/"); slash >= 0 {
+		prefix = prefix[:slash+1]
+	}
+	if len(prefix) < 12 {
+		return plain
+	}
+	compact := make([]string, 0, len(chapters))
+	for index, chapter := range chapters {
+		suffix := strings.TrimPrefix(chapter.VideoURL, prefix)
+		if strings.ContainsAny(suffix, "#\t\n") {
+			return plain
+		}
+		if genericEpisodeTitle(chapter.Title, index) {
+			compact = append(compact, suffix)
+		} else {
+			title := strings.TrimSpace(chapter.Title)
+			if strings.ContainsAny(title, "#\t\n") {
+				return plain
+			}
+			compact = append(compact, title+"\t"+suffix)
+		}
+	}
+	encoded := "@" + prefix + "\n" + strings.Join(compact, "#")
+	if len(encoded) >= len(plain) {
+		return plain
+	}
+	return encoded
+}
+
+// EncodeSnapshotPlayURL 给 catalogdump 用：把详情分集（集名+地址）编码成
+// 快照条目的 playUrl，与目录行 storeEpisodeURLs 同一格式（Giri 目录行
+// 不带播放地址，采集时回查详情补齐）。
+func EncodeSnapshotPlayURL(titles, urls []string) string {
+	chapters := make([]Chapter, 0, len(urls))
+	for index, address := range urls {
+		title := ""
+		if index < len(titles) {
+			title = titles[index]
+		}
+		chapters = append(chapters, Chapter{Title: title, VideoURL: address})
+	}
+	return encodeMaccmsAPIPlayURL(chapters)
+}
+
+// expandCompactPlayURL 把紧凑编码展开回「名称$地址#…」普通格式；
+// 不是紧凑格式原样返回。
+func expandCompactPlayURL(raw string) string {
+	if !strings.HasPrefix(raw, "@") {
+		return raw
+	}
+	prefix, rest, found := strings.Cut(raw[1:], "\n")
+	if !found || !isProviderHTTPMediaURL(prefix+"x") {
+		return raw
+	}
+	parts := strings.Split(rest, "#")
+	for index, part := range parts {
+		if title, suffix, titled := strings.Cut(part, "\t"); titled {
+			parts[index] = title + "$" + prefix + suffix
+		} else {
+			parts[index] = prefix + part
+		}
 	}
 	return strings.Join(parts, "#")
 }
 
 // errContentExcluded 内容被分类/标题规则明确拒绝（非网络失败）：
- // 本地 PlayURL 兜底与缓存回落必须识别它，不能放行。
+// 本地 PlayURL 兜底与缓存回落必须识别它，不能放行。
 var errContentExcluded = errors.New("该内容不在本站源收录范围内")
 
 var adultTitleDeny = []string{"萝莉", "未成年", "幼女", "学生", "校园", "校服", "JK", "强奸", "迷奸", "下药", "偷拍", "偷窥", "流出", "黑料", "换脸", "乱伦", "母子", "父女", "网曝", "网爆"}
@@ -296,6 +400,24 @@ var heitaoCategories = []nativeCategory{
 	{ID: "61", Name: "综合脑洞"},
 	{ID: "62", Name: "未分类型"},
 	{ID: "65", Name: "耽美"},
+}
+
+var moduCategories = []nativeCategory{
+	{ID: "1", Name: "国产动漫"},
+	{ID: "2", Name: "日韩动漫"},
+	{ID: "3", Name: "欧美动漫"},
+	{ID: "4", Name: "港台动漫"},
+	{ID: "5", Name: "动漫电影"},
+}
+
+var moduR18Categories = []nativeCategory{
+	{ID: "6", Name: "里番动漫"},
+}
+
+var moduBuiltins = []string{
+	"https://caiji.moduapi.cc",
+	"https://www.mdzyapi.com",
+	"https://mdzyapi.com",
 }
 
 var maccmsAPIProfiles = map[string]maccmsAPIProfile{
@@ -395,6 +517,28 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 目录走 ac=detail 才能拿到 vod_play_url 进快照（ac=list 不带）；
 		// 分集地址随快照下发，详情不依赖接口域名可达。
 		detailCatalog: true, storeEpisodeURLs: true, titleDeny: adultTitleDeny,
+	},
+	sourceModu: {
+		source: sourceModu, name: "魔都动漫", siteBase: "https://www.mdzyapi.com",
+		apiPath: "/api.php/provide/vod/",
+		// 2026-12 实测三主机同后端、接口全 200（日韩 total=4533 一致）；
+		// ac=list 不带封面，目录走 ac=detail；h 时间参数实测有效。
+		// 只接普通动漫五类，里番 t=6 与伦理 t=39 等全站大类靠
+		// 白名单在目录/搜索/详情全挡，「全部」逐类合并避免混入。
+		builtins: moduBuiltins, categories: moduCategories,
+		detailCatalog: true, timeFilter: true, mergeAllCategories: true,
+		// 进远端快照采集：目录行带全部分集地址，详情在线失败时本地兜底。
+		// 长番分集多，encodeMaccmsAPIPlayURL 对长列表做紧凑编码防快照超限。
+		storeEpisodeURLs: true,
+	},
+	sourceModuR18: {
+		source: sourceModuR18, name: "魔都里番", siteBase: "https://www.mdzyapi.com",
+		apiPath: "/api.php/provide/vod/",
+		// 与魔都动漫同接口，只接里番 t=6，黑洞默认隐藏；
+		// 「全部」钉死 t=6，标题边界词照成人源口径过滤。
+		builtins: moduBuiltins, categories: moduR18Categories,
+		detailCatalog: true, timeFilter: true, defaultTypeID: "6",
+		titleDeny: adultTitleDeny, storeEpisodeURLs: true,
 	},
 }
 
@@ -746,6 +890,9 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 	if typeID == "" && profile.defaultTypeID != "" {
 		typeID = profile.defaultTypeID
 	}
+	if typeID == "" && query == "" && profile.mergeAllCategories {
+		return d.fetchMaccmsAPIMergedAllPage(ctx, profile, page, hours)
+	}
 	// 「全部」与搜索会混入被排除分类，过滤后可能整页为空；
 	// 向后多翻几页补齐，避免用户看到空列表误以为没数据。
 	var items []Drama
@@ -806,6 +953,61 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 	return items, hasMore, nil
 }
 
+// fetchMaccmsAPIMergedAllPage 魔都「全部」：逐个允许分类同页并行查询，
+// 合并去重后按 vod_time 倒序。任一分类失败不拖垮整页，全部失败才报错。
+func (d *Downloader) fetchMaccmsAPIMergedAllPage(ctx context.Context, profile maccmsAPIProfile, page int, hours string) ([]Drama, bool, error) {
+	type outcome struct {
+		payload maccmsAPIPage
+		err     error
+	}
+	results := make(chan outcome, len(profile.categories))
+	for _, category := range profile.categories {
+		go func(typeID string) {
+			values := url.Values{"ac": {"detail"}, "pg": {strconv.Itoa(page)}, "t": {typeID}}
+			if hours != "" {
+				values.Set("h", hours)
+			}
+			payload, err := d.maccmsAPIRequest(ctx, profile, values)
+			results <- outcome{payload: payload, err: err}
+		}(category.ID)
+	}
+	var rows []maccmsAPIRow
+	seen := map[maccmsFlexInt]bool{}
+	hasMore := false
+	var lastErr error
+	succeeded := 0
+	for range profile.categories {
+		result := <-results
+		if result.err != nil {
+			lastErr = result.err
+			continue
+		}
+		succeeded++
+		if int(result.payload.PageCount) > page {
+			hasMore = true
+		}
+		for _, row := range result.payload.List {
+			if row.ID <= 0 || seen[row.ID] || strings.TrimSpace(row.Name) == "" {
+				continue
+			}
+			if !profile.allowedCategory(int(row.TypeID)) || !profile.titleAllowed(row.Name) {
+				continue
+			}
+			seen[row.ID] = true
+			rows = append(rows, row)
+		}
+	}
+	if succeeded == 0 {
+		return nil, false, lastErr
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Time > rows[j].Time })
+	items := make([]Drama, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, profile.dramaFromRow(row))
+	}
+	return items, hasMore, nil
+}
+
 func mustAtoi(value string) int {
 	number, _ := strconv.Atoi(strings.TrimSpace(value))
 	return number
@@ -815,6 +1017,7 @@ func mustAtoi(value string) int {
 // 集间 # 分隔，每集「名称$地址」。只取 http(s) 地址，
 // 优先含 m3u8 的线路。
 func parseMaccmsAPIPlayURL(raw string) []Chapter {
+	raw = expandCompactPlayURL(strings.TrimSpace(raw))
 	type episode struct{ title, address string }
 	var best []episode
 	for _, group := range strings.Split(raw, "$$$") {

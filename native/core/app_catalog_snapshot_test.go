@@ -800,3 +800,40 @@ func TestNativeSyncCatalogSnapshotReplacesResidue(t *testing.T) {
 		t.Fatalf("残留应清掉且本地字段保留：%+v", items)
 	}
 }
+
+func TestApplyCatalogSnapshotModuIsolation(t *testing.T) {
+	engine := &nativeEngine{
+		catalogs:      map[string][]nativeDrama{},
+		catalogStates: map[string]nativeCatalogState{},
+	}
+	// 普通源快照混入里番/伦理条目：灌库复检必须挡掉，只留普通动漫。
+	err := engine.applyCatalogSnapshotPayload(sourceModu, catalogSnapshotPayload{
+		Source: sourceModu,
+		Items: []nativeDrama{
+			{ID: "modu:1", Source: sourceModu, Title: "示例番剧", Category: "日韩动漫", PlayURL: "https://cdn.test/a.m3u8"},
+			{ID: "modu:2", Source: sourceModu, Title: "示例里番", Category: "里番动漫"},
+			{ID: "modu:3", Source: sourceModu, Title: "示例伦理", Category: "伦理片"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items := engine.catalogs[sourceModu]; len(items) != 1 || items[0].ID != "modu:1" {
+		t.Fatalf("普通源快照隔离失败: %+v", items)
+	}
+	// 里番快照混入普通番与标题边界词：同样挡掉。
+	err = engine.applyCatalogSnapshotPayload(sourceModuR18, catalogSnapshotPayload{
+		Source: sourceModuR18,
+		Items: []nativeDrama{
+			{ID: "modu-r18:1", Source: sourceModuR18, Title: "示例里番甲", Category: "里番动漫"},
+			{ID: "modu-r18:2", Source: sourceModuR18, Title: "示例番剧", Category: "日韩动漫"},
+			{ID: "modu-r18:3", Source: sourceModuR18, Title: "学生示例乙", Category: "里番动漫"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items := engine.catalogs[sourceModuR18]; len(items) != 1 || items[0].ID != "modu-r18:1" {
+		t.Fatalf("里番快照隔离失败: %+v", items)
+	}
+}

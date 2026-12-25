@@ -4653,7 +4653,14 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
     // 重复下载抢带宽，实测更慢。现在只留一套向前下载：Go 预取
     // （并行聚合吞吐更高、落盘可拖回、代理层 singleflight 去重），
     // mpv 只留 15 秒浅缓冲抗抖动。站源切换时静态组按新策略重下发。
-    final longVideo = const {'senlin', 'zy155', 'naixx'}.contains(widget.drama.source);
+    final longVideo = const {
+      'senlin',
+      'zy155',
+      'naixx',
+      'modu',
+      'modu-r18',
+      'giri',
+    }.contains(widget.drama.source);
     if (_playerConfigured &&
         _configuredSoftwareDecode == _softwareDecode &&
         _configuredLongVideo == longVideo) {

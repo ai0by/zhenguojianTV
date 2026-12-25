@@ -320,8 +320,16 @@ func CatalogSnapshotSources() []string {
 		source91DJ,
 		sourceRelang,
 		// 厂长/155/奶香香按森林原则在线目录+在线筛选+有界LRU缓存，不进快照；
-		// 只有黑桃进快照采集缓存。
+		// 黑桃进快照采集缓存。
 		sourceHeitao,
+		// 魔都动漫/魔都里番/Giri动漫（2026-12 用户要求）：进远端采集，
+		// 快照带全部分集地址，详情在线失败时本地兜底起播；筛选仍走
+		// 在线接口（Dart onlineFilterSources），快照供冷启动剧库、
+		// 离线回退与本地搜索池。里番快照只含 t=6 且套标题边界过滤，
+		// 普通源快照绝不含里番（采集白名单 + 灌库复检双挡）。
+		sourceModu,
+		sourceModuR18,
+		sourceGiri,
 	}
 	sources := make([]string, 0, len(candidates))
 	for _, source := range candidates {
@@ -999,6 +1007,15 @@ func (engine *nativeEngine) applyCatalogSnapshotPayload(source string, payload c
 		// 顺手把别名（`huangguo` → `huangguoai`）和空 source 归一，
 		// 免得同一部剧因为写法不同在桶里留下两份。
 		item.Source = source
+		// 魔都双源快照隔离复检：采集侧已按 type_id 白名单过滤，这里按
+		// 分类名再挡一道——普通源快照混进里番/伦理、里番快照混进普通番
+		// 或标题边界词，都不许灌进桶（本地搜索池与详情兜底都读这个桶，
+		// 串了就等于隔离失效）。分类名为空的旧条目不误杀，靠采集白名单。
+		if (source == sourceModu || source == sourceModuR18) &&
+			!maccmsFallbackAllowed(source, item) {
+			mismatched++
+			continue
+		}
 		items = append(items, item)
 	}
 	if len(items) == 0 {

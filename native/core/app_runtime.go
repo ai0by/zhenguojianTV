@@ -818,6 +818,18 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		result.HasMore = more
 		return result, nil
 	}
+	// Giri动漫（2026-12）：搜索与分类参数可叠加，一起透传。
+	if query != "" && source == sourceGiri {
+		items, more, err := d.fetchGiriCatalogPage(ctx, page, category, query)
+		if err != nil {
+			return result, err
+		}
+		for _, drama := range items {
+			result.Items = append(result.Items, nativeNormalize(drama))
+		}
+		result.HasMore = more
+		return result, nil
+	}
 	// 青空次元（0.8.15）：搜索走同一个目录接口，只是换路由与参数。
 	if query != "" && source == sourceSorani {
 		items, more, err := d.fetchSoraniCatalogPage(ctx, page, "", query)
@@ -1017,6 +1029,8 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		items, result.HasMore, err = d.fetchEZDMWCatalogPage(ctx, page, category, "")
 	case sourceSorani:
 		items, result.HasMore, err = d.fetchSoraniCatalogPage(ctx, page, category, "")
+	case sourceGiri:
+		items, result.HasMore, err = d.fetchGiriCatalogPage(ctx, page, category, "")
 	case sourceHema:
 		items, result.HasMore, err = d.fetchHemaCatalogPage(ctx, page, category, "")
 	case sourceJinguo:
@@ -1025,7 +1039,7 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		items, result.HasMore, err = d.fetchAI2048CatalogPage(ctx, page, category, "")
 	case source91DJ, sourceRelang:
 		items, result.HasMore, err = d.fetchPlayletCatalogPage(ctx, source, page, category, "")
-	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18:
 		items, result.HasMore, err = d.fetchMaccmsAPICatalogPage(ctx, source, page, category, "")
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
@@ -1096,6 +1110,8 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchEZDMWDetail(ctx, sourceID)
 	case sourceSorani:
 		raw, chapters, err = engine.downloader.fetchSoraniDetail(ctx, sourceID)
+	case sourceGiri:
+		raw, chapters, err = engine.downloader.fetchGiriDetail(ctx, sourceID)
 	case sourceHema:
 		raw, chapters, err = engine.downloader.fetchHemaDetail(ctx, sourceID)
 	case sourceJinguo:
@@ -1105,7 +1121,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchAI2048DetailWithTitle(ctx, sourceID, drama.Title)
 	case source91DJ, sourceRelang:
 		raw, chapters, err = engine.downloader.fetchPlayletDetail(ctx, source, sourceID)
-	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18:
 		raw, chapters, err = engine.downloader.fetchMaccmsAPIDetail(ctx, source, sourceID)
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
@@ -1124,9 +1140,13 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 				CurrentEpisode: json.RawMessage("1")}}
 		}
 		if len(chapters) > 0 {
+			referer := maccmsAPIProfiles[source].siteBase + "/"
+			if source == sourceGiri {
+				referer = giriSiteBaseURL + "/"
+			}
 			for index := range chapters {
 				chapters[index].Source = source
-				chapters[index].Referer = maccmsAPIProfiles[source].siteBase + "/"
+				chapters[index].Referer = referer
 				chapters[index].VideoURL = rewriteMaccmsAPIMediaHost(source, chapters[index].VideoURL)
 			}
 			err = nil
@@ -1174,7 +1194,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 }
 
 // maccmsFallbackAllowed 本地兜底前按当前 profile 复检标题与分类名，
- // 旧快照/缓存中的排除类条目不能借兜底复活。非 MacCMS 源不拦。
+// 旧快照/缓存中的排除类条目不能借兜底复活。非 MacCMS 源不拦。
 func maccmsFallbackAllowed(source string, drama nativeDrama) bool {
 	profile, found := maccmsAPIProfileFor(source)
 	if !found {
@@ -1186,7 +1206,7 @@ func maccmsFallbackAllowed(source string, drama nativeDrama) bool {
 	// 分类名精确白名单只对黑桃启用：其菜单名与 TypeName 已实测一致，
 	// 且校园爱情是明确排除类；其他站 TypeName 可能与菜单名不一致，
 	// 精确匹配会误拒正常兜底，只做标题复检。
-	if source != sourceHeitao {
+	if source != sourceHeitao && source != sourceModu && source != sourceModuR18 {
 		return true
 	}
 	if drama.Category == "" || drama.Category == "未分类" || drama.Category == "短剧" {

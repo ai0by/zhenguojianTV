@@ -83,7 +83,7 @@ func (d *Downloader) nativeCoverAddress(ctx context.Context, drama nativeDrama) 
 		}
 		fresh, err := parseHuangguoSortDetail(body, pageURL, Drama{ID: drama.ID, Source: source, SourceID: id})
 		return nativeNormalize(fresh).Cover, err
-	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18:
 		profile, found := maccmsAPIProfileFor(source)
 		if !found || !ai2048NumericID(id) {
 			return "", errors.New("无效的森林资源剧集 ID")

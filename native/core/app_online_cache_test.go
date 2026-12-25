@@ -188,3 +188,31 @@ func TestSenlinBoundedLocalCatalogCacheLRUAndFallback(t *testing.T) {
 		t.Fatalf("森林条目不应吸入本地剧库 changed=%d err=%v", changed, err)
 	}
 }
+
+func TestSnapshotBaseBucketExemptFromBoundedPrune(t *testing.T) {
+	engine := &nativeEngine{
+		catalogs:      map[string][]nativeDrama{},
+		catalogStates: map[string]nativeCatalogState{},
+	}
+	base := make([]nativeDrama, 0, 1500)
+	for index := 0; index < 1500; index++ {
+		base = append(base, nativeDrama{
+			ID: "modu:" + itoaForTest(index+1), Source: sourceModu, Title: "示例番剧",
+		})
+	}
+	engine.catalogs[sourceModu] = base
+	category := make([]nativeDrama, 0, 500)
+	for index := 0; index < 500; index++ {
+		category = append(category, nativeDrama{
+			ID: "modu:" + itoaForTest(index+1), Source: sourceModu, Title: "示例番剧",
+		})
+	}
+	engine.catalogs["modu|2"] = category
+	engine.pruneLocalCatalogCacheLocked()
+	if len(engine.catalogs[sourceModu]) != 1500 {
+		t.Fatalf("快照基础桶不应被 400 上限截断: %d", len(engine.catalogs[sourceModu]))
+	}
+	if len(engine.catalogs["modu|2"]) > localCatalogBucketCap {
+		t.Fatalf("分类桶仍应封顶: %d", len(engine.catalogs["modu|2"]))
+	}
+}

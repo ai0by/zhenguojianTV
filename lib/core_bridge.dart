@@ -464,7 +464,7 @@ class NativeRepository extends AppRepository {
   /// 避免拿过期地址播放失败。目录页缓存则在原生层有界保留 6 小时
   /// （每桶/总量上限 + LRU），筛选仍走在线接口。
   static Duration _detailDiskTtlFor(String source) =>
-      const {'senlin', 'zy155', 'naixx'}.contains(source)
+      const {'senlin', 'zy155', 'naixx', 'modu', 'modu-r18'}.contains(source)
           ? const Duration(hours: 1)
           : _detailDiskTtl;
 
