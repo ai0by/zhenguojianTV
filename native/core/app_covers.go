@@ -204,7 +204,7 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 	}
 	source = nativeCoverSourceBucket(source)
 	referer := nativeCoverReferer(cache.downloader, source, drama.Cover)
-	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer))
+	digest := sha256.Sum256([]byte(source + "\x00" + coverCacheKeyAddress(source, drama.Cover) + "\x00" + referer))
 	key := hex.EncodeToString(digest[:])
 	path := cache.pathFor(source, key)
 	cache.mu.Lock()
@@ -265,14 +265,25 @@ func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, ge
 	select {
 	case cache.slots <- struct{}{}:
 		queueCancel()
-		for attempt := 0; attempt < 2; attempt++ {
+		// 森林封面走 2604→2605→反代回退链（coverDownloadAddresses），
+		// 任一候选失败（含 404/连接重置）就换下一候选；单候选保持
+		// 原有「瞬时失败重试一次」行为。
+		addresses := coverDownloadAddresses(source, drama.Cover)
+		attempts := addresses
+		if len(attempts) == 1 {
+			attempts = []string{addresses[0], addresses[0]}
+		}
+		for attempt, address := range attempts {
 			ctx, cancel := context.WithTimeout(fetchCtx, 12*time.Second)
-			data, err = cache.download(ctx, drama.Cover, referer)
+			data, err = cache.download(ctx, address, referer)
 			cancel()
-			if err == nil || !nativeCoverTransient(err) || fetchCtx.Err() != nil {
+			if err == nil || fetchCtx.Err() != nil {
 				break
 			}
-			if attempt == 0 {
+			if len(addresses) == 1 && !nativeCoverTransient(err) {
+				break
+			}
+			if attempt == 0 && len(addresses) == 1 {
 				timer := time.NewTimer(300 * time.Millisecond)
 				select {
 				case <-fetchCtx.Done():

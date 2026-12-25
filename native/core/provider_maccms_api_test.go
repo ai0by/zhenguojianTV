@@ -273,17 +273,27 @@ func TestHeitaoRegistrationAndExcludedCategory(t *testing.T) {
 		t.Fatalf("已可达域名不应被改写: %q", got)
 	}
 	// 四站地址池：官方公布/发布页域名全登记，采集接口在前、兜底在后。
-	// 155 额外在池首带一条公共反代模板（接口域名全被 RST，模板请求时再编码真实地址）。
+	// 2026-12-26 大陆实测后排序：森林 senlinzy5+反代在前，155 直连恢复
+	// 排前、反代第三，奶香香只有反代可通排池首、20/2 号次之。
 	for source, want := range map[string]int{
-		source155: 23, sourceNaixx: 31, sourceChangzhang: 5,
+		sourceSenlin: 4, source155: 23, sourceNaixx: 32, sourceChangzhang: 5,
 	} {
 		pool, ok := maccmsAPIProfileFor(source)
 		if !ok || len(pool.builtins) != want {
 			t.Fatalf("%s 线路池数量错误: %d", source, len(pool.builtins))
 		}
 	}
-	if pool, _ := maccmsAPIProfileFor(source155); pool.builtins[0] != "https://pz.v88.qzz.io/?url={url}" {
-		t.Fatalf("155 反代模板应排池首: %v", pool.builtins[0])
+	if pool, _ := maccmsAPIProfileFor(sourceSenlin); pool.builtins[0] != "https://senlinzy5.com" ||
+		pool.builtins[1] != "https://pz.v88.qzz.io/?url={url}" {
+		t.Fatalf("森林线路池顺序错误: %v", pool.builtins)
+	}
+	if pool, _ := maccmsAPIProfileFor(source155); pool.builtins[0] != "https://www.155api.com" ||
+		pool.builtins[2] != "https://pz.v88.qzz.io/?url={url}" {
+		t.Fatalf("155 线路池顺序错误: %v", pool.builtins[:3])
+	}
+	if pool, _ := maccmsAPIProfileFor(sourceNaixx); pool.builtins[0] != "https://pz.v88.qzz.io/?url={url}" ||
+		pool.builtins[1] != "https://naixxzy20.com" || pool.builtins[2] != "https://naixxzy2.com" {
+		t.Fatalf("奶香香线路池顺序错误: %v", pool.builtins[:3])
 	}
 	downloader := senlinFixture(t, []string{"https://api.heitao.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
 		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":2,"list":[{"vod_id":201,"vod_name":"示例短剧甲","type_id":17,"type_name":"都市其他","vod_pic":"https://img.test/a.jpg"},{"vod_id":202,"vod_name":"示例短剧乙","type_id":64,"type_name":"校园爱情","vod_pic":"https://img.test/b.jpg"}]}`), nil
@@ -644,4 +654,160 @@ func itoaForTest(value int) string {
 		value /= 10
 	}
 	return digits
+}
+
+func TestSenlinCoverFallbackChain(t *testing.T) {
+	resetProviderMirrorCaches()
+	t.Cleanup(resetProviderMirrorCaches)
+	for _, dead := range []string{
+		"https://1028.slp261028.top/upload/vod/20261225-1/abc.png",
+		"https://1111.slp261111.top/upload/vod/20260613-1/abc.jpg",
+	} {
+		if got := rewriteMaccmsAPICoverHost(sourceSenlin, dead, ""); !strings.HasPrefix(got, "https://2604.senlin2026.com/upload/vod/") {
+			t.Fatalf("森林封面死域名未改写到 2604: %q", got)
+		}
+		addresses := coverDownloadAddresses(sourceSenlin, dead)
+		if len(addresses) != 3 ||
+			!strings.HasPrefix(addresses[0], "https://2604.senlin2026.com/") ||
+			!strings.HasPrefix(addresses[1], "https://2605.senlin2026.com/") ||
+			!strings.HasPrefix(addresses[2], "https://pz.v88.qzz.io/?url=") {
+			t.Fatalf("森林封面回退链错误: %v", addresses)
+		}
+		target, err := url.QueryUnescape(strings.TrimPrefix(addresses[2], "https://pz.v88.qzz.io/?url="))
+		if err != nil || !strings.Contains(target, ".slp26") || !strings.Contains(target, "/upload/vod/") {
+			t.Fatalf("反代兜底目标应为原始死域名封面: %q %v", target, err)
+		}
+		// 旧缓存死地址与改写后地址共用同一缓存 key。
+		rewritten := rewriteMaccmsAPICoverHost(sourceSenlin, dead, "")
+		if coverCacheKeyAddress(sourceSenlin, dead) != coverCacheKeyAddress(sourceSenlin, rewritten) {
+			t.Fatal("森林封面缓存 key 未按原图路径归一")
+		}
+		// 已改写的 2604 地址加载时同样有完整回退链。
+		if got := coverDownloadAddresses(sourceSenlin, rewritten); len(got) != 3 ||
+			!strings.HasPrefix(got[1], "https://2605.senlin2026.com/") {
+			t.Fatalf("2604 地址回退链错误: %v", got)
+		}
+	}
+	// 非森林/非死域名不受影响。
+	if got := coverDownloadAddresses(source155, "https://1028.slp261028.top/a.jpg"); len(got) != 1 {
+		t.Fatalf("非森林封面不应套回退链: %v", got)
+	}
+	if got := coverDownloadAddresses(sourceSenlin, "https://img.test/a.jpg"); len(got) != 1 || got[0] != "https://img.test/a.jpg" {
+		t.Fatalf("森林其他封面域名不应改写: %v", got)
+	}
+}
+
+func TestSenlinCoverDownloadFallsBack(t *testing.T) {
+	resetProviderMirrorCaches()
+	t.Cleanup(resetProviderMirrorCaches)
+	jpeg := "\xff\xd8\xff\xe0synthetic"
+	// 2604 偶发 404 → 换 2605 成功。
+	var hosts []string
+	downloader := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		hosts = append(hosts, request.URL.Host)
+		if request.URL.Host == "2604.senlin2026.com" {
+			return sourceFixtureResponse(request, http.StatusNotFound, "not found"), nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
+			Body: io.NopCloser(strings.NewReader(jpeg)), ContentLength: int64(len(jpeg)), Request: request}, nil
+	})
+	cache := newNativeCoverCache(t.TempDir(), downloader)
+	path, err := cache.loadAddress(context.Background(), nativeDrama{
+		ID: "senlin:101", Source: sourceSenlin,
+		Cover: "https://1111.slp261111.top/upload/vod/20260613-1/abc.jpg",
+	}, false)
+	if err != nil || path == "" || len(hosts) != 2 || hosts[0] != "2604.senlin2026.com" || hosts[1] != "2605.senlin2026.com" {
+		t.Fatalf("森林封面 2604→2605 回退失败: path=%q hosts=%v err=%v", path, hosts, err)
+	}
+	// 2604 404、2605 连接重置 → 套反代模板成功。
+	hosts = nil
+	downloader = sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		hosts = append(hosts, request.URL.Host)
+		switch request.URL.Host {
+		case "2604.senlin2026.com":
+			return sourceFixtureResponse(request, http.StatusNotFound, "not found"), nil
+		case "2605.senlin2026.com":
+			return nil, errors.New("connection reset by peer")
+		case "pz.v88.qzz.io":
+			target, _ := url.QueryUnescape(request.URL.Query().Get("url"))
+			if !strings.HasPrefix(target, "https://1028.slp261028.top/upload/vod/") {
+				t.Errorf("反代封面目标错误: %q", target)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
+				Body: io.NopCloser(strings.NewReader(jpeg)), ContentLength: int64(len(jpeg)), Request: request}, nil
+		}
+		return nil, errors.New("unexpected host " + request.URL.Host)
+	})
+	cache = newNativeCoverCache(t.TempDir(), downloader)
+	path, err = cache.loadAddress(context.Background(), nativeDrama{
+		ID: "senlin:102", Source: sourceSenlin,
+		Cover: "https://1028.slp261028.top/upload/vod/20261225-1/abc.png",
+	}, false)
+	if err != nil || path == "" || len(hosts) != 3 || hosts[2] != "pz.v88.qzz.io" {
+		t.Fatalf("森林封面反代兜底失败: path=%q hosts=%v err=%v", path, hosts, err)
+	}
+}
+
+func TestNaixxSuggestUsesProxyTemplateAndFilters(t *testing.T) {
+	suggestViaProxy := false
+	downloader := senlinFixture(t, []string{
+		"https://pz.v88.qzz.io/?url={url}",
+		"https://naixxzy20.com/api.php/provide/vod/",
+	}, func(request *http.Request) (*http.Response, error) {
+		target := request.URL.String()
+		if request.URL.Host == "pz.v88.qzz.io" {
+			decoded, _ := url.QueryUnescape(request.URL.Query().Get("url"))
+			target = decoded
+		}
+		switch {
+		case strings.Contains(target, "/index.php/ajax/suggest"):
+			if request.URL.Host != "pz.v88.qzz.io" {
+				t.Errorf("suggest 应优先走反代模板，实际直连 %s", request.URL.Host)
+			}
+			if !strings.Contains(target, "naixxzy20.com/index.php/ajax/suggest") {
+				t.Errorf("反代 suggest 目标错误: %q", target)
+			}
+			suggestViaProxy = true
+			return sourceFixtureResponse(request, http.StatusOK, `{"list":[{"id":7},{"id":8},{"id":9}]}`), nil
+		case strings.Contains(target, "ac=detail"):
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":3,"list":[
+			 {"vod_id":7,"vod_name":"示例甲","type_id":29,"type_name":"中文字幕"},
+			 {"vod_id":8,"vod_name":"示例乙","type_id":32,"type_name":"强奸乱伦"},
+			 {"vod_id":9,"vod_name":"学生示例丙","type_id":29,"type_name":"中文字幕"}]}`), nil
+		}
+		return nil, errors.New("unexpected " + target)
+	})
+	items, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceNaixx, 1, "", "示例")
+	if err != nil || len(items) != 1 || items[0].ID != "naixx:7" || !suggestViaProxy {
+		t.Fatalf("奶香香反代 suggest/过滤失败: items=%v viaProxy=%v err=%v", items, suggestViaProxy, err)
+	}
+}
+
+func TestNaixxSuggestFallsToNextLine(t *testing.T) {
+	downloader := senlinFixture(t, []string{
+		"https://dead.test/api.php/provide/vod/",
+		"https://pz.v88.qzz.io/?url={url}",
+		"https://naixxzy20.com/api.php/provide/vod/",
+	}, func(request *http.Request) (*http.Response, error) {
+		if request.URL.Host == "dead.test" {
+			return nil, errors.New("connection reset by peer")
+		}
+		target := request.URL.String()
+		if request.URL.Host == "pz.v88.qzz.io" {
+			decoded, _ := url.QueryUnescape(request.URL.Query().Get("url"))
+			target = decoded
+		}
+		switch {
+		case strings.Contains(target, "/index.php/ajax/suggest"):
+			return sourceFixtureResponse(request, http.StatusOK, `{"list":[{"id":7}]}`), nil
+		case strings.Contains(target, "ac=detail"):
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":1,"list":[
+			 {"vod_id":7,"vod_name":"示例甲","type_id":29,"type_name":"中文字幕"}]}`), nil
+		}
+		return nil, errors.New("unexpected " + target)
+	})
+	items, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceNaixx, 1, "", "示例")
+	if err != nil || len(items) != 1 || items[0].ID != "naixx:7" {
+		t.Fatalf("奶香香 suggest 首线失败应换下一线: items=%v err=%v", items, err)
+	}
 }

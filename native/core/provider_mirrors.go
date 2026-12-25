@@ -277,6 +277,35 @@ func cachedProviderMirrorOrigin(source string) string {
 	return ""
 }
 
+// cachedProviderMirrorOrigins 只读已缓存的远程镜像列表，不触发网络请求。
+func cachedProviderMirrorOrigins(source string) []string {
+	if source == "" {
+		return nil
+	}
+	providerMirrorCache.Lock()
+	defer providerMirrorCache.Unlock()
+	if !time.Now().Before(providerMirrorCache.expires) {
+		return nil
+	}
+	return append([]string(nil), providerMirrorCache.sources[source]...)
+}
+
+// proxyTemplateForSource 取该源镜像池里的反代模板（远程缓存优先，
+// 内置池兜底），供封面回退等非接口请求套用；远程换反代可热更新。
+func proxyTemplateForSource(source string) string {
+	canonical := canonicalProviderSource(source)
+	origins := cachedProviderMirrorOrigins(canonical)
+	if profile, found := maccmsAPIProfileFor(canonical); found {
+		origins = append(origins, profile.builtins...)
+	}
+	for _, origin := range origins {
+		if isMaccmsAPIProxyTemplate(origin) {
+			return origin
+		}
+	}
+	return ""
+}
+
 func (d *Downloader) providerBaseCandidates(ctx context.Context, source string, builtins []string) []string {
 	seen := map[string]bool{}
 	result := make([]string, 0, len(builtins)+8)

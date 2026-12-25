@@ -192,6 +192,15 @@ var changzhangParentTypes = map[string]map[string]bool{
 // 换成 play.djqiepian.app 后封面与 m3u8 都直连 200，播放不需要代理。
 var maccmsAPIMediaHostRewrites = map[string]map[string]string{
 	sourceHeitao: {"vod.djqiepian.app": "play.djqiepian.app"},
+	// 森林（2026-12-26 用户大陆家宽实测）：封面域 1028/1111.slp*.top
+	// 直连全被连接重置，五条 API 线返回的 vod_pic 逐字相同、远程镜像池
+	// 救不了；同路径别名 2604/2605.senlin2026.com 大陆正常（2603 404）。
+	// 目录行先改写到 2604，封面加载时再走 2604→2605→反代回退链
+	// （coverDownloadAddresses），本地缓存/收藏里的旧死域名地址同样生效。
+	sourceSenlin: {
+		"1028.slp261028.top": "2604.senlin2026.com",
+		"1111.slp261111.top": "2604.senlin2026.com",
+	},
 }
 
 func rewriteMaccmsAPIMediaHost(source, raw string) string {
@@ -250,6 +259,63 @@ func rewriteMaccmsAPICoverHost(source, raw, playURL string) string {
 	}
 	parsed.Host = target
 	return parsed.String()
+}
+
+// senlinCoverFallbackHosts：森林封面同路径别名，按大陆实测顺序
+// 2604 优先、2605 兜底（2604 偶发 404，后端不一致）。
+var senlinCoverFallbackHosts = []string{"2604.senlin2026.com", "2605.senlin2026.com"}
+
+func isSenlinCoverHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "1028.slp261028.top", "1111.slp261111.top",
+		"2604.senlin2026.com", "2605.senlin2026.com":
+		return true
+	}
+	return false
+}
+
+// coverDownloadAddresses 给封面加载生成实际下载候选。森林死封面域
+// （含本地缓存/收藏里存的旧地址、目录行已改写的 2604 地址）走
+// 2604→2605→镜像池反代模板回退链；其余站源/地址原样单候选。
+// 反代目标用原始死域名地址（用户大陆实测套反代可看）。
+func coverDownloadAddresses(source, raw string) []string {
+	if canonicalProviderSource(source) != sourceSenlin {
+		return []string{raw}
+	}
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !isSenlinCoverHost(parsed.Hostname()) {
+		return []string{raw}
+	}
+	addresses := make([]string, 0, len(senlinCoverFallbackHosts)+1)
+	for _, host := range senlinCoverFallbackHosts {
+		candidate := *parsed
+		candidate.Host = host
+		addresses = append(addresses, candidate.String())
+	}
+	if template := proxyTemplateForSource(sourceSenlin); template != "" {
+		target := *parsed
+		target.Host = "1028.slp261028.top"
+		addresses = append(addresses,
+			strings.ReplaceAll(template, maccmsAPIProxyPlaceholder, url.QueryEscape(target.String())))
+	}
+	return addresses
+}
+
+// coverCacheKeyAddress：森林封面缓存 key 按原图路径归一，死域名旧地址、
+// 改写后 2604 地址、回退 2605 地址共用同一份缓存，不重复下载。
+func coverCacheKeyAddress(source, raw string) string {
+	if canonicalProviderSource(source) != sourceSenlin {
+		return raw
+	}
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !isSenlinCoverHost(parsed.Hostname()) {
+		return raw
+	}
+	key := "senlin-cover:" + parsed.EscapedPath()
+	if parsed.RawQuery != "" {
+		key += "?" + parsed.RawQuery
+	}
+	return key
 }
 
 // genericEpisodeTitle 判断集名是不是「第N集」这类可由序号还原的通用名。
@@ -426,7 +492,12 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		name:     "森林资源",
 		siteBase: "https://senlinzy.com",
 		apiPath:  "/api.php/provide/vod/",
+		// 2026-12-26 用户大陆实测：slapibf 同族双线间歇连接重置，
+		// 官网防屏蔽域名 senlinzy5 可通、反代可通，排前；原双线降兜底。
+		// 与 config/source_mirrors.json 远程池保持一致。
 		builtins: []string{
+			"https://senlinzy5.com",
+			"https://pz.v88.qzz.io/?url={url}",
 			"https://slapibf.com",
 			"https://beiyong.slapibf.com",
 		},
@@ -435,17 +506,12 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 	source155: {
 		source: source155, name: "155资源", siteBase: "https://155zy.com",
 		apiPath: "/api.php/provide/vod/",
-		// 2026-12 实测：155 的全部接口域名（155api.com、155zy*.com 含 www）在
-		// 大陆网络被整体 RST（HTTPS TLS 握手与 HTTP Host 都直接断），换 IP、
-		// 备用 CF 端口、域前置都无效；但站点本身活着（每天更新），播放 CDN
-		// *.v155p.com 直连 200。这里在池首放一条公共反代模板 `{url}`：
-		// maccmsAPIRequest 会把「真实接口地址」URL 编码后填进去，接口数据
-		// 走反代、封面与播放走可达的 v155p 域名，整体无需用户挂代理。
-		// 反代失效时由远程镜像 source_mirrors.json 热更新替换（同样是 `{url}`
-		// 模板格式），池尾的直连域名在未被阻断的网络仍可竞速兜底。
+		// 2026-12-26 用户大陆实测：155api 直连已恢复可通，反代也可通；
+		// 直连排前、公共反代模板 `{url}` 第三兜底，155zy 系镜像接口
+		// 仍 closed 降池尾。与 config/source_mirrors.json 远程池保持一致。
 		builtins: []string{
-			"https://pz.v88.qzz.io/?url={url}",
-			"https://155api.com", "https://www.155api.com", "https://155zy.com",
+			"https://www.155api.com", "https://155api.com",
+			"https://pz.v88.qzz.io/?url={url}", "https://155zy.com",
 			"https://155zy1.com", "https://155zy2.com", "https://155zy3.com",
 			"https://155zy4.com", "https://155zy5.com", "https://155zy6.com",
 			"https://155zy7.com", "https://155zy8.com", "https://155zy10.com",
@@ -461,18 +527,20 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 	sourceNaixx: {
 		source: sourceNaixx, name: "奶香香", siteBase: "https://naixxzy.com",
 		apiPath: "/api.php/provide/vod/",
-		// 官方公布 naixxzy.com/1-30 + 演示站 .cc，实测可用 31 个主机名
-		// （含 www，6/15 已失效剔除）全进内置池与远程镜像；同后端大陆
-		// 探针全部 TLS 重置，在线目录大陆可能不可用靠有界缓存兜底。
+		// 官方公布 naixxzy.com/1-30 + 演示站 .cc（6/15 已失效剔除）。
+		// 2026-12-26 用户大陆实测：直连域名全灭、只有公共反代可通，
+		// 探针间歇活的 20/2 号次之，其余降池尾；与远程池保持一致。
 		// 地址发布页 nxxzyuan.cc/.vip 只列旧子集且 API 404，不进池。
 		builtins: []string{
+			"https://pz.v88.qzz.io/?url={url}",
+			"https://naixxzy20.com", "https://naixxzy2.com",
 			"https://naixxzy.com", "https://www.naixxzy.com", "https://naixxzy1.com",
-			"https://naixxzy.cc", "https://naixxzy2.com", "https://naixxzy3.com",
+			"https://naixxzy.cc", "https://naixxzy3.com",
 			"https://naixxzy4.com", "https://naixxzy5.com", "https://naixxzy7.com",
 			"https://naixxzy8.com", "https://naixxzy9.com", "https://naixxzy10.com",
 			"https://naixxzy11.com", "https://naixxzy12.com", "https://naixxzy13.com",
 			"https://naixxzy14.com", "https://naixxzy16.com", "https://naixxzy17.com",
-			"https://naixxzy18.com", "https://naixxzy19.com", "https://naixxzy20.com",
+			"https://naixxzy18.com", "https://naixxzy19.com",
 			"https://naixxzy21.com", "https://naixxzy22.com", "https://naixxzy23.com",
 			"https://naixxzy24.com", "https://naixxzy25.com", "https://naixxzy26.com",
 			"https://naixxzy27.com", "https://naixxzy28.com", "https://naixxzy29.com",
@@ -1100,67 +1168,153 @@ func (d *Downloader) fetchMaccmsAPIDetail(ctx context.Context, source, sourceID 
 	return Drama{}, nil, errors.New(profile.name + "详情未返回该剧集，可能已下架")
 }
 
+// maccmsSuggestHedgeDelay / maccmsSuggestMaxBases：suggest 竞速参数。
+// 奶香香池里 29 条直连线大陆全灭，只试池首 8 条（反代/20/2 活线在前），
+// 无结果时不至于串行撞满整池死线。
+var maccmsSuggestHedgeDelay = 2 * time.Second
+
+const maccmsSuggestMaxBases = 8
+
+// maccmsSuggestAddress：suggest 是站点前端接口，路径与采集接口不同；
+// 反代模板把完整 suggest 地址编码填进 {url}（2026-12-26 服务器实测通，
+// 奶香香大陆只有反代可达，跳过模板等于搜索必挂）。
+func maccmsSuggestAddress(base, targetOrigin, query string) (address, referer string) {
+	if isMaccmsAPIProxyTemplate(base) {
+		target := strings.TrimRight(targetOrigin, "/") +
+			"/index.php/ajax/suggest?mid=1&wd=" + url.QueryEscape(query)
+		return strings.ReplaceAll(base, maccmsAPIProxyPlaceholder, url.QueryEscape(target)),
+			strings.TrimRight(targetOrigin, "/") + "/"
+	}
+	origin := strings.TrimSuffix(base, "/api.php/provide/vod/")
+	return origin + "/index.php/ajax/suggest?mid=1&wd=" + url.QueryEscape(query), origin + "/"
+}
+
+func (d *Downloader) maccmsSuggestOnce(ctx context.Context, profile maccmsAPIProfile, base, targetOrigin, query string) ([]string, error) {
+	address, referer := maccmsSuggestAddress(base, targetOrigin, query)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Accept", "application/json, text/plain, */*")
+	request.Header.Set("User-Agent", soraniUserAgent)
+	request.Header.Set("Referer", referer)
+	response, err := d.doCatalogRequestWithTimeout(request, maccmsAPIRequestTTL)
+	if err != nil {
+		return nil, err
+	}
+	body, _ := io.ReadAll(io.LimitReader(response.Body, providerMaxBodyBytes))
+	response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, errors.New(profile.name + "搜索失败")
+	}
+	var payload struct {
+		List []struct {
+			ID int64 `json:"id"`
+		} `json:"list"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return nil, errors.New(profile.name + "搜索数据格式无效")
+	}
+	ids := make([]string, 0, len(payload.List))
+	for _, entry := range payload.List {
+		if entry.ID > 0 {
+			ids = append(ids, strconv.FormatInt(entry.ID, 10))
+		}
+	}
+	return ids, nil
+}
+
 // fetchMaccmsAPISuggest：奶香香 wd 搜索被站方禁用（返回 err not serarch），
 // suggest 接口固定前 20 条且混入排除类，须批量 detail 后按白名单+
-// 标题词过滤。大陆接口域名全灭时由上层回落有界本地缓存搜索。
+// 标题词过滤。多线对冲竞速（含反代模板）：首线 2 秒没回并行顶下一线、
+// 一线明确失败/空结果立刻顶下一线，最多 4 路并发、只试池首 8 条；
+// 全部空结果才返回空，全部失败才报错。
 func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAPIProfile, query string) ([]Drama, bool, error) {
 	bases := maccmsAPICandidateBases(d, ctx, profile)
+	if len(bases) > maccmsSuggestMaxBases {
+		bases = bases[:maccmsSuggestMaxBases]
+	}
+	if len(bases) == 0 {
+		return nil, false, errors.New(profile.name + "搜索失败")
+	}
+	targetOrigin := maccmsAPITargetOrigin(profile, bases)
+	type outcome struct {
+		base string
+		ids  []string
+		err  error
+	}
+	raceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan outcome, len(bases))
+	started := 0
+	start := func() {
+		base := bases[started]
+		attemptCtx := raceCtx
+		if started > 0 {
+			attemptCtx = context.WithValue(raceCtx, skipCatalogGateKey{}, true)
+		}
+		started++
+		go func() {
+			ids, err := d.maccmsSuggestOnce(attemptCtx, profile, base, targetOrigin, query)
+			results <- outcome{base: base, ids: ids, err: err}
+		}()
+	}
+	start()
+	var ids []string
 	var lastErr error
-	for _, base := range bases {
-		// suggest 是站点前端接口，不能走 `?url=` 反代模板（路径拼法不同）。
-		if isMaccmsAPIProxyTemplate(base) {
-			continue
+	sawEmpty := false
+	finished := 0
+	for finished < len(bases) && ids == nil {
+		var timer <-chan time.Time
+		if started < len(bases) && started-finished < 4 {
+			timer = time.After(maccmsSuggestHedgeDelay)
 		}
-		origin := strings.TrimSuffix(base, profile.apiPath)
-		address := origin + "/index.php/ajax/suggest?mid=1&wd=" + url.QueryEscape(query)
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-		if err != nil {
-			continue
+		select {
+		case <-timer:
+			start()
+		case result := <-results:
+			finished++
+			switch {
+			case result.err == nil && len(result.ids) > 0:
+				ids = result.ids
+				if !isMaccmsAPIProxyTemplate(result.base) {
+					if parsed, parseErr := url.Parse(result.base); parseErr == nil && parsed.Host != "" {
+						d.rememberProviderHost(profile.source, parsed.Scheme+"://"+parsed.Host)
+					}
+				}
+			case result.err == nil:
+				sawEmpty = true
+			default:
+				lastErr = result.err
+			}
+			if ids == nil && ctx.Err() == nil && started < len(bases) && finished == started {
+				start()
+			}
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
 		}
-		request.Header.Set("Accept", "application/json, text/plain, */*")
-		request.Header.Set("User-Agent", soraniUserAgent)
-		request.Header.Set("Referer", origin+"/")
-		response, err := d.doCatalogRequestWithTimeout(request, maccmsAPIRequestTTL)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		body, _ := io.ReadAll(io.LimitReader(response.Body, providerMaxBodyBytes))
-		response.Body.Close()
-		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			lastErr = errors.New(profile.name + "搜索失败")
-			continue
-		}
-		var payload struct {
-			List []struct {
-				ID int64 `json:"id"`
-			} `json:"list"`
-		}
-		if json.Unmarshal(body, &payload) != nil || len(payload.List) == 0 {
+	}
+	cancel()
+	if ids == nil {
+		if sawEmpty {
 			return nil, false, nil
 		}
-		ids := make([]string, 0, len(payload.List))
-		for _, entry := range payload.List {
-			if entry.ID > 0 {
-				ids = append(ids, strconv.FormatInt(entry.ID, 10))
-			}
+		if lastErr != nil {
+			return nil, false, lastErr
 		}
-		detail, err := d.maccmsAPIRequest(ctx, profile, url.Values{
-			"ac": {"detail"}, "ids": {strings.Join(ids, ",")},
-		})
-		if err != nil {
-			return nil, false, err
-		}
-		var items []Drama
-		for _, row := range detail.List {
-			if profile.allowedCategory(int(row.TypeID)) && profile.titleAllowed(row.Name) {
-				items = append(items, profile.dramaFromRow(row))
-			}
-		}
-		return items, false, nil
+		return nil, false, errors.New(profile.name + "搜索失败")
 	}
-	if lastErr != nil {
-		return nil, false, lastErr
+	detail, err := d.maccmsAPIRequest(ctx, profile, url.Values{
+		"ac": {"detail"}, "ids": {strings.Join(ids, ",")},
+	})
+	if err != nil {
+		return nil, false, err
 	}
-	return nil, false, errors.New(profile.name + "搜索失败")
+	var items []Drama
+	for _, row := range detail.List {
+		if profile.allowedCategory(int(row.TypeID)) && profile.titleAllowed(row.Name) {
+			items = append(items, profile.dramaFromRow(row))
+		}
+	}
+	return items, false, nil
 }

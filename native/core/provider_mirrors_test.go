@@ -135,6 +135,7 @@ func TestHuangguoAIBaseFallbackAvoidsBlockedOfficialHost(t *testing.T) {
 
 // 0.9.1：黄剧接口走 CloudFront 分发域 + Host 头；51 短剧兜底用 CloudFront
 // 分发域。内置池与 config/source_mirrors.json 必须一致。
+// 0.9.4.1：森林/155/奶香香按大陆实测重排远程池，内置池同步纳入校验。
 func TestHuangjuAnd51MirrorsMatchRemoteConfig(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "config", "source_mirrors.json"))
 	if err != nil {
@@ -146,9 +147,15 @@ func TestHuangjuAnd51MirrorsMatchRemoteConfig(t *testing.T) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatalf("解析 source_mirrors.json 失败: %v", err)
 	}
+	senlinProfile, _ := maccmsAPIProfileFor(sourceSenlin)
+	zy155Profile, _ := maccmsAPIProfileFor(source155)
+	naixxProfile, _ := maccmsAPIProfileFor(sourceNaixx)
 	checks := map[string][]string{
 		"huangju-api": {"https://" + huangjuAPICloudFrontHost, huangjuAPIBaseURL},
 		"51duanju":    duanju51BaseMirrors,
+		sourceSenlin:  senlinProfile.builtins,
+		source155:     zy155Profile.builtins,
+		sourceNaixx:   naixxProfile.builtins,
 	}
 	for source, builtins := range checks {
 		configured := doc.Sources[source]
