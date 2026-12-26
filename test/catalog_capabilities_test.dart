@@ -49,6 +49,21 @@ void main() {
       expect(catalogCapabilitiesFor(['senlin', 'zy155']).year, isTrue);
     });
 
+    test('91麻豆/鲨鱼：时间真、年份完结假、假指标不声明排序', () {
+      final md91 = catalogCapabilitiesFor(['91md']);
+      expect(md91.time, isTrue);
+      expect(md91.year, isFalse);
+      expect(md91.isend, isFalse);
+      expect(md91.release, isFalse);
+      expect(md91.sorts, {CatalogSort.date, CatalogSort.views});
+      final shayu = catalogCapabilitiesFor(['shayu']);
+      expect(shayu.time, isTrue);
+      expect(shayu.year, isFalse);
+      expect(shayu.isend, isFalse);
+      expect(shayu.sorts, {CatalogSort.date});
+      expect(catalogCapabilitiesFor(['91md', 'shayu']).time, isTrue);
+    });
+
     test('声明修正：厂长只日期、红果补评分、51 撤播放量、MX/囧次元补状态', () {
       expect(catalogCapabilitiesFor(['changzhang']).sorts, {
         CatalogSort.date,

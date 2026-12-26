@@ -4660,6 +4660,8 @@ class _FeedPageState extends State<_FeedPage> with WidgetsBindingObserver {
       'modu',
       'modu-r18',
       'taohua',
+      '91md',
+      'shayu',
       'giri',
     }.contains(widget.drama.source);
     if (_playerConfigured &&

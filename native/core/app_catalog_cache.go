@@ -431,7 +431,7 @@ func (engine *nativeEngine) saveDetailMetadata(drama nativeDrama) error {
 // 返回被刷新过字段的条目数，供调用方判断要不要通知 UI。
 func (engine *nativeEngine) absorbDramas(source string, items []nativeDrama) (changed int, err error) {
 	source = canonicalProviderSource(source)
-	if source == "" || len(items) == 0 || source == sourceSenlin || source == source155 || source == sourceModuR18 || source == sourceTaohua {
+	if source == "" || len(items) == 0 || source == sourceSenlin || source == source155 || source == sourceModuR18 || source == sourceTaohua || source == source91MD || source == sourceShayu {
 		return 0, nil
 	}
 	engine.mu.Lock()

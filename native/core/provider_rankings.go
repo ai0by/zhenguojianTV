@@ -62,6 +62,10 @@ var rankingBoards = []rankingBoard{
 	{ID: "modu-recent", Source: sourceModu, Name: "近期热播", Description: "魔都动漫近7天更新中按总播放量排序。", upstreamKey: "recent"},
 	{ID: "modu-r18-views", Source: sourceModuR18, Name: "总播放榜", Description: "魔都里番按总播放量排序。", upstreamKey: "views"},
 	{ID: "modu-r18-recent", Source: sourceModuR18, Name: "近期热播", Description: "魔都里番近7天更新中按总播放量排序。", upstreamKey: "recent"},
+	// 91麻豆 hits 为站方口径热度（day/week/month 单调），做播放榜；
+	// 鲨鱼 hits 是种子随机假值，不做榜（2026-12-26 实测）。
+	{ID: "91md-views", Source: source91MD, Name: "总播放榜", Description: "91麻豆按站点总播放量排序。", upstreamKey: "views"},
+	{ID: "91md-recent", Source: source91MD, Name: "近期热播", Description: "91麻豆近7天更新中按总播放量排序。", upstreamKey: "recent"},
 }
 
 type rankingItem struct {
@@ -274,7 +278,7 @@ func (d *Downloader) fetchRankingPage(ctx context.Context, board rankingBoard, p
 			return rankingPage{}, err
 		}
 		return parseJcydmRanking(body, base, board)
-	case sourceGiri, sourceModu, sourceModuR18:
+	case sourceGiri, sourceModu, sourceModuR18, source91MD:
 		return d.fetchComputedRankingPage(ctx, board, page)
 	default:
 		return rankingPage{}, fmt.Errorf("不支持的榜单站源 %s", board.Source)

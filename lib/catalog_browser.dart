@@ -54,6 +54,8 @@ const onlineFilterSources = {
   'modu',
   'modu-r18',
   'taohua',
+  '91md',
+  'shayu',
   'giri',
 };
 

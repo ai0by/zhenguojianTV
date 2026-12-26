@@ -33,7 +33,7 @@ const (
 func isBoundedCatalogSource(source string) bool {
 	base, _, _ := strings.Cut(source, "|")
 	switch canonicalProviderSource(base) {
-	case sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, sourceGiri:
+	case sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu, sourceGiri:
 		return true
 	}
 	return false
@@ -42,7 +42,7 @@ func isBoundedCatalogSource(source string) bool {
 func catalogFreshTTL(source string) time.Duration {
 	base, _, _ := strings.Cut(source, "|")
 	switch canonicalProviderSource(base) {
-	case sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, sourceGiri:
+	case sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu, sourceGiri:
 		return localCatalogTTL
 	}
 	return nativeCatalogTTL
@@ -53,7 +53,7 @@ func catalogFreshTTL(source string) time.Duration {
 // 超总量按 LRU 淘汰最久未访问的分类桶，基础桶最后淘汰）。
 func (engine *nativeEngine) pruneLocalCatalogCacheLocked() bool {
 	changed := false
-	for _, source := range []string{sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, sourceGiri} {
+	for _, source := range []string{sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu, sourceGiri} {
 		if engine.pruneBoundedSourceLocked(source) {
 			changed = true
 		}
@@ -67,7 +67,7 @@ func (engine *nativeEngine) pruneLocalCatalogCacheLocked() bool {
 // 每轮判定没灌满反复重下。分类桶仍封顶，简介截断仍生效。
 func snapshotBaseBucketExempt(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceAI2048, sourceHeitao, sourceModu, sourceModuR18, sourceGiri:
+	case sourceAI2048, sourceHeitao, sourceModu, sourceModuR18, source91MD, sourceGiri:
 		return true
 	}
 	return false
@@ -176,7 +176,7 @@ func (engine *nativeEngine) localCachedFallback(source, category, sort, query st
 
 func boundedItemMatchesCategory(source, category string, item nativeDrama) bool {
 	switch canonicalProviderSource(source) {
-	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu:
 		filter, _ := parseSenlinCategory(category)
 		typeID := filter.typeID
 		if typeID == "" {

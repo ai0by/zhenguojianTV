@@ -33,6 +33,8 @@ const (
 	sourceModu       = "modu"
 	sourceModuR18    = "modu-r18"
 	sourceTaohua     = "taohua"
+	source91MD       = "91md"
+	sourceShayu      = "shayu"
 
 	maccmsAPIRequestTTL = 15 * time.Second
 	maccmsAPIMaxRows    = 500
@@ -67,6 +69,14 @@ type maccmsAPIProfile struct {
 	// mergeAllCategories：「全部」不带 t 会混入未收录大类（魔都全站含
 	// 电影/连续剧/伦理/里番），改为逐个允许分类同页查询后按更新时间合并。
 	mergeAllCategories bool
+	// hideScore / hideHits：站方字段是合成/随机假值时不下发，避免
+	// 界面把假评分/假播放量当真数据展示（91麻豆评分近均匀整数、
+	// 鲨鱼 hits/score 均为 1-1000 种子随机，2026-12-26 实测）。
+	hideScore bool
+	hideHits  bool
+	// searchNoTime：wd+h 叠加是假的（鲨鱼 total 不变、逐页后过滤），
+	// 搜索时不下发 h，改按 vod_time 本地过滤。
+	searchNoTime bool
 	// storeEpisodeURLs：目录行带全部分集播放地址存进 PlayURL（黑桃/魔都）。
 	// 接口域名不可达、播放域名可达时，快照必须带分集地址，详情在线
 	// 失败时才能本地兜底起播。长番（魔都国产均 75 集）靠
@@ -238,6 +248,38 @@ const v155FallbackPlayHost = "2612.v155p.com"
 //     没有分集就退回 v155FallbackPlayHost。
 func rewriteMaccmsAPICoverHost(source, raw, playURL string) string {
 	canonical := canonicalProviderSource(source)
+	if canonical == sourceShayu {
+		// 鲨鱼封面 https 实测读不完、http 完整（2026-12-26）；
+		// 旧别名 sycdn.kd-pic6669.com 已死，官方公告换 un 域。
+		parsed, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || parsed.Host == "" {
+			return raw
+		}
+		switch strings.ToLower(parsed.Hostname()) {
+		case "un.shayu260522.top", "sycdn.kd-pic6669.com":
+			parsed.Scheme = "http"
+			parsed.Host = "un.shayu260522.top"
+			return parsed.String()
+		}
+		return raw
+	}
+	if canonical == source91MD {
+		// 91麻豆封面 95% 是裸 IP:8443；/video/m3u8/.../vod.jpg
+		// 形态同路径在该行播放 CDN host 可达，换域名避开裸 IP。
+		// /images/... 形态无别名，原样保留走回退链兜底。
+		parsed, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || parsed.Host == "" ||
+			!strings.HasPrefix(parsed.Path, "/video/m3u8/") {
+			return raw
+		}
+		if playParsed, playErr := url.Parse(strings.TrimSpace(playURL)); playErr == nil &&
+			strings.HasSuffix(strings.ToLower(playParsed.Hostname()), ".cdn2020.com") {
+			parsed.Scheme = "https"
+			parsed.Host = playParsed.Host
+			return parsed.String()
+		}
+		return raw
+	}
 	if canonical != source155 {
 		return rewriteMaccmsAPIMediaHost(canonical, raw)
 	}
@@ -304,6 +346,54 @@ func isTaohuaCoverHost(host string) bool {
 }
 
 func coverDownloadAddresses(source, raw string) []string {
+	if canonicalProviderSource(source) == sourceShayu {
+		parsed, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || parsed.Host == "" {
+			return []string{raw}
+		}
+		switch strings.ToLower(parsed.Hostname()) {
+		case "un.shayu260522.top", "sycdn.kd-pic6669.com":
+			httpCandidate := *parsed
+			httpCandidate.Scheme = "http"
+			httpCandidate.Host = "un.shayu260522.top"
+			httpsCandidate := *parsed
+			httpsCandidate.Scheme = "https"
+			httpsCandidate.Host = "un.shayu260522.top"
+			return []string{httpCandidate.String(), httpsCandidate.String()}
+		}
+		return []string{raw}
+	}
+	if canonicalProviderSource(source) == source91MD {
+		parsed, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || parsed.Host == "" ||
+			!strings.HasPrefix(parsed.Path, "/video/m3u8/") {
+			return []string{raw}
+		}
+		// 目录行已改写到播放 host 的走 当前→另一 CDN→裸 IP；
+		// 存量裸 IP 地址走 t33→t27→裸 IP（错 host 404 快速失败，
+		// 回退链总预算封顶，见 app_covers）。
+		hosts := []string{"t33.cdn2020.com", "t27.cdn2020.com"}
+		if current := strings.ToLower(parsed.Hostname()); strings.HasSuffix(current, ".cdn2020.com") {
+			hosts = []string{current}
+			for _, host := range []string{"t33.cdn2020.com", "t27.cdn2020.com"} {
+				if host != current {
+					hosts = append(hosts, host)
+				}
+			}
+		}
+		addresses := make([]string, 0, len(hosts)+1)
+		for _, host := range hosts {
+			candidate := *parsed
+			candidate.Scheme = "https"
+			candidate.Host = host
+			addresses = append(addresses, candidate.String())
+		}
+		ipCandidate := *parsed
+		ipCandidate.Scheme = "https"
+		ipCandidate.Host = "23.225.11.173:8443"
+		addresses = append(addresses, ipCandidate.String())
+		return addresses
+	}
 	if canonicalProviderSource(source) == sourceTaohua {
 		parsed, err := url.Parse(strings.TrimSpace(raw))
 		if err != nil || !isTaohuaCoverHost(parsed.Hostname()) {
@@ -342,6 +432,17 @@ func coverDownloadAddresses(source, raw string) []string {
 // coverCacheKeyAddress：森林封面缓存 key 按原图路径归一，死域名旧地址、
 // 改写后 2604 地址、回退 2605 地址共用同一份缓存，不重复下载。
 func coverCacheKeyAddress(source, raw string) string {
+	if canonical := canonicalProviderSource(source); canonical == sourceShayu || canonical == source91MD {
+		parsed, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || parsed.Host == "" {
+			return raw
+		}
+		key := canonical + "-cover:" + parsed.EscapedPath()
+		if parsed.RawQuery != "" {
+			key += "?" + parsed.RawQuery
+		}
+		return key
+	}
 	if canonicalProviderSource(source) == sourceTaohua {
 		parsed, err := url.Parse(strings.TrimSpace(raw))
 		if err != nil || !isTaohuaCoverHost(parsed.Hostname()) {
@@ -534,6 +635,50 @@ var taohuaCategories = []nativeCategory{
 	{ID: "29", Name: "AI短剧"},
 }
 
+// 91麻豆（2026-12-26 实测总量 42,806）：只接国产传媒厂牌 14 类
+// 合计 20,836。排除海角社区8/成人头条9/杏吧原创21/91视频25
+// （混杂聚合）、PsychoPorn26（名称暗示极端题材）、萝莉社29
+// （未成年暗示）。无效 t 被站方忽略返回全站，目录/搜索/详情
+// 必须按行 type_id 白名单硬校验（通用逻辑已覆盖）。
+var md91Categories = []nativeCategory{
+	{ID: "1", Name: "麻豆视频"},
+	{ID: "23", Name: "mini传媒"},
+	{ID: "10", Name: "乌鸦传媒"},
+	{ID: "27", Name: "糖心Vlog"},
+	{ID: "24", Name: "大象传媒"},
+	{ID: "6", Name: "星空传媒"},
+	{ID: "7", Name: "精东影业"},
+	{ID: "4", Name: "蜜桃传媒"},
+	{ID: "3", Name: "天美传媒"},
+	{ID: "2", Name: "91制片厂"},
+	{ID: "30", Name: "性视界"},
+	{ID: "5", Name: "皇家华人"},
+	{ID: "20", Name: "兔子先生"},
+	{ID: "22", Name: "玩偶姐姐"},
+}
+
+// 鲨鱼资源（2026-12-26 实测总量 296,403）：分类表无边界排除类名，
+// 接非空 15 类合计 296,382；隐藏类 t=6/7 共 21 条不在分类表、
+// type_name 为空，靠白名单挡。空的 7 个艺人类不进菜单，日后上量
+// 再补。hits/score 为种子随机假值，不展示不排行。
+var shayuCategories = []nativeCategory{
+	{ID: "1", Name: "国产情色"},
+	{ID: "2", Name: "日本无码"},
+	{ID: "22", Name: "成人动漫"},
+	{ID: "23", Name: "欧美情色"},
+	{ID: "26", Name: "邻家人妻"},
+	{ID: "3", Name: "AV明星"},
+	{ID: "21", Name: "网红主播"},
+	{ID: "25", Name: "长腿丝袜"},
+	{ID: "20", Name: "中文字幕"},
+	{ID: "31", Name: "精品推荐"},
+	{ID: "27", Name: "韩国伦理"},
+	{ID: "24", Name: "国模私拍"},
+	{ID: "28", Name: "香港伦理"},
+	{ID: "35", Name: "AV明星1"},
+	{ID: "34", Name: "大桥未久"},
+}
+
 var moduCategories = []nativeCategory{
 	{ID: "1", Name: "国产动漫"},
 	{ID: "2", Name: "日韩动漫"},
@@ -709,6 +854,53 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		categories: taohuaCategories, detailCatalog: true,
 		timeFilter: true, yearFilter: true, isendFilter: true, mergeAllCategories: true,
 		titleDeny: adultTitleDeny, storeEpisodeURLs: true,
+	},
+	source91MD: {
+		source: source91MD, name: "91麻豆", siteBase: "https://91md.me",
+		apiPath: "/api.php/provide/vod/",
+		// 2026-12-26 实测：首页页脚+发布页 7000.me 公布域名中 10 个
+		// host 为真镜像（http/https 均直达 JSON 不跳转、total 一致）；
+		// 51155.cc 是异站（15.2 万条）、18md.me closed、md44.cc 异站、
+		// hsck.la 姐妹站，全不入池。http 明文优先防 SNI 重置、https
+		// 兜底、裸域垫底；大陆顺序待用户实测后调整。
+		// ac=list 无封面/hits，目录走 ac=detail（30 条/页）；h 真、
+		// wd+t/h 真叠加；year 数据假、isend 数据假、by 全假，不声明。
+		// 「全部」直查+白名单过滤补翻页（白名单占 48.7%），不逐类合并。
+		// hits/day/week/month 单调为站方口径热度；score 合成不展示；
+		// remarks 为时长 mm:ss。单集直链无拼接广告。进远端快照
+		// （白名单 20,836 条估算约 10MB，未超单文件上限）。
+		builtins: []string{
+			"http://www.9191md.me", "http://91md.me", "http://www.91cg.pw",
+			"http://www.36717.info", "http://www.bt4.cc",
+			"https://www.9191md.me", "https://91md.me", "https://www.91cg.pw",
+			"https://www.36717.info", "https://www.bt4.cc",
+			"http://9191md.me", "http://91cg.pw", "http://36717.info",
+			"http://bt4.cc", "https://www.91md.me",
+		},
+		categories: md91Categories, detailCatalog: true,
+		timeFilter: true, titleDeny: adultTitleDeny, hideScore: true,
+		storeEpisodeURLs: true,
+	},
+	sourceShayu: {
+		source: sourceShayu, name: "鲨鱼资源", siteBase: "https://shayuapi.com",
+		apiPath: "/api.php/provide/vod/",
+		// 2026-12-26 实测：官网帮助页只公布 shayuapi.com 与备用
+		// shayuzy.com，8 种组合全答 API 且 http 明文直达不跳转，
+		// http 优先、https 兜底；大陆顺序待用户实测。
+		// ac=list 带封面走 list；h 真；year/isend/area/lang 真但
+		// 覆盖约 2.3% 或语义假，不声明；by/order 全假。
+		// wd 搜索 total 封顶 2000 且 wd+t/h 叠加假，搜索走全局
+		// wd+本地分类/时间过滤。总量 29.6 万在线-only 不进快照。
+		builtins: []string{
+			"http://shayuapi.com", "http://www.shayuzy.com",
+			"https://shayuapi.com", "https://www.shayuzy.com",
+			"http://www.shayuapi.com", "http://shayuzy.com",
+			"https://www.shayuapi.com", "https://shayuzy.com",
+		},
+		categories: shayuCategories,
+		timeFilter: true, titleDeny: adultTitleDeny,
+		hideScore: true, hideHits: true,
+		searchNoType: true, searchNoTime: true,
 	},
 }
 
@@ -1069,6 +1261,14 @@ func (p maccmsAPIProfile) dramaFromRow(row maccmsAPIRow) Drama {
 			playURL = encodeMaccmsAPIPlayURL(chapters)
 		}
 	}
+	score := normalizedVodScore(row.Score)
+	if p.hideScore {
+		score = ""
+	}
+	views := vodHitsText(row.Hits)
+	if p.hideHits {
+		views = ""
+	}
 	return Drama{
 		PlayURL:       playURL,
 		ID:            p.source + ":" + id,
@@ -1082,8 +1282,8 @@ func (p maccmsAPIProfile) dramaFromRow(row maccmsAPIRow) Drama {
 		Tags:          tags,
 		Remark:        strings.TrimSpace(row.Remarks),
 		ReleaseStatus: knownReleaseStatus(row.Remarks),
-		Score:         normalizedVodScore(row.Score),
-		Views:         vodHitsText(row.Hits),
+		Score:         score,
+		Views:         views,
 		OnlineDate:    online,
 		ChannelName:   p.name,
 	}
@@ -1138,7 +1338,7 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 		if typeID != "" && !(query != "" && profile.searchNoType) {
 			values.Set("t", typeID)
 		}
-		if filter.hours != "" {
+		if filter.hours != "" && !(query != "" && profile.searchNoTime) {
 			values.Set("h", filter.hours)
 		}
 		if filter.year != "" {
@@ -1167,6 +1367,10 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 			}
 			if query != "" && profile.searchNoType && filter.typeID != "" &&
 				strconv.Itoa(int(row.TypeID)) != filter.typeID {
+				continue
+			}
+			if query != "" && profile.searchNoTime && filter.hours != "" &&
+				!maccmsRowWithinHours(row.Time, filter.hours) {
 				continue
 			}
 			seen[row.ID] = true
@@ -1241,6 +1445,22 @@ func (d *Downloader) fetchMaccmsAPIMergedAllPage(ctx context.Context, profile ma
 		items = append(items, profile.dramaFromRow(row))
 	}
 	return items, hasMore, nil
+}
+
+// maccmsRowWithinHours 搜索本地时间过滤（鲨鱼 wd+h 叠加假）：
+// vod_time 解析不了的行不放行，避免假筛选混入窗口外结果。
+func maccmsRowWithinHours(raw, hours string) bool {
+	window, err := strconv.Atoi(hours)
+	if err != nil || window <= 0 {
+		return false
+	}
+	text := strings.TrimSpace(raw)
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02"} {
+		if parsed, parseErr := time.ParseInLocation(layout, text, time.Local); parseErr == nil {
+			return time.Since(parsed) <= time.Duration(window)*time.Hour
+		}
+	}
+	return false
 }
 
 func mustAtoi(value string) int {

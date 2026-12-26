@@ -657,6 +657,9 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.startSourceTask(input.Source, input.Command, input.Drama)
 	case "cancelSourceJob":
 		return engine.cancelSourceTask(input.Source), nil
+	case "cancelCovers":
+		engine.covers.cancelExcept(input.CatalogSources)
+		return true, nil
 	case "cover":
 		return engine.loadCover(ctx, input.Drama, input.Force)
 	case "prepareCover":
@@ -1051,7 +1054,7 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		items, result.HasMore, err = d.fetchAI2048CatalogPageSort(ctx, page, category, "", sort)
 	case source91DJ, sourceRelang:
 		items, result.HasMore, err = d.fetchPlayletCatalogPageSort(ctx, source, page, category, "", sort)
-	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu:
 		items, result.HasMore, err = d.fetchMaccmsAPICatalogPage(ctx, source, page, category, "")
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
@@ -1133,7 +1136,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchAI2048DetailWithTitle(ctx, sourceID, drama.Title)
 	case source91DJ, sourceRelang:
 		raw, chapters, err = engine.downloader.fetchPlayletDetail(ctx, source, sourceID)
-	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu:
 		raw, chapters, err = engine.downloader.fetchMaccmsAPIDetail(ctx, source, sourceID)
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
@@ -1218,7 +1221,7 @@ func maccmsFallbackAllowed(source string, drama nativeDrama) bool {
 	// 分类名精确白名单只对黑桃启用：其菜单名与 TypeName 已实测一致，
 	// 且校园爱情是明确排除类；其他站 TypeName 可能与菜单名不一致，
 	// 精确匹配会误拒正常兜底，只做标题复检。
-	if source != sourceHeitao && source != sourceModu && source != sourceModuR18 && source != sourceTaohua {
+	if source != sourceHeitao && source != sourceModu && source != sourceModuR18 && source != sourceTaohua && source != source91MD && source != sourceShayu {
 		return true
 	}
 	if drama.Category == "" || drama.Category == "未分类" || drama.Category == "短剧" {

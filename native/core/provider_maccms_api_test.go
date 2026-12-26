@@ -960,3 +960,147 @@ func TestTaohuaProfileWhitelistCoverAndAds(t *testing.T) {
 		t.Fatal("桃花兜底应放行国产精品")
 	}
 }
+
+func Test91MDAndShayuProfiles(t *testing.T) {
+	// 91麻豆：厂牌 14 类纳入，海角8/成人头条9/杏吧21/91视频25/
+	// PsychoPorn26/萝莉社29 排除；h 真、year/isend 不声明。
+	for _, id := range []string{"1", "23", "10", "27", "24", "6", "7", "4", "3", "2", "30", "5", "20", "22", "h:24", "1+h:168"} {
+		if !validNativeCategory(source91MD, id) {
+			t.Fatalf("91麻豆分类 %s 应纳入", id)
+		}
+	}
+	for _, id := range []string{"8", "9", "21", "25", "26", "29", "1+y:2025", "1+e:1"} {
+		if validNativeCategory(source91MD, id) {
+			t.Fatalf("91麻豆分类/维度 %s 不应纳入", id)
+		}
+	}
+	// 鲨鱼：非空 15 类纳入，隐藏类 6/7 与空艺人类不纳入。
+	for _, id := range []string{"1", "2", "22", "23", "26", "3", "21", "25", "20", "31", "27", "24", "28", "35", "34", "h:720"} {
+		if !validNativeCategory(sourceShayu, id) {
+			t.Fatalf("鲨鱼分类 %s 应纳入", id)
+		}
+	}
+	for _, id := range []string{"6", "7", "32", "40", "1+y:2025", "1+e:1"} {
+		if validNativeCategory(sourceShayu, id) {
+			t.Fatalf("鲨鱼分类/维度 %s 不应纳入", id)
+		}
+	}
+	if canonicalProviderSource("9191md.me") != source91MD ||
+		canonicalProviderSource("shayuzy.com") != sourceShayu ||
+		providerSourceForURL("https://t33.cdn2020.com/a/b.m3u8") != source91MD ||
+		providerSourceForURL("https://2612.sysl2026.com/a/b.m3u8") != sourceShayu {
+		t.Fatal("91麻豆/鲨鱼别名或媒体域名未注册")
+	}
+	previousBuild := buildAllSources
+	buildAllSources = "true"
+	defer func() { buildAllSources = previousBuild }()
+	snapshot := map[string]bool{}
+	for _, source := range CatalogSnapshotSources() {
+		snapshot[source] = true
+	}
+	if !snapshot[source91MD] || snapshot[sourceShayu] ||
+		!snapshotBaseBucketExempt(source91MD) || snapshotBaseBucketExempt(sourceShayu) ||
+		!isLongVideoSource(source91MD) || !isLongVideoSource(sourceShayu) ||
+		!isBoundedCatalogSource(source91MD) || !isBoundedCatalogSource(sourceShayu) {
+		t.Fatal("91麻豆应进快照+基础桶豁免，鲨鱼在线-only，两源均长视频+有界缓存")
+	}
+	// 假指标抑制：91麻豆保留 hits 隐藏 score，鲨鱼两者全隐藏。
+	mdProfile, _ := maccmsAPIProfileFor(source91MD)
+	mdDrama := mdProfile.dramaFromRow(maccmsAPIRow{
+		ID: 1, Name: "示例", TypeID: 1, TypeName: "麻豆视频",
+		Score: "8.0", Hits: 12345, Remarks: "16:45",
+		Pic:     "https://23.225.11.173:8443/video/m3u8/20261225/abc/vod.jpg",
+		PlayURL: "第1集$https://t27.cdn2020.com/video/m3u8/20261225/abc/index.m3u8",
+	})
+	if mdDrama.Views == "" || mdDrama.Score != "" || mdDrama.Remark != "16:45" {
+		t.Fatalf("91麻豆字段口径错误: %+v", mdDrama)
+	}
+	if mdDrama.Cover != "https://t27.cdn2020.com/video/m3u8/20261225/abc/vod.jpg" {
+		t.Fatalf("91麻豆封面应改写到播放 host: %s", mdDrama.Cover)
+	}
+	shayuProfile, _ := maccmsAPIProfileFor(sourceShayu)
+	shayuDrama := shayuProfile.dramaFromRow(maccmsAPIRow{
+		ID: 2, Name: "示例", TypeID: 1, TypeName: "国产情色",
+		Score: "9.0", Hits: 999, Remarks: "HD",
+		Pic: "https://sycdn.kd-pic6669.com/upload/vod/x.jpg",
+	})
+	if shayuDrama.Views != "" || shayuDrama.Score != "" {
+		t.Fatalf("鲨鱼假指标不应下发: %+v", shayuDrama)
+	}
+	if shayuDrama.Cover != "http://un.shayu260522.top/upload/vod/x.jpg" {
+		t.Fatalf("鲨鱼封面应改写 http 新域: %s", shayuDrama.Cover)
+	}
+	// 封面回退链与缓存 key 归一。
+	addresses := coverDownloadAddresses(source91MD,
+		"https://23.225.11.173:8443/video/m3u8/20261225/abc/vod.jpg")
+	if len(addresses) != 3 ||
+		!strings.HasPrefix(addresses[0], "https://t33.cdn2020.com/") ||
+		!strings.HasPrefix(addresses[1], "https://t27.cdn2020.com/") ||
+		!strings.HasPrefix(addresses[2], "https://23.225.11.173:8443/") {
+		t.Fatalf("91麻豆封面回退链错误: %v", addresses)
+	}
+	if got := coverDownloadAddresses(source91MD,
+		"https://23.225.11.173:8443/images/2026/x.jpg"); len(got) != 1 {
+		t.Fatal("91麻豆 /images 形态无别名不应生成回退链")
+	}
+	addresses = coverDownloadAddresses(sourceShayu,
+		"https://un.shayu260522.top/upload/vod/x.jpg")
+	if len(addresses) != 2 || !strings.HasPrefix(addresses[0], "http://") ||
+		!strings.HasPrefix(addresses[1], "https://") {
+		t.Fatalf("鲨鱼封面应 http 优先: %v", addresses)
+	}
+	if coverCacheKeyAddress(sourceShayu, "http://un.shayu260522.top/a.jpg") !=
+		coverCacheKeyAddress(sourceShayu, "https://sycdn.kd-pic6669.com/a.jpg") {
+		t.Fatal("鲨鱼封面缓存 key 应按路径归一")
+	}
+	// 鲨鱼广告剥离：同 host 头9+中9 固定目录 9622kb，正片 AES KEY 保留。
+	var builder strings.Builder
+	builder.WriteString("#EXTM3U\n#EXT-X-TARGETDURATION:3\n")
+	writeAd := func() {
+		builder.WriteString("#EXT-X-KEY:METHOD=NONE\n")
+		for i := 0; i < 9; i++ {
+			builder.WriteString("#EXTINF:3.0,\nhttps://2612.sysl2026.com/20261009/RCP0FQBQ/9622kb/hls/ad.ts\n")
+		}
+	}
+	writeMain := func(count int) {
+		builder.WriteString("#EXT-X-KEY:METHOD=AES-128,URI=\"key.key\"\n")
+		for i := 0; i < count; i++ {
+			builder.WriteString("#EXTINF:3.0,\nhttps://2612.sysl2026.com/20261225/abc12345/1500kb/hls/seg.ts\n")
+		}
+	}
+	writeAd()
+	builder.WriteString("#EXT-X-DISCONTINUITY\n")
+	writeMain(60)
+	builder.WriteString("#EXT-X-DISCONTINUITY\n")
+	writeAd()
+	builder.WriteString("#EXT-X-DISCONTINUITY\n")
+	writeMain(60)
+	builder.WriteString("#EXT-X-ENDLIST\n")
+	out := stripSenlinSpliceSegments(builder.String())
+	if strings.Contains(out, "9622kb") || strings.Count(out, "1500kb") != 120 ||
+		!strings.Contains(out, "AES-128") {
+		t.Fatalf("鲨鱼广告剥离错误:\n%s", out)
+	}
+	// 鲨鱼搜索：wd 不下发 t/h，本地按分类+时间过滤，隐藏类挡掉。
+	downloader := senlinFixture(t, []string{"https://api.shayu.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		query := request.URL.Query()
+		if query.Get("wd") == "" || query.Get("t") != "" || query.Get("h") != "" {
+			t.Fatalf("鲨鱼搜索不应下发 t/h: %s", request.URL.RawQuery)
+		}
+		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":4,"list":[
+		 {"vod_id":"21","vod_name":"示例国产","type_id":"1","type_name":"国产情色","vod_time":"2999-01-01 00:00:00"},
+		 {"vod_id":"22","vod_name":"示例隐藏","type_id":"6","type_name":"","vod_time":"2999-01-01 00:00:00"},
+		 {"vod_id":"23","vod_name":"示例旧片","type_id":"1","type_name":"国产情色","vod_time":"2020-01-01 00:00:00"},
+		 {"vod_id":"24","vod_name":"学生示例","type_id":"21","type_name":"网红主播","vod_time":"2999-01-01 00:00:00"}]}`), nil
+	})
+	items, _, err := downloader.fetchMaccmsAPICatalogPage(
+		context.Background(), sourceShayu, 1, "1+h:24", "示例")
+	if err != nil || len(items) != 1 || items[0].ID != "shayu:21" {
+		t.Fatalf("鲨鱼搜索本地过滤失败: %v %v", items, err)
+	}
+	if maccmsFallbackAllowed(source91MD, nativeDrama{Title: "示例", Category: "萝莉社"}) ||
+		!maccmsFallbackAllowed(source91MD, nativeDrama{Title: "示例", Category: "麻豆视频"}) ||
+		maccmsFallbackAllowed(sourceShayu, nativeDrama{Title: "示例", Category: "隐藏类"}) {
+		t.Fatal("91麻豆/鲨鱼兜底分类复检错误")
+	}
+}

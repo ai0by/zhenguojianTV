@@ -474,6 +474,8 @@ const _timeSources = {
   'modu',
   'modu-r18',
   'taohua',
+  '91md',
+  'shayu',
 };
 
 const _releaseSources = {
@@ -526,6 +528,10 @@ Set<CatalogSort> _declaredSorts(String id) => switch (id) {
     CatalogSort.views,
     CatalogSort.score,
   },
+  // 91麻豆 hits 为站方口径真值、score 合成不声明；
+  // 鲨鱼 hits/score 均随机假值，只声明日期（2026-12-26 实测）。
+  '91md' => {CatalogSort.date, CatalogSort.views},
+  'shayu' => {CatalogSort.date},
   'giri' => {
     CatalogSort.date,
     CatalogSort.views,

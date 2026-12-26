@@ -25,6 +25,10 @@ const nativeCoverCacheBytes = 128 << 20
 const nativeCoverCacheEntries = 1500
 const nativeCoverCacheGlobalBytes = 768 << 20
 const nativeCoverTTL = 30 * 24 * time.Hour
+const nativeCoverNegativeTTL = 45 * time.Second
+
+var nativeCoverChainBudget = 8 * time.Second
+var nativeCoverChainAttempt = 3 * time.Second
 
 type nativeCoverHTTPError struct{ status int }
 
@@ -84,6 +88,8 @@ type nativeCoverCache struct {
 	sizes       map[string]int64
 	counts      map[string]int
 	generations map[string]int64
+	failures    map[string]time.Time
+	preferred   map[string]string
 	limit       int64
 	entryLimit  int
 	globalLimit int64
@@ -126,6 +132,7 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		slots: make(chan struct{}, 12), limit: nativeCoverCacheBytes,
 		entryLimit: nativeCoverCacheEntries, globalLimit: nativeCoverCacheGlobalBytes,
 		sizes: map[string]int64{}, counts: map[string]int{}, generations: map[string]int64{},
+		failures: map[string]time.Time{}, preferred: map[string]string{},
 		repairSlots: make(chan struct{}, 3), repairs: map[string]*nativeCoverRepair{},
 	}
 	_ = os.RemoveAll(filepath.Join(directory, "covers-v1"))
@@ -228,6 +235,12 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 			cache.counts[entry.source]--
 		}
 	}
+	if !force && fallback == "" {
+		if failedAt, found := cache.failures[key]; found && time.Since(failedAt) < nativeCoverNegativeTTL {
+			cache.mu.Unlock()
+			return "", errors.New("海报暂不可用")
+		}
+	}
 	call := cache.pending[key]
 	if call == nil {
 		if len(cache.pending) >= 512 {
@@ -258,26 +271,68 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 	}
 }
 
+func (cache *nativeCoverCache) orderedCoverAddresses(source, raw string) []string {
+	addresses := coverDownloadAddresses(source, raw)
+	if len(addresses) < 2 {
+		return addresses
+	}
+	cache.mu.Lock()
+	preferred := cache.preferred[source]
+	cache.mu.Unlock()
+	if preferred == "" {
+		return addresses
+	}
+	for index, address := range addresses {
+		if parsed, err := url.Parse(address); err == nil && strings.EqualFold(parsed.Hostname(), preferred) {
+			if index == 0 {
+				return addresses
+			}
+			ordered := []string{address}
+			ordered = append(ordered, addresses[:index]...)
+			ordered = append(ordered, addresses[index+1:]...)
+			return ordered
+		}
+	}
+	return addresses
+}
+
 func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, generation int64, key string, drama nativeDrama, referer, fallback string, call *nativeCoverCall) {
 	var data []byte
 	var err error
-	queueCtx, queueCancel := context.WithTimeout(fetchCtx, 60*time.Second)
+	queueCtx, queueCancel := context.WithTimeout(fetchCtx, 20*time.Second)
 	select {
 	case cache.slots <- struct{}{}:
 		queueCancel()
-		// 森林封面走 2604→2605→反代回退链（coverDownloadAddresses），
-		// 任一候选失败（含 404/连接重置）就换下一候选；单候选保持
-		// 原有「瞬时失败重试一次」行为。
-		addresses := coverDownloadAddresses(source, drama.Cover)
+		addresses := cache.orderedCoverAddresses(source, drama.Cover)
 		attempts := addresses
 		if len(attempts) == 1 {
 			attempts = []string{addresses[0], addresses[0]}
 		}
+		deadline := time.Now().Add(nativeCoverChainBudget)
 		for attempt, address := range attempts {
-			ctx, cancel := context.WithTimeout(fetchCtx, 12*time.Second)
+			timeout := 12 * time.Second
+			if len(addresses) > 1 {
+				remaining := time.Until(deadline)
+				if remaining <= 0 {
+					err = context.DeadlineExceeded
+					break
+				}
+				timeout = min(nativeCoverChainAttempt, remaining)
+			}
+			ctx, cancel := context.WithTimeout(fetchCtx, timeout)
 			data, err = cache.download(ctx, address, referer)
 			cancel()
-			if err == nil || fetchCtx.Err() != nil {
+			if err == nil {
+				if len(addresses) > 1 {
+					if parsed, parseErr := url.Parse(address); parseErr == nil && parsed.Hostname() != "" {
+						cache.mu.Lock()
+						cache.preferred[source] = strings.ToLower(parsed.Hostname())
+						cache.mu.Unlock()
+					}
+				}
+				break
+			}
+			if fetchCtx.Err() != nil {
 				break
 			}
 			if len(addresses) == 1 && !nativeCoverTransient(err) {
@@ -325,6 +380,17 @@ func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, ge
 	if err != nil && fallback != "" {
 		if _, statErr := os.Stat(fallback); statErr == nil {
 			call.path, err = fallback, nil
+		}
+	}
+	if err == nil {
+		delete(cache.failures, key)
+	} else if fetchCtx.Err() == nil && !errors.Is(err, context.Canceled) {
+		cache.failures[key] = time.Now()
+		if len(cache.failures) > 2000 {
+			for failureKey := range cache.failures {
+				delete(cache.failures, failureKey)
+				break
+			}
 		}
 	}
 	call.err = err
@@ -487,6 +553,20 @@ func (cache *nativeCoverCache) pruneGlobal(keep string) {
 			break
 		}
 		cache.removeEntry(key)
+	}
+}
+
+func (cache *nativeCoverCache) cancelExcept(keepSources []string) {
+	keep := map[string]bool{}
+	for _, source := range keepSources {
+		keep[nativeCoverSourceBucket(source)] = true
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	for _, call := range cache.pending {
+		if !keep[call.source] && call.cancel != nil {
+			call.cancel()
+		}
 	}
 }
 

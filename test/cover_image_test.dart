@@ -21,6 +21,35 @@ class CoverFixtureRepository extends FixtureRepository {
   }
 }
 
+class AutoRetryCoverRepository extends FixtureRepository {
+  final attempts = <bool>[];
+  final String failureCode;
+  AutoRetryCoverRepository({this.failureCode = ''});
+
+  @override
+  Future<String> cover(Drama drama, {bool force = false}) async {
+    attempts.add(force);
+    if (attempts.length == 1) {
+      throw AppFailure('合成海报失败', code: failureCode);
+    }
+    return File('test/fixtures/cover.png').absolute.path;
+  }
+}
+
+Widget coverWidget(AppRepository repository) => MaterialApp(
+  home: Center(
+    child: SizedBox(
+      width: 100,
+      height: 150,
+      child: CachedCoverImage(
+        drama: FixtureRepository.free,
+        repository: repository,
+        placeholder: const SizedBox(),
+      ),
+    ),
+  ),
+);
+
 void main() {
   testWidgets('failed cover can retry and render a decoded local file', (
     tester,
@@ -75,6 +104,26 @@ void main() {
     await tester.pumpWidget(widget);
     await tester.pumpAndSettle();
     expect(repository.attempts, [false, true]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('auto retry does not force and queue timeout does not retry', (
+    tester,
+  ) async {
+    final repository = AutoRetryCoverRepository();
+    await tester.pumpWidget(coverWidget(repository));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1600));
+    await tester.pump();
+    expect(repository.attempts, [false, false]);
+
+    final queued = AutoRetryCoverRepository(
+      failureCode: 'cover_queue_timeout',
+    );
+    await tester.pumpWidget(coverWidget(queued));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 10));
+    expect(queued.attempts, [false]);
     expect(tester.takeException(), isNull);
   });
 }

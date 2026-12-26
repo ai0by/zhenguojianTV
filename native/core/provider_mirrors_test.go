@@ -153,6 +153,8 @@ func TestHuangjuAnd51MirrorsMatchRemoteConfig(t *testing.T) {
 	moduProfile, _ := maccmsAPIProfileFor(sourceModu)
 	moduR18Profile, _ := maccmsAPIProfileFor(sourceModuR18)
 	taohuaProfile, _ := maccmsAPIProfileFor(sourceTaohua)
+	md91Profile, _ := maccmsAPIProfileFor(source91MD)
+	shayuProfile, _ := maccmsAPIProfileFor(sourceShayu)
 	checks := map[string][]string{
 		"huangju-api": {"https://" + huangjuAPICloudFrontHost, huangjuAPIBaseURL},
 		"51duanju":    duanju51BaseMirrors,
@@ -162,6 +164,8 @@ func TestHuangjuAnd51MirrorsMatchRemoteConfig(t *testing.T) {
 		sourceModu:    moduProfile.builtins,
 		sourceModuR18: moduR18Profile.builtins,
 		sourceTaohua:  taohuaProfile.builtins,
+		source91MD:    md91Profile.builtins,
+		sourceShayu:   shayuProfile.builtins,
 	}
 	for source, builtins := range checks {
 		configured := doc.Sources[source]

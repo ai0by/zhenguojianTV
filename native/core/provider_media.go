@@ -73,7 +73,7 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = ai2048SiteBaseURL
 	case source91DJ, sourceRelang:
 		fallback = playletSiteBases[source]
-	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu:
 		fallback = maccmsAPIProfiles[source].siteBase
 	case sourceGiri:
 		fallback = giriSiteBaseURL
@@ -187,6 +187,17 @@ func providerSourceForURL(raw string) string {
 	case host == "thzy.me" || host == "thzy1.me" || host == "thm3u8.co" ||
 		host == "thts4.top" || isTaohuaCoverHost(host):
 		return sourceTaohua
+	case host == "91md.me" || host == "www.91md.me" || host == "9191md.me" ||
+		host == "www.9191md.me" || host == "91cg.pw" || host == "www.91cg.pw" ||
+		host == "36717.info" || host == "www.36717.info" ||
+		host == "bt4.cc" || host == "www.bt4.cc" ||
+		strings.HasSuffix(host, ".cdn2020.com"):
+		return source91MD
+	case host == "shayuapi.com" || host == "www.shayuapi.com" ||
+		host == "shayuzy.com" || host == "www.shayuzy.com" ||
+		host == "un.shayu260522.top" || strings.HasSuffix(host, ".sysl2026.com") ||
+		strings.HasSuffix(host, ".3sybf.com") || strings.HasSuffix(host, ".sysybf.com"):
+		return sourceShayu
 	case strings.HasSuffix(host, ".girigirilove.com") || strings.HasSuffix(host, ".girigirilove.net"):
 		return sourceGiri
 	case host == "relang66.com" || host == "www.relang66.com" ||

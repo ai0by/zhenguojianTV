@@ -51,7 +51,7 @@ func (d *Downloader) fetchComputedRankingPage(ctx context.Context, board ranking
 	switch board.Source {
 	case sourceGiri:
 		dataset, err = d.giriRankingDataset(ctx, board.upstreamKey)
-	case sourceModu, sourceModuR18:
+	case sourceModu, sourceModuR18, source91MD:
 		dataset, err = d.moduRankingDataset(ctx, board)
 	default:
 		return rankingPage{}, fmt.Errorf("不支持的计算榜站源 %s", board.Source)
@@ -337,7 +337,7 @@ func (d *Downloader) moduRankingDataset(ctx context.Context, board rankingBoard)
 		}
 		return computedDataset{}, errors.New(board.Name + "未返回内容，站点可能暂不可用")
 	}
-	scope := fmt.Sprintf("各分类最新 %d 条样本内按总播放量排序（同步数据源后为全库榜）", maxPages*100)
+	scope := fmt.Sprintf("各分类最新样本 %d 条内按总播放量排序（同步数据源后为全库榜）", len(entries))
 	if recent {
 		scope = fmt.Sprintf("近7天更新样本 %d 条按总播放量排序", len(entries))
 	}

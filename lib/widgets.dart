@@ -227,6 +227,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   bool _coverFailed = false;
   bool _retryOnFailure = false;
   bool _retryQueued = false;
+  String _coverErrorCode = '';
   String? _failedPath;
 
   /// 0.9.4：失败后自动重试（1.5s / 3s / 6s，最多 3 次）。
@@ -267,6 +268,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       _autoRetryTimer = null;
       _autoRetries = 0;
       _coverFailed = _retryOnFailure = false;
+      _coverErrorCode = '';
       _failedPath = null;
       _coverRevision = widget.repository.catalogUpdates.coverRevision(
         widget.drama.id,
@@ -323,7 +325,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     super.dispose();
   }
 
-  Future<void> _retry(String? path) async {
+  Future<void> _retry(String? path, {bool force = true}) async {
     _retrying = true;
     try {
       if (path != null) {
@@ -335,10 +337,11 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       }
       // 先安全地取得 Future 再更新状态：站源未返回海报时会同步抛错，
       // 若直接写进 setState 会成为未捕获异常。
-      final next = _requestCover(force: true);
+      final next = _requestCover(force: force);
       if (!mounted) return;
       setState(() {
         _coverFailed = _retryOnFailure = false;
+        _coverErrorCode = '';
         _failedPath = null;
         _file = next;
       });
@@ -356,15 +359,20 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       _autoRetryTimer = null;
       if (!mounted || !_coverFailed) return;
       _autoRetries++;
-      unawaited(_retry(_failedPath));
+      unawaited(_retry(_failedPath, force: false));
     });
   }
 
-  Widget _failed(String? path) {
+  Widget _failed(String? path, [Object? error]) {
     _coverFailed = true;
     _failedPath = path;
+    _coverErrorCode = error is AppFailure ? error.code : '';
     if (_retryOnFailure) _queueRetry();
-    _scheduleAutoRetry();
+    if (_coverErrorCode != 'cover_stale' &&
+        _coverErrorCode != 'cover_queue_timeout' &&
+        _coverErrorCode != 'cover_negative') {
+      _scheduleAutoRetry();
+    }
     return Center(
       child: IconButton(
         tooltip: '重试海报',
@@ -396,7 +404,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
             return widget.placeholder;
           }
           if (snapshot.hasError || !snapshot.hasData) {
-            return _failed(null);
+            return _failed(null, snapshot.error);
           }
           return Image.file(
             File(snapshot.data!),

@@ -1157,6 +1157,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _adoptScope(SourceSite single, List<String> multi) {
     _debounce?.cancel();
     _search.clear();
+    widget.repository.invalidateCovers(
+      keepSources: multi.isNotEmpty ? multi.toSet() : {single.id},
+    );
     setState(() {
       _source = single;
       _multiSources = multi;
@@ -1219,6 +1222,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _changeSource(SourceSite.byId(available.first), force: leavingMulti);
       return;
     }
+    widget.repository.invalidateCovers(keepSources: available.toSet());
     setState(() {
       _multiSources = available;
       _allSources = false;
@@ -1304,6 +1308,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _items = [];
         _hasMore = true;
       });
+      widget.repository.invalidateCovers(
+        keepSources: _group.sources.map((site) => site.id).toSet(),
+      );
       if (_scroll.hasClients) _scroll.jumpTo(0);
       _load(useCache: true);
       return;
@@ -1336,6 +1343,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _items = [];
       _hasMore = true;
     });
+    widget.repository.invalidateCovers(
+      keepSources: _group.sources.map((site) => site.id).toSet(),
+    );
     if (_scroll.hasClients) _scroll.jumpTo(0);
     _load(useCache: true);
   }
@@ -1914,6 +1924,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     _debounce?.cancel();
     _search.clear();
+    widget.repository.invalidateCovers(
+      keepSources: allSources
+          ? widget.store.sources.map((site) => site.id).toSet()
+          : widget.store.sources
+                .where((site) => site.groupId == source.groupId)
+                .map((site) => site.id)
+                .toSet(),
+    );
     setState(() {
       _showRecommendations = false;
       _selectionMode = false;

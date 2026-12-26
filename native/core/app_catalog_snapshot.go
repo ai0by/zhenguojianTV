@@ -330,7 +330,10 @@ func CatalogSnapshotSources() []string {
 		sourceModu,
 		sourceModuR18,
 		// 桃花 129,734 条快照估算 100MB+ 超单文件上限，照森林例
-		// 在线目录+有界 LRU，不进快照。
+		// 在线目录+有界 LRU，不进快照。鲨鱼 29.6 万条同理在线-only。
+		// 91麻豆白名单 20,836 条估算约 10MB，进远端采集，
+		// 快照供冷启动剧库、离线回退与播放量榜全库口径。
+		source91MD,
 		sourceGiri,
 	}
 	sources := make([]string, 0, len(candidates))
@@ -1013,7 +1016,7 @@ func (engine *nativeEngine) applyCatalogSnapshotPayload(source string, payload c
 		// 分类名再挡一道——普通源快照混进里番/伦理、里番快照混进普通番
 		// 或标题边界词，都不许灌进桶（本地搜索池与详情兜底都读这个桶，
 		// 串了就等于隔离失效）。分类名为空的旧条目不误杀，靠采集白名单。
-		if (source == sourceModu || source == sourceModuR18 || source == sourceTaohua) &&
+		if (source == sourceModu || source == sourceModuR18 || source == sourceTaohua || source == source91MD || source == sourceShayu) &&
 			!maccmsFallbackAllowed(source, item) {
 			mismatched++
 			continue

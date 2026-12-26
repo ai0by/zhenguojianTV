@@ -118,7 +118,7 @@ func validNativeCategory(source, category string) bool {
 		return validGiriCategory(category)
 	case sourceHema:
 		return validHemaCategory(category)
-	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu:
 		profile, found := maccmsAPIProfileFor(source)
 		filter, valid := parseSenlinCategory(category)
 		return found && valid && profile.filterAllowed(filter) &&
@@ -193,7 +193,7 @@ func (engine *nativeEngine) nativeCategoriesFull(ctx context.Context, source str
 	case sourceYeguo, sourceXiangjiao, sourceEZDMW, sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
 		return all, nil
-	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu:
 		profile, _ := maccmsAPIProfileFor(source)
 		if allCategories && source == sourceModuR18 {
 			// catalogdump 全量枚举：里番主排序已钉死 t=6 即全量，

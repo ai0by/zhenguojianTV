@@ -36,6 +36,8 @@ class SourceSite {
       id == 'modu' ||
       id == 'modu-r18' ||
       id == 'taohua' ||
+      id == '91md' ||
+      id == 'shayu' ||
       // Giri动漫（2026-12）：纯 JSON 接口，搜索走 vod_name 参数。
       id == 'giri' ||
       // 苹果CMS 采集站（0.8.11）：网果的搜索页被 WAF 拦死（返回"安全验证"），
@@ -67,6 +69,8 @@ class SourceSite {
     'modu' ||
     'modu-r18' ||
     'taohua' ||
+    '91md' ||
+    'shayu' ||
     'giri' ||
     'huangguoai' ||
     'faguo' ||
@@ -118,6 +122,10 @@ class SourceSite {
   static const moduR18 = SourceSite('modu-r18', '魔都里番', '里番 · 成人向');
   // 桃花资源（2026-12）：成人向采集站，除边界排除类外全接，黑洞默认不展示。
   static const taohua = SourceSite('taohua', '桃花资源', '视频 · 成人向');
+  // 91麻豆（2026-12）：国产传媒厂牌白名单，黑洞默认不展示，进远端快照。
+  static const md91 = SourceSite('91md', '91麻豆', '传媒厂牌 · 成人向');
+  // 鲨鱼资源（2026-12）：大池在线目录，黑洞默认不展示，不进快照。
+  static const shayu = SourceSite('shayu', '鲨鱼资源', '视频 · 成人向');
   // Giri动漫（2026-12）：日番季番追更，纯 JSON 接口，无拼接广告。
   static const giri = SourceSite('giri', 'Giri动漫', '日番 · 季番追更');
   // 苹果CMS 采集站（0.8.11）。四个站都是整部剧一个视频，只有发果按集拆开。
@@ -174,6 +182,8 @@ class SourceSite {
     modu,
     moduR18,
     taohua,
+    md91,
+    shayu,
     giri,
     huaguo,
     wangguo,
@@ -215,6 +225,8 @@ class SourceSite {
           modu,
           moduR18,
           taohua,
+          md91,
+          shayu,
           giri,
           huaguo,
           wangguo,
@@ -263,6 +275,8 @@ class SourceSite {
     'heitao',
     'modu-r18',
     'taohua',
+    '91md',
+    'shayu',
     // 黄果三入口（剧场 / AI / 旧版）都算黑洞；0.8.36 起它们展示上已拆开，
     // 但开关仍共用一个「黑洞」口令，避免用户只开一个却漏掉另外两个。
     'huangguo-video',

@@ -206,7 +206,7 @@ func isHuangguoProviderSource(source string) bool {
 	switch canonicalProviderSource(source) {
 	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceDuanju51, sourceYeguo, sourceXiangjiao, sourceCloudFront, sourceEZDMW,
 		sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo, sourceSorani, sourceHema,
-		sourceJinguo, sourceMxdm, sourceJcydm, sourceAI2048, source91DJ, sourceRelang, sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, sourceGiri:
+		sourceJinguo, sourceMxdm, sourceJcydm, sourceAI2048, source91DJ, sourceRelang, sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu, sourceGiri:
 		return true
 	default:
 		return false
@@ -288,6 +288,12 @@ func canonicalProviderSource(source string) string {
 		return sourceModuR18
 	case "taohua", "桃花", "桃花资源", "thzy.me", "thzy1.me", "thm3u8.co", "thts4.top":
 		return sourceTaohua
+	case "91md", "91麻豆", "91md.me", "www.91md.me", "9191md.me", "www.9191md.me",
+		"91cg.pw", "www.91cg.pw", "36717.info", "www.36717.info", "bt4.cc", "www.bt4.cc":
+		return source91MD
+	case "shayu", "鲨鱼", "鲨鱼资源", "shayuapi.com", "www.shayuapi.com",
+		"shayuzy.com", "www.shayuzy.com":
+		return sourceShayu
 	case "giri", "girigiri", "girigirilove", "giri动漫", "ani.girigirilove.com", "m3u8.girigirilove.com":
 		return sourceGiri
 	// 0.8.11：苹果CMS 采集站。名字 / 域名都收进来，局域网同步与旧存档里的
