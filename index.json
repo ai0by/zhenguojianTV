@@ -1,12 +1,12 @@
 {
   "algorithm": "aes-256-gcm",
-  "digest": "47cbd2ec25d39a0af2ff21dff32eea931e3a43d1d3230f06e53e8fd03582edad",
-  "generatedAt": "2026-12-26T14:02:30Z",
+  "digest": "2ccfd015eca91cea352e5716ef08cc3e4edc281e59e98ef8e9f60bd961e3862d",
+  "generatedAt": "2026-12-26T22:08:43Z",
   "sources": {
     "2048ai": {
       "count": 21020,
       "file": "sources/2048ai.json.enc",
-      "sha256": "6d7ad83e669b53172604def79ad50b006b4628aafde464b58a9cc174c6739fe0",
+      "sha256": "ba5dfadf5cc7a1a4a9ced2ba3e479900dc5601302c645b288f63d4099746f445",
       "shard": "catalog-s3"
     },
     "51duanju": {
@@ -18,13 +18,13 @@
     "91dj": {
       "count": 1258,
       "file": "sources/91dj.json.enc",
-      "sha256": "d65a67d37b3b97675a229c3142525ec1fca5944366bec6995d27ab2e1e33b511",
+      "sha256": "269928ff6c2a5093bcba46da7366406bc198ca7e16e48d6f08c24f6cc42b9de1",
       "shard": "catalog-s5"
     },
     "91md": {
       "count": 18993,
       "file": "sources/91md.json.enc",
-      "sha256": "01f6d1a7bc23c1f2340ae9f4a86e02cf450a698fcccadd5dd5b1454e4504a42e",
+      "sha256": "e8e04789388208f77834b4eafab01d1aa5bca1a91e8adb828e5f74f326b02a89",
       "shard": "catalog-s3"
     },
     "cloudfront": {
@@ -48,25 +48,25 @@
     "giri": {
       "count": 3807,
       "file": "sources/giri.json.enc",
-      "sha256": "e78b1734ac6c16728ee69dcb7aae53bceeb98ed09298972b04420741cf507a67",
+      "sha256": "6211b62f3df9b0101b6e0a0fc67629095358e9f275aab6e7ae93dd72e76634fd",
       "shard": "catalog-s4"
     },
     "heitao": {
       "count": 1459,
       "file": "sources/heitao.json.enc",
-      "sha256": "22058ccdd843b09787c0e1ccdc5abf6ef861222515d4d9be75386a37182239f4",
+      "sha256": "983a3b13acb8bb4dd3165fc27f62c70a9a0488653dffccd35fd8871da3ebd75e",
       "shard": "catalog-s5"
     },
     "hema": {
-      "count": 18363,
+      "count": 18364,
       "file": "sources/hema.json.enc",
-      "sha256": "fdf0176c3ed700283c2a891fbd7f03c66fcc6206d66349d2ce4be0f36aa6fb48",
+      "sha256": "aabf38eb4f9450c2807b871ccd99a17a39326b0c4350bc66e6df9f0b2db8afae",
       "shard": "catalog-s1"
     },
     "hongguo": {
-      "count": 1466,
+      "count": 1591,
       "file": "sources/hongguo.json.enc",
-      "sha256": "c67ff8a06bd1175eddd68597faadf132f3a412eb69125edb9f3c2856fee6f2e8",
+      "sha256": "fed2312c0b13c5014c64f5809235ed0e0e1f7944761eb23b22d1a6fa42a3bbac",
       "shard": "catalog-s5"
     },
     "huaguo": {
@@ -79,19 +79,19 @@
     "huangdou": {
       "count": 4955,
       "file": "sources/huangdou.json.enc",
-      "sha256": "01cb6925f9af35878443ed1cb3d0659c8de516ab0c3e83e4716422b63adbe0a4",
+      "sha256": "8484b088c1623c0402764aa160cac2a1b826ad4d1eb97f8bd2a28cb1674bbc2b",
       "shard": "catalog-s4"
     },
     "huangguo-video": {
-      "count": 3027,
+      "count": 3040,
       "file": "sources/huangguo-video.json.enc",
-      "sha256": "b69516998e824a0cfc468b317adc9cc652628a169c27117cb31a6f331bea575d",
+      "sha256": "d9abfee74fc6f58fb14b25a65425ac0e49fb937634c2ee5699144bcc46542b5b",
       "shard": "catalog-s5"
     },
     "huangguoai": {
       "count": 3372,
       "file": "sources/huangguoai.json.enc",
-      "sha256": "dac7f1b7885fd0747de4aabb6167e88d0c4a52fa50afaadd8f5473562efcede8",
+      "sha256": "fb3b86a8fe00d77656e31fbbae318426a5da925809614d174a6096ef5ee8947c",
       "shard": "catalog-s4"
     },
     "huangju": {
@@ -115,25 +115,25 @@
     "modu": {
       "count": 9984,
       "file": "sources/modu.json.enc",
-      "sha256": "035d4e205c02397347cccbe062524c5c221dc89a65406a1e9a988876e7cc003b",
+      "sha256": "810e49cb1ef5bfc742b4c917e68c3c511d41599e803af7ae8a6b6a0b98be3194",
       "shard": "catalog-s1"
     },
     "modu-r18": {
       "count": 1676,
       "file": "sources/modu-r18.json.enc",
-      "sha256": "b254442c685871d18c0548ea59315710246c6752610ace32f8d4977ffab30c7e",
+      "sha256": "0e0c617814b6e33b022bf8a5d686da6d283d06f59ea78622c5be2967b793d3a0",
       "shard": "catalog-s5"
     },
     "mxdm": {
       "count": 8951,
       "file": "sources/mxdm.json.enc",
-      "sha256": "d15fa32db516994778bb63006118988852305fda3022f0623a740e4a10b4fae9",
+      "sha256": "9a7e097485bd80891fb3be3a289c63af4beb7e877a02ae5e3b38f531cce5c72d",
       "shard": "catalog-s4"
     },
     "relang": {
       "count": 979,
       "file": "sources/relang.json.enc",
-      "sha256": "fe2e0159a4cd0f574d4802a8498cdb6cda5bcc48fb6b2ab11de6f3fd5527cd6e",
+      "sha256": "55fa7bdb649be492b4b6859a4c660c60965ebb6ce4ed50be0892ada23ed7fa37",
       "shard": "catalog-s5"
     },
     "senlin": {
@@ -496,19 +496,19 @@
       "size": 8674117
     },
     "shayu": {
-      "count": 266137,
+      "count": 266138,
       "encoding": "gzip",
       "file": "",
       "parts": [
         {
-          "count": 19800,
+          "count": 19801,
           "encoding": "gzip",
           "file": "sources/shayu/p001.json.enc",
           "id": "p001",
           "label": "成人动漫",
-          "sha256": "8b706c9e529108272f8dfe1d056b1365ea8a0aa5170767122b75a82311872251",
+          "sha256": "965a7c9f9ec9f95c001a7db8efdbfc0f54dc8eb18c58cbdbb03ba405f8e42431",
           "shard": "catalog-s5",
-          "size": 1768893
+          "size": 1769066
         },
         {
           "count": 12831,
@@ -671,8 +671,8 @@
           "size": 475
         }
       ],
-      "sha256": "48a3909de69e6c36854bce4254b20c62efe73f219f9332da8eedb60113bc6c95",
-      "size": 33698176
+      "sha256": "46b06b08148f4a732a40ce6f933f5980ff83819c937e78bce2fbfc0b509529d2",
+      "size": 33698349
     },
     "sorani": {
       "count": 4779,
@@ -681,89 +681,89 @@
       "shard": "catalog-s4"
     },
     "taohua": {
-      "count": 114426,
+      "count": 114512,
       "encoding": "gzip",
       "file": "",
       "parts": [
         {
-          "count": 4586,
+          "count": 4598,
           "encoding": "gzip",
           "file": "sources/taohua/p001.json.enc",
           "id": "p001",
           "label": "AI短剧",
-          "sha256": "c2bd4a20305e19e297b8ee6d3ab955cb7e5f06dc36e45b3ae6347d61ff899293",
+          "sha256": "9e3f2bfe04c4b65fdf30f0db1d4cd41fc9ff72bb98aed679d0f60889ff498f7d",
           "shard": "catalog-s5",
-          "size": 1301744
+          "size": 1303675
         },
         {
-          "count": 10363,
+          "count": 10385,
           "encoding": "gzip",
           "file": "sources/taohua/p002.json.enc",
           "id": "p002",
           "label": "禁漫",
-          "sha256": "56e3fd7385196aec4072e1a839c4b01d0116160a30bb631f16ea578b6ba50a51",
+          "sha256": "9a8f94a7e78c68125837a1516951176265f482d5c8b8225bffd0ee9ed074d6f9",
           "shard": "catalog-s5",
-          "size": 854954
+          "size": 856630
         },
         {
-          "count": 15170,
+          "count": 15180,
           "encoding": "gzip",
           "file": "sources/taohua/p003.json.enc",
           "id": "p003",
           "label": "日本有码",
-          "sha256": "4f986b8c40bb262d29dce8557f5ea332e478abf4835d9c1039984a21d767dc66",
+          "sha256": "4e5e2a110673dd4d67b83157c3f58d4f2e4e407f1a6d7be896c4fbc12b2a98ab",
           "shard": "catalog-s4",
-          "size": 1832665
+          "size": 1833938
+        },
+        {
+          "count": 11927,
+          "encoding": "gzip",
+          "file": "sources/taohua/p004.json.enc",
+          "id": "p004",
+          "label": "欧美",
+          "sha256": "1b8db1dfebf27b93b42828962398ebf55814676c89b9ff706211480d40ea3261",
+          "shard": "catalog-s5",
+          "size": 1121917
+        },
+        {
+          "count": 6478,
+          "encoding": "gzip",
+          "file": "sources/taohua/p005.json.enc",
+          "id": "p005",
+          "label": "华语AV",
+          "sha256": "d0575e883f565dc62573eaa07ad169101ea18b218ea784d1b34a7a425f5a23ae",
+          "shard": "catalog-s5",
+          "size": 626938
+        },
+        {
+          "count": 10216,
+          "encoding": "gzip",
+          "file": "sources/taohua/p006.json.enc",
+          "id": "p006",
+          "label": "主播网红",
+          "sha256": "efc69b9da6d8b25bfe1aede1d99da2caab5fd970de76db97581cb11ba94fd6b5",
+          "shard": "catalog-s5",
+          "size": 1106485
+        },
+        {
+          "count": 29989,
+          "encoding": "gzip",
+          "file": "sources/taohua/p007.json.enc",
+          "id": "p007",
+          "label": "国产精品",
+          "sha256": "3418d57384eba441a5f7172e83706c6955600edf332b038bab6b6515c1a82e90",
+          "shard": "catalog-s4",
+          "size": 3098824
         },
         {
           "count": 21992,
           "encoding": "gzip",
-          "file": "sources/taohua/p004.json.enc",
-          "id": "p004",
-          "label": "日本无码",
-          "sha256": "d6b48c7074fadc47f11040a0cfdd2178da8e4091f57944085819a9d10bacf1bc",
-          "shard": "catalog-s4",
-          "size": 1960783
-        },
-        {
-          "count": 11921,
-          "encoding": "gzip",
-          "file": "sources/taohua/p005.json.enc",
-          "id": "p005",
-          "label": "欧美",
-          "sha256": "19a890e6bdfd8d62919c54af80fe67aea7e0ca0dcb828adb0e1a2b72e0c63812",
-          "shard": "catalog-s5",
-          "size": 1121416
-        },
-        {
-          "count": 29977,
-          "encoding": "gzip",
-          "file": "sources/taohua/p006.json.enc",
-          "id": "p006",
-          "label": "国产精品",
-          "sha256": "c6908e7c22e4bcd87fa88057076080e493c6165d194178d766c691b21d184275",
-          "shard": "catalog-s4",
-          "size": 3096937
-        },
-        {
-          "count": 6464,
-          "encoding": "gzip",
-          "file": "sources/taohua/p007.json.enc",
-          "id": "p007",
-          "label": "华语AV",
-          "sha256": "985f68babc13f376419222f5ae8ff7095b5b292afa8ddcb5aedc038221378208",
-          "shard": "catalog-s5",
-          "size": 625659
-        },
-        {
-          "count": 10206,
-          "encoding": "gzip",
           "file": "sources/taohua/p008.json.enc",
           "id": "p008",
-          "label": "主播网红",
-          "sha256": "02516334bd2e7e201c183d19074de9b3e53753585eeabd3c2844159474688ade",
-          "shard": "catalog-s5",
-          "size": 1105454
+          "label": "日本无码",
+          "sha256": "1a9c333a87a045931339f6d0822c0a73a0da314f0f2b44293a888003dd8059cf",
+          "shard": "catalog-s4",
+          "size": 1960789
         },
         {
           "count": 3747,
@@ -776,8 +776,8 @@
           "size": 426826
         }
       ],
-      "sha256": "85948eb3ebbae8fdf55ed31c1192e2970f3091e5cc713cc3b13553be922f5514",
-      "size": 12326438
+      "sha256": "85f6e2191a62f3f541b18f2949474c13ffc46744b08b7a544536128011b66a98",
+      "size": 12336022
     },
     "wangguo": {
       "count": 50794,
