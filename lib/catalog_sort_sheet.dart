@@ -193,11 +193,15 @@ class _CatalogViewPanelState extends State<CatalogViewPanel> {
                     minimumSize: const Size(0, 32),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  onPressed: () =>
-                      widget.onClearAll?.call() ??
+                  onPressed: () {
+                    if (widget.onClearAll != null) {
+                      widget.onClearAll!.call();
+                    } else {
                       widget.onChanged(
                         CatalogView(allSources: widget.view.allSources),
-                      ),
+                      );
+                    }
+                  },
                   child: const Text('一键清除', style: TextStyle(fontSize: 12.5)),
                 ),
               IconButton(
