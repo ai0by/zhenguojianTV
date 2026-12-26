@@ -269,7 +269,7 @@ func TestParseProviderMirrorDocument(t *testing.T) {
 	// http origin 放行（魔都 http 直连），http 反代模板与带路径条目逐条跳过，
 	// 整份文档不因单条非法被拒。
 	body := []byte(`{"version":1,"ttlSeconds":3600,"sources":{"huangdou":["https://a.example","https://a.example/","http://direct.example","http://bad.example/?url={url}","https://b.example/path"]}}`)
-	sources, ttl := parseProviderMirrorDocument(body)
+	sources, ttl, _ := parseProviderMirrorDocument(body)
 	if ttl <= 0 {
 		t.Fatal("expected ttl")
 	}
@@ -280,7 +280,7 @@ func TestParseProviderMirrorDocument(t *testing.T) {
 }
 
 func TestInvalidProviderMirrorDocumentFallsBack(t *testing.T) {
-	sources, _ := parseProviderMirrorDocument([]byte(`{"version":9,"sources":{"huangdou":["https://a.example"]}}`))
+	sources, _, _ := parseProviderMirrorDocument([]byte(`{"version":9,"sources":{"huangdou":["https://a.example"]}}`))
 	if sources != nil {
 		t.Fatalf("unexpected sources: %#v", sources)
 	}

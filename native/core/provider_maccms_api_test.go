@@ -470,7 +470,7 @@ func TestMaccmsAPICandidateBasesKeepProxyTemplate(t *testing.T) {
 func TestModuHTTPDirectLineFullChain(t *testing.T) {
 	// 远程配置解析：http origin 条目保留，http 反代模板仍被跳过，
 	// 其余条目不受影响（旧版逐条跳过非法条目、整份不拒的同款形态）。
-	sources, _ := parseProviderMirrorDocument([]byte(`{"version":1,"ttlSeconds":3600,"sources":{"modu":["http://www.mdzyapi.com","http://proxy.example/?url={url}","https://www.mdzyapi.com","https://pz.v88.qzz.io/?url={url}"]}}`))
+	sources, _, _ := parseProviderMirrorDocument([]byte(`{"version":1,"ttlSeconds":3600,"sources":{"modu":["http://www.mdzyapi.com","http://proxy.example/?url={url}","https://www.mdzyapi.com","https://pz.v88.qzz.io/?url={url}"]}}`))
 	wantRemote := []string{
 		"http://www.mdzyapi.com",
 		"https://www.mdzyapi.com",

@@ -234,3 +234,28 @@ func TestRaceProviderCandidatesSingleNotFoundFallsThrough(t *testing.T) {
 		t.Fatalf("单线路 404 应换线路成功，body=%q err=%v", body, err)
 	}
 }
+
+func TestProviderBaseCandidatesKeepsLiveAndProxyAheadOfStaleRemote(t *testing.T) {
+	withProviderMirrorCacheForTest(t, map[string][]string{
+		source91MD:  {"http://www.9191md.me", "http://91md.me", "http://www.bt4.cc"},
+		sourceShayu: {"http://shayuapi.com", "http://www.shayuzy.com"},
+	})
+	d := &Downloader{providerHosts: map[string]string{}}
+	for source, want := range map[string][]string{
+		source91MD:  {"http://www.9191md.me", "https://pz.v88.qzz.io/?url={url}"},
+		sourceShayu: {"http://www.shayuzy1.com", "https://pz.v88.qzz.io/?url={url}"},
+	} {
+		profile, _ := maccmsAPIProfileFor(source)
+		got := d.providerBaseCandidates(context.Background(), source, profile.builtins)
+		if len(got) < 2 || got[0] != want[0] || got[1] != want[1] {
+			t.Fatalf("%s 候选前两条 = %#v, want %#v", source, got, want)
+		}
+	}
+}
+
+func TestParseProviderMirrorDocumentRevision(t *testing.T) {
+	_, _, revision := parseProviderMirrorDocument([]byte(`{"version":1,"revision":202612261738,"ttlSeconds":3600,"sources":{"91md":["http://www.9191md.me"]}}`))
+	if revision != 202612261738 {
+		t.Fatalf("revision = %d", revision)
+	}
+}

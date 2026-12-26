@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "revision": 202612261738,
   "ttlSeconds": 3600,
   "sources": {
     "huangguoai": [

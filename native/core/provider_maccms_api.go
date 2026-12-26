@@ -928,7 +928,9 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		},
 		categories: md91Categories, detailCatalog: true,
 		timeFilter: true, titleDeny: adultTitleDeny, hideScore: true,
-		storeEpisodeURLs: true,
+		// pagesize=100 实测支持（171KB/0.81s 服务器口径）：「全部」白名单
+		// 只占约三成，默认 30/页要连翻 3 页才凑满首屏，慢线下直接超时。
+		storeEpisodeURLs: true, catalogPageSize: 100,
 	},
 	sourceShayu: {
 		source: sourceShayu, name: "鲨鱼资源", siteBase: "http://www.shayuzy1.com",

@@ -41,6 +41,7 @@ var providerMirrorConfigURLs = []string{
 
 type providerMirrorDocument struct {
 	Version    int                 `json:"version"`
+	Revision   int64               `json:"revision"`
 	TTLSeconds int                 `json:"ttlSeconds"`
 	Sources    map[string][]string `json:"sources"`
 }
@@ -150,10 +151,10 @@ func validProviderMirrorOrigin(raw string) string {
 	return parsed.Scheme + "://" + parsed.Host
 }
 
-func parseProviderMirrorDocument(body []byte) (map[string][]string, time.Duration) {
+func parseProviderMirrorDocument(body []byte) (map[string][]string, time.Duration, int64) {
 	var doc providerMirrorDocument
 	if len(body) == 0 || len(body) > 64<<10 || json.Unmarshal(body, &doc) != nil || doc.Version != 1 {
-		return nil, 0
+		return nil, 0, 0
 	}
 	ttl := time.Duration(doc.TTLSeconds) * time.Second
 	if ttl < 10*time.Minute || ttl > 24*time.Hour {
@@ -177,7 +178,7 @@ func parseProviderMirrorDocument(body []byte) (map[string][]string, time.Duratio
 			}
 		}
 	}
-	return sources, ttl
+	return sources, ttl, doc.Revision
 }
 
 func (d *Downloader) remoteProviderMirrors(ctx context.Context) map[string][]string {
@@ -196,18 +197,20 @@ func (d *Downloader) remoteProviderMirrors(ctx context.Context) map[string][]str
 	fetchCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	type mirrorOutcome struct {
-		sources map[string][]string
-		ttl     time.Duration
+		sources  map[string][]string
+		ttl      time.Duration
+		revision int64
 	}
 	outcomes := make(chan mirrorOutcome, len(providerMirrorConfigURLs))
 	for _, endpoint := range providerMirrorConfigURLs {
 		go func(endpoint string) {
-			fetched, fetchedTTL := d.fetchProviderMirrorDocument(fetchCtx, endpoint)
-			outcomes <- mirrorOutcome{sources: fetched, ttl: fetchedTTL}
+			fetched, fetchedTTL, fetchedRevision := d.fetchProviderMirrorDocument(fetchCtx, endpoint)
+			outcomes <- mirrorOutcome{sources: fetched, ttl: fetchedTTL, revision: fetchedRevision}
 		}(endpoint)
 	}
 	var sources map[string][]string
 	var ttl time.Duration
+	bestRevision := int64(-1)
 	best := -1
 	for range providerMirrorConfigURLs {
 		outcome := <-outcomes
@@ -215,7 +218,11 @@ func (d *Downloader) remoteProviderMirrors(ctx context.Context) map[string][]str
 		for _, origins := range outcome.sources {
 			total += len(origins)
 		}
-		if len(outcome.sources) > 0 && total > best {
+		// 先比 revision 再比条数：池瘦身后新文档条数更少，只比条数会让
+		// jsDelivr 旧边缘的旧文档（91 旧 15 条 / 鲨鱼旧 8 条）永远胜出，
+		// 活线与反代被埋到竞速队尾（2026-12-26 真机实测打不开）。
+		if len(outcome.sources) > 0 && (outcome.revision > bestRevision || outcome.revision == bestRevision && total > best) {
+			bestRevision = outcome.revision
 			best = total
 			sources, ttl = outcome.sources, outcome.ttl
 		}
@@ -236,31 +243,34 @@ func (d *Downloader) remoteProviderMirrors(ctx context.Context) map[string][]str
 
 // fetchProviderMirrorDocument 从单条 CDN 线路拉取并解析镜像文档。
 // 任何失败（连不上、非 2xx、内容非法）都返回 nil，由调用方换线路。
-func (d *Downloader) fetchProviderMirrorDocument(ctx context.Context, endpoint string) (map[string][]string, time.Duration) {
+func (d *Downloader) fetchProviderMirrorDocument(ctx context.Context, endpoint string) (map[string][]string, time.Duration, int64) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, 0
+		return nil, 0, 0
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", userAgent)
+	// 四条 CDN 线必须真并行：走全局并发闸门时第 4 条要等前面的释放，
+	// 单条 1.5 秒上限会被排队放大，首个站源请求先白等数秒。
+	req = req.WithContext(context.WithValue(req.Context(), skipCatalogGateKey{}, true))
 	// 文档只有 1~2 KB，1.5 秒足够；给太长会让「被墙线路」把首屏拖住。
 	resp, err := d.doCatalogRequestWithTimeout(req, 1500*time.Millisecond)
 	if err != nil {
-		return nil, 0
+		return nil, 0, 0
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, 0
+		return nil, 0, 0
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1))
 	if err != nil || len(body) > 64<<10 {
-		return nil, 0
+		return nil, 0, 0
 	}
-	sources, ttl := parseProviderMirrorDocument(body)
+	sources, ttl, revision := parseProviderMirrorDocument(body)
 	if len(sources) == 0 {
-		return nil, 0
+		return nil, 0, 0
 	}
-	return sources, ttl
+	return sources, ttl, revision
 }
 
 // cachedProviderMirrorOrigin 只读取已缓存的远程镜像，不触发网络请求。
@@ -337,6 +347,15 @@ func (d *Downloader) providerBaseCandidates(ctx context.Context, source string, 
 	if canonicalProviderSource(source) == sourceYeguo {
 		add(yeguoBaseURL)
 		add("https://as.hcyhkokt.cc")
+	}
+	// 91/鲨鱼内置首线是用户大陆实测活线、第二条是反代。远程文档被
+	// jsDelivr 旧边缘污染时，旧池死线会把这两条埋到第 10/16 位，
+	// 竞速每 3 秒才顶一条、最多 4 路并行，60 秒 dispatch 预算内
+	// 根本轮不到。先放内置前两条，远程新线紧随其后仍可热更新。
+	if canonical := canonicalProviderSource(source); canonical == source91MD || canonical == sourceShayu {
+		for _, origin := range builtins[:min(2, len(builtins))] {
+			add(origin)
+		}
 	}
 	if remote := d.remoteProviderMirrors(ctx); remote != nil {
 		for _, origin := range remote[source] {
