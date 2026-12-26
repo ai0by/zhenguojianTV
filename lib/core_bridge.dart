@@ -229,11 +229,16 @@ abstract class AppRepository {
   /// [sources] 是用户当前启用的站源 —— 整份快照十几个站源约 42MB，
   /// 只开红果的用户只需要其中 4.4MB，不传就会把全部站源都下下来。
   ///
+  /// [parts] 是用户在分片选择框里勾选的分片（`source/partId`），
+  /// 透传给原生的 `catalogParts`；**空表示全部**，所以调用方绝不能
+  /// 把"一片都没选"传成空列表 —— 那会被原生理解成全量同步。
+  ///
   /// 返回 `true` 表示这次真的灌进了新数据，调用方可以据此刷新首页。
   /// 失败时**不要**当成错误 —— 快照只是加速，抓取链路照旧。
   Future<CatalogSnapshotSyncResult> syncCatalogSnapshot({
     List<String> sources = const [],
     bool force = false,
+    List<String> parts = const [],
   }) async => const CatalogSnapshotSyncResult();
 
   /// 读远端剧集快照的索引摘要（0.8.20）。
@@ -1170,10 +1175,13 @@ class NativeRepository extends AppRepository {
   Future<CatalogSnapshotSyncResult> syncCatalogSnapshot({
     List<String> sources = const [],
     bool force = false,
+    List<String> parts = const [],
   }) async {
     final data = await _call({
       'action': 'syncCatalogSnapshot',
       if (sources.isNotEmpty) 'catalogSources': sources,
+      // 空 = 全部（契约），不发字段与发空列表等价；非空才透传勾选的分片。
+      if (parts.isNotEmpty) 'catalogParts': parts,
       if (force) 'force': true,
     });
     final result = CatalogSnapshotSyncResult.fromJson(data);

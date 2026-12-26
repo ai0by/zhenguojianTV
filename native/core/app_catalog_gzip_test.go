@@ -59,7 +59,7 @@ func TestCatalogCacheStillReadsPlainJSON(t *testing.T) {
 // 上限报错要带上真实体积，用户才知道该清多少。
 func TestCatalogLimitErrorMentionsSize(t *testing.T) {
 	err := &nativeCatalogLimitError{size: 96 << 20}
-	if message := err.Error(); !strings.Contains(message, "96 MB") || !strings.Contains(message, "160 MB") {
+	if message := err.Error(); !strings.Contains(message, "96 MB") || !strings.Contains(message, "640 MB") {
 		t.Fatalf("上限报错没写清体积：%q", message)
 	}
 	if wrapped := nativeSaveError("剧库", err); !strings.Contains(wrapped.Error(), "96 MB") {

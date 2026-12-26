@@ -93,6 +93,10 @@ func main() {
 	// "拿最新几部剧"，而分类枚举会把请求量放大几十倍（黄剧 378 个分类 ×
 	// 3 页 = 1134 请求，整轮从 42 涨到 2000+），纯属自找风控。
 	enumerateCategories := flag.Bool("categories", true, "是否逐分类枚举（全量开、增量关）")
+	// 分类枚举并发路数：主排序串行翻完后，分类间并发（每路内部仍逐页串行）。
+	// 大库源（森林/桃花/鲨鱼）分类合计上千页，串行枚举是全量采集的主要耗时；
+	// 4 路与快照同步的站源并发同档，再高只会放大风控（429 有重试兜底）。
+	workers := flag.Int("workers", 4, "分类枚举并发路数")
 	// 补集数开关（0.8.43）。51 短剧的「AI 换脸 / AI 魔改」卡片**完全不带集数**
 	// （连 data-ep-base 都没有），列表里就是空白，而详情页有 18 / 35 集。
 	// 这类条目只能回查一次详情页数分集链接，纯靠列表永远补不上。
@@ -144,7 +148,8 @@ func main() {
 		if len(wanted) > 0 && !wanted[source] {
 			continue
 		}
-		items, truncated, err := dumpSource(source, *pages, *enumerateCategories)
+		sourcePages := effectivePages(source, *pages, *enumerateCategories)
+		items, truncated, err := dumpSource(source, sourcePages, *enumerateCategories, *workers)
 		if err != nil {
 			// 单个站源失败不终止整体：快照少一个站源，App 侧会继续现场抓取。
 			fmt.Fprintf(os.Stderr, "[warn] %s: %v\n", source, err)
@@ -155,7 +160,7 @@ func main() {
 		if truncated {
 			fmt.Fprintf(os.Stderr,
 				"[warn] %s: 翻到第 %d 页上限还没到底（已抓 %d 条），快照不完整 —— 把 -pages 调大\n",
-				source, *pages, len(items))
+				source, sourcePages, len(items))
 			truncatedSources = append(truncatedSources, source)
 		}
 		// Giri 目录行不带播放地址，快照分集只能采集时回查详情补齐；
@@ -173,7 +178,7 @@ func main() {
 			Source:      source,
 			GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 			Truncated:   truncated,
-			Pages:       *pages,
+			Pages:       sourcePages,
 			Replace:     len(wanted) > 0 && *enumerateCategories,
 			Items:       items,
 		}
@@ -221,17 +226,79 @@ func main() {
 // 是远端**只抓了一个维度**。
 //
 // 所以这里对支持分类的源，主排序之后再按分类各翻一遍取并集。
-func dumpSource(source string, pages int, enumerateCategories bool) ([]json.RawMessage, bool, error) {
-	seen := map[string]bool{}
-	items := make([]json.RawMessage, 0, 256)
+// 主排序串行，分类间按 -workers 并发（seen/items 加锁去重）。
+
+// bigCatalogSources 是 pagesize=100 的大库快照源（森林/桃花/鲨鱼）。
+// 全量主排序页数估算（2026-12-26）：鲨鱼 2965 页、桃花 1298 页、
+// 森林约 2700 页；分类枚举每类页数不超过主排序量级。
+var bigCatalogSources = map[string]bool{
+	"senlin": true,
+	"taohua": true,
+	"shayu":  true,
+}
+
+// effectivePages 大库源全量采集时自动放宽翻页上限：CI 全量传
+// -pages 2000（或本地默认 6）对三源都不够（鲨鱼主排序就要 2965 页），
+// 撞上限只会产出 truncated 快照被下游沿用旧的。pages 恰为默认值
+// 6/2000 且开分类枚举（全量口径）时放宽到 4000，覆盖三源估算并留
+// 增长余量；显式传其它值（如手动 -pages 100 试抓）尊重原值，
+// 增量（不开分类枚举）不放宽。truncated 标记逻辑照旧。
+func effectivePages(source string, pages int, enumerateCategories bool) int {
+	if enumerateCategories && bigCatalogSources[source] && (pages == 6 || pages == 2000) {
+		return 4000
+	}
+	return pages
+}
+
+// catalogCollector 是主排序与并发分类枚举共享的去重收集器：
+// seen/items 全部加锁，分类间并发追加不丢条目、不重复。
+type catalogCollector struct {
+	mu    sync.Mutex
+	seen  map[string]bool
+	items []json.RawMessage
+}
+
+func newCatalogCollector() *catalogCollector {
+	return &catalogCollector{seen: map[string]bool{}, items: make([]json.RawMessage, 0, 256)}
+}
+
+// add 按 id 去重追加，返回是否新增。空 id 直接丢弃。
+func (collector *catalogCollector) add(item json.RawMessage) bool {
+	key := dramaID(item)
+	if key == "" {
+		return false
+	}
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+	if collector.seen[key] {
+		return false
+	}
+	collector.seen[key] = true
+	collector.items = append(collector.items, item)
+	return true
+}
+
+func (collector *catalogCollector) count() int {
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+	return len(collector.items)
+}
+
+func dumpSource(source string, pages int, enumerateCategories bool, workers int) ([]json.RawMessage, bool, error) {
+	return dumpSourceWith(fetchCatalogPage, catalogCategories, source, pages, enumerateCategories, workers)
+}
+
+func dumpSourceWith(fetch catalogFetcher, listCategories func(string) ([]string, error),
+	source string, pages int, enumerateCategories bool, workers int) ([]json.RawMessage, bool, error) {
+	collector := newCatalogCollector()
 	truncated := false
 
-	// 第一阶段：主排序（不带 category）。
-	collected, more, err := dumpCatalogPages(source, "", pages, seen, items)
+	// 第一阶段：主排序（不带 category）串行翻完，先拿到全站最新序的
+	// 主体，分类枚举只补主排序流量上限之外的部分。
+	more, err := dumpCatalogPagesCollector(fetch, source, "", pages, collector)
 	if err != nil {
 		return nil, false, err
 	}
-	items = collected
 	if more {
 		truncated = true
 	}
@@ -239,42 +306,67 @@ func dumpSource(source string, pages int, enumerateCategories bool) ([]json.RawM
 	// 增量模式到此为止：它要的是"最新几部剧"，主排序前几页就是全部新剧；
 	// 逐分类枚举只会把请求量放大几十倍，纯属自找风控。
 	if !enumerateCategories {
-		return items, truncated, nil
+		return collector.items, truncated, nil
 	}
 
 	// 第二阶段：分类枚举。拿不到分类列表就跳过（多数 maccms 站没有）。
-	categories, err := catalogCategories(source)
+	categories, err := listCategories(source)
 	if err != nil || len(categories) == 0 {
-		return items, truncated, nil
+		return collector.items, truncated, nil
 	}
-	before := len(items)
+	pending := make([]string, 0, len(categories))
 	for _, category := range categories {
-		if category == "" {
-			continue
-		}
-		collected, more, err := dumpCatalogPages(source, category, pages, seen, items)
-		if err != nil {
-			// 单个分类失败不该毁掉整站：主排序的结果已经拿到，分类只是补充。
-			// 但必须置 truncated —— 只打日志不写产物，下游会把残缺 dump
-			// 当完整快照（2048AI 全分类首采就是这么静默少了五千条）。
-			fmt.Fprintf(os.Stderr, "[warn] %s: 分类 %q 抓取失败（已抓到 %d 条）：%v\n",
-				source, category, len(items), err)
-			truncated = true
-			continue
-		}
-		items = collected
-		if more {
-			// 分类内也撞上限 —— 只影响这一维，但确实表示还有没抓到的，
-			// 同样要置 truncated，不能只打日志。
-			fmt.Fprintf(os.Stderr, "[warn] %s: 分类 %q 撞到第 %d 页上限\n", source, category, pages)
-			truncated = true
+		if category != "" {
+			pending = append(pending, category)
 		}
 	}
-	if added := len(items) - before; added > 0 {
-		fmt.Fprintf(os.Stderr, "[info] %s: 分类枚举补充了 %d 条（共 %d 个分类）\n",
-			source, added, len(categories))
+	before := collector.count()
+	if workers < 1 {
+		workers = 1
 	}
-	return items, truncated, nil
+	if workers > len(pending) {
+		workers = len(pending)
+	}
+	var (
+		stateMu sync.Mutex
+		wg      sync.WaitGroup
+	)
+	jobs := make(chan string)
+	for worker := 0; worker < workers; worker++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for category := range jobs {
+				more, err := dumpCatalogPagesCollector(fetch, source, category, pages, collector)
+				if err == nil && !more {
+					continue
+				}
+				// 单个分类失败/撞上限不毁掉整站：主排序结果已拿到，
+				// 分类只是补充。但必须置 truncated —— 只打日志不写
+				// 产物，下游会把残缺 dump 当完整快照（2048AI 全分类
+				// 首采就是这么静默少了五千条）。
+				stateMu.Lock()
+				truncated = true
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "[warn] %s: 分类 %q 抓取失败（已抓到 %d 条）：%v\n",
+						source, category, collector.count(), err)
+				} else {
+					fmt.Fprintf(os.Stderr, "[warn] %s: 分类 %q 撞到第 %d 页上限\n", source, category, pages)
+				}
+				stateMu.Unlock()
+			}
+		}()
+	}
+	for _, category := range pending {
+		jobs <- category
+	}
+	close(jobs)
+	wg.Wait()
+	if added := collector.count() - before; added > 0 {
+		fmt.Fprintf(os.Stderr, "[info] %s: 分类枚举补充了 %d 条（共 %d 个分类，%d 路并发）\n",
+			source, added, len(pending), workers)
+	}
+	return collector.items, truncated, nil
 }
 
 // catalogFetcher 取一页目录。抽成函数类型是为了单测能注入假分页，
@@ -358,15 +450,16 @@ func fetchCatalogPageWithRetry(fetch catalogFetcher, source, category string, pa
 	}
 }
 
-// dumpCatalogPages 翻完一个 source（可带 category）的分页，把新条目追加进 items。
-//
-// seen / items 由调用方持有并在多次调用间复用，这样"主排序 + 多个分类"天然
-// 按 id 去重。返回的 more 表示"撞到 pages 上限还没到底"。
-func dumpCatalogPages(source, category string, pages int, seen map[string]bool, items []json.RawMessage) ([]json.RawMessage, bool, error) {
-	return dumpCatalogPagesWith(fetchCatalogPage, source, category, pages, seen, items)
+// dumpCatalogPagesWith 翻完一个 source（可带 category）的分页，把新条目
+// 追加进共享 collector（主排序 + 并发分类枚举天然按 id 去重）。
+// 返回的 more 表示"撞到 pages 上限还没到底"。seen/items 旧签名只给单测用。
+func dumpCatalogPagesWith(fetch catalogFetcher, source, category string, pages int, seen map[string]bool, items []json.RawMessage) ([]json.RawMessage, bool, error) {
+	collector := &catalogCollector{seen: seen, items: items}
+	more, err := dumpCatalogPagesCollector(fetch, source, category, pages, collector)
+	return collector.items, more, err
 }
 
-func dumpCatalogPagesWith(fetch catalogFetcher, source, category string, pages int, seen map[string]bool, items []json.RawMessage) ([]json.RawMessage, bool, error) {
+func dumpCatalogPagesCollector(fetch catalogFetcher, source, category string, pages int, collector *catalogCollector) (bool, error) {
 	exhausted := false
 	var previousPageIDs map[string]bool
 	for page := 1; page <= pages; page++ {
@@ -378,11 +471,11 @@ func dumpCatalogPagesWith(fetch catalogFetcher, source, category string, pages i
 			// 第 2 页被 403」的花果会以 36 条（真实目录 2000+）覆盖掉上一轮
 			// 的完整快照。快照残缺比稍微陈旧更糟：用户会以为这个站只剩几十部。
 			// 报错后 `previous_entries` 会沿用上一轮的完整文件。
-			if len(items) > 0 {
-				return items, true, fmt.Errorf(
-					"%s第 %d 页失败（已抓到 %d 条，视为不完整）：%w", catalogScope(category), page, len(items), err)
+			if collector.count() > 0 {
+				return true, fmt.Errorf(
+					"%s第 %d 页失败（已抓到 %d 条，视为不完整）：%w", catalogScope(category), page, collector.count(), err)
 			}
-			return items, true, err
+			return true, err
 		}
 		pageIDs := map[string]bool{}
 		for _, item := range result.Items {
@@ -391,11 +484,7 @@ func dumpCatalogPagesWith(fetch catalogFetcher, source, category string, pages i
 				continue
 			}
 			pageIDs[key] = true
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			items = append(items, item)
+			collector.add(item)
 		}
 		// 收尾只认「没有下一页」或「空页」。
 		//
@@ -418,7 +507,7 @@ func dumpCatalogPagesWith(fetch catalogFetcher, source, category string, pages i
 			pagePaceSleep(pace)
 		}
 	}
-	return items, !exhausted, nil
+	return !exhausted, nil
 }
 
 func sameIDSet(a, b map[string]bool) bool {

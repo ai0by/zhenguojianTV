@@ -12,7 +12,7 @@ import (
 // 花果 5.4 万部这类大库占大头），32 MiB 的旧上限直接兜不住：写盘失败 →
 // `catalogSaveError` 挂住 → 用户点「同步远程数据源」看到的是存储相关的报错，
 // 而且这一轮数据根本没落地。上限放到 160 MiB 留出后续增长空间。
-const nativeCatalogMaxBytes = 160 << 20
+const nativeCatalogMaxBytes = 640 << 20
 const nativeSourceMaxBytes = 4 << 20
 
 // 写盘前给临时文件留的余量：先写 `.cache-write-*` 再 rename，瞬时占用约 2 倍。

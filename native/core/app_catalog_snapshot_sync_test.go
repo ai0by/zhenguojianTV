@@ -270,8 +270,8 @@ func TestCatalogSnapshotSyncTimeoutKeepsCause(t *testing.T) {
 }
 
 func TestNativeDispatchDurationSyncCatalogSnapshot(t *testing.T) {
-	if got := nativeDispatchDuration("syncCatalogSnapshot"); got != 420*time.Second {
-		t.Fatalf("syncCatalogSnapshot dispatch 时长应为 420s，实际 %s", got)
+	if got := nativeDispatchDuration("syncCatalogSnapshot"); got != 1260*time.Second {
+		t.Fatalf("syncCatalogSnapshot dispatch 时长应为 1260s，实际 %s", got)
 	}
 	if got := nativeDispatchDuration("catalogSnapshotProgress"); got != 60*time.Second {
 		t.Fatalf("进度查询走默认时长即可：%s", got)

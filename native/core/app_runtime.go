@@ -161,6 +161,7 @@ type nativeInput struct {
 	// 整份快照 12 个站源约 8 MB，只开红果的用户只需要 1.9 MB，
 	// 所以按这个列表过滤后再下载。留空表示"全都要"。
 	CatalogSources []string `json:"catalogSources"`
+	CatalogParts   []string `json:"catalogParts"`
 	// 预缓存（0.8.12）：`Entry` 是已预载好的本机播放地址，`Budget` 是
 	// 本次允许写入磁盘的字节数，`Limit` 是缓存容量上限，见 app_precache.go。
 	// `ReuseSession` 用来复用已预载的播放会话 —— 不能复用 `Session` 字段，
@@ -486,7 +487,7 @@ func NativeRequest(raw string) (result string) {
 func nativeDispatchDuration(action string) time.Duration {
 	switch action {
 	case "syncCatalogSnapshot":
-		return 420 * time.Second
+		return 1260 * time.Second
 	case "moveDownloads":
 		return 10 * time.Minute
 	case "preload":
@@ -635,7 +636,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 		// 冷启动不必等一轮现场抓取。返回 true 表示这次真的灌进了新数据。
 		// `CatalogSources` 是用户当前启用的站源，只下载这些，省流量。
 		// Force = 强制重新同步：绕过版本/sha/条数判定整份重灌。
-		return engine.syncCatalogSnapshot(ctx, input.CatalogSources, input.Force)
+		return engine.syncCatalogSnapshotParts(ctx, input.CatalogSources, input.Force, input.CatalogParts)
 	case "catalogSnapshotProgress":
 		// 同步进度查询：done/total 按站源，bytes/totalBytes 为真实字节。
 		return engine.catalogSnapshotProgress(), nil
@@ -755,6 +756,14 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 	if query == "" && page == 1 && !input.Force {
 		if cached := engine.nativeCached(cacheKey); cached.Fresh {
 			return cached, nil
+		}
+	}
+	// 全站分片缓存本地优先：已下载分片目录/搜索/筛选吃缓存，
+	// 同时后台刷新远程合并；本地无数据（未下载该分类）回落在线。
+	if !input.Force && isShardCacheSource(source) {
+		if local, ok := engine.localShardCatalog(source, category, query, sort, page); ok {
+			engine.maybeBackgroundRefreshCatalog(source)
+			return local, nil
 		}
 	}
 	d := engine.downloader
@@ -1106,6 +1115,34 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	var raw Drama
 	var chapters []Chapter
 	var err error
+	// 分片缓存条目详情本地起播，在线详情后台更新简介/分集。
+	if isShardCacheSource(source) && drama.PlayURL != "" && maccmsFallbackAllowed(source, drama) {
+		if parsed := parseMaccmsAPIPlayURL(drama.PlayURL); len(parsed) > 0 {
+			chapters = parsed
+		} else if isProviderHTTPMediaURL(drama.PlayURL) {
+			chapters = []Chapter{{ID: "1", Title: "第1集", VideoURL: drama.PlayURL,
+				CurrentEpisode: json.RawMessage("1")}}
+		}
+		if len(chapters) > 0 {
+			referer := maccmsAPIProfiles[source].siteBase + "/"
+			for index := range chapters {
+				chapters[index].Source = source
+				chapters[index].Referer = referer
+				chapters[index].VideoURL = rewriteMaccmsAPIMediaHost(source, chapters[index].VideoURL)
+			}
+			go func() {
+				bgCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				defer cancel()
+				if fresh, freshChapters, ferr := engine.downloader.fetchMaccmsAPIDetail(bgCtx, source, sourceID); ferr == nil && fresh.ID == drama.ID {
+					updated := mergeNativeDrama(drama, nativeNormalize(fresh))
+					updated.Episodes = len(freshChapters)
+					_ = engine.saveDetailMetadata(updated)
+				}
+			}()
+			drama.Source, drama.SourceID, drama.Episodes = source, sourceID, len(chapters)
+			return map[string]any{"drama": drama, "chapters": chapters, "warning": ""}, nil
+		}
+	}
 	switch source {
 	case sourceHuangguoAI:
 		raw, chapters, err = engine.downloader.fetchHuangguoAIDetail(ctx, sourceID)

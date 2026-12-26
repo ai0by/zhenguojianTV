@@ -292,7 +292,8 @@ func canonicalProviderSource(source string) string {
 		"91cg.pw", "www.91cg.pw", "36717.info", "www.36717.info", "bt4.cc", "www.bt4.cc":
 		return source91MD
 	case "shayu", "鲨鱼", "鲨鱼资源", "shayuapi.com", "www.shayuapi.com",
-		"shayuzy.com", "www.shayuzy.com":
+		"shayuzy.com", "www.shayuzy.com", "shayuzy1.com", "www.shayuzy1.com",
+		"shayuzy2.com", "www.shayuzy2.com":
 		return sourceShayu
 	case "giri", "girigiri", "girigirilove", "giri动漫", "ani.girigirilove.com", "m3u8.girigirilove.com":
 		return sourceGiri

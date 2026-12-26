@@ -195,6 +195,9 @@ func providerSourceForURL(raw string) string {
 		return source91MD
 	case host == "shayuapi.com" || host == "www.shayuapi.com" ||
 		host == "shayuzy.com" || host == "www.shayuzy.com" ||
+		host == "shayuzy1.com" || host == "www.shayuzy1.com" ||
+		host == "shayuzy2.com" || host == "www.shayuzy2.com" ||
+		strings.HasSuffix(host, ".shayuv261209.com") ||
 		host == "un.shayu260522.top" || strings.HasSuffix(host, ".sysl2026.com") ||
 		strings.HasSuffix(host, ".3sybf.com") || strings.HasSuffix(host, ".sysybf.com"):
 		return sourceShayu

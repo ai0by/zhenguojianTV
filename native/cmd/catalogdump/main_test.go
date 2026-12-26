@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -170,5 +171,92 @@ func TestCatalogPagePaceOnlyFor51(t *testing.T) {
 	}
 	if len(paced) != 1 || paced[0] != 300*time.Millisecond {
 		t.Fatalf("两页之间应限速一次，实际 %v", paced)
+	}
+}
+
+func TestEffectivePagesBigSources(t *testing.T) {
+	// 大库三源全量（开分类枚举）+ pages 为默认值 6/2000 ⇒ 放宽 4000。
+	for _, source := range []string{"senlin", "taohua", "shayu"} {
+		if effectivePages(source, 6, true) != 4000 ||
+			effectivePages(source, 2000, true) != 4000 {
+			t.Fatalf("%s 全量应放宽到 4000 页", source)
+		}
+		// 增量不开分类枚举不放宽；显式传其它值尊重原值。
+		if effectivePages(source, 6, false) != 6 ||
+			effectivePages(source, 2000, false) != 2000 ||
+			effectivePages(source, 100, true) != 100 {
+			t.Fatalf("%s 增量/显式 pages 不应放宽", source)
+		}
+	}
+	if effectivePages("modu", 2000, true) != 2000 ||
+		effectivePages("hongguo", 6, true) != 6 {
+		t.Fatal("非大库源不应放宽")
+	}
+}
+
+func TestDumpCategoriesConcurrentDedup(t *testing.T) {
+	var inFlight, maxInFlight atomic.Int32
+	fetch := func(source, category string, page int) (catalogPage, error) {
+		current := inFlight.Add(1)
+		for {
+			peak := maxInFlight.Load()
+			if current <= peak || maxInFlight.CompareAndSwap(peak, current) {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+		inFlight.Add(-1)
+		if category == "" {
+			return pageOf(false, "main", "shared"), nil
+		}
+		// 每类都含 shared（与主排序/其它类重复）+ 本类独有条目。
+		return pageOf(false, "shared", "cat-"+category), nil
+	}
+	categories := func(string) ([]string, error) {
+		return []string{"1", "2", "3", "4", "5", "6", "7", "8"}, nil
+	}
+	items, truncated, err := dumpSourceWith(fetch, categories, "senlin", 10, true, 4)
+	if err != nil || truncated {
+		t.Fatalf("并发枚举失败 truncated=%v err=%v", truncated, err)
+	}
+	// main + shared + 8 类独有 = 10，重复条目只留一份。
+	if len(items) != 10 {
+		t.Fatalf("去重后应 10 条，实际 %d", len(items))
+	}
+	seen := map[string]bool{}
+	for _, item := range items {
+		id := dramaID(item)
+		if seen[id] {
+			t.Fatalf("条目重复: %s", id)
+		}
+		seen[id] = true
+	}
+	if peak := maxInFlight.Load(); peak < 2 || peak > 4 {
+		t.Fatalf("分类并发应在 2..4 路，实际峰值 %d", peak)
+	}
+}
+
+func TestDumpCategoryFailureMarksTruncated(t *testing.T) {
+	fetch := func(source, category string, page int) (catalogPage, error) {
+		if category == "bad" {
+			return catalogPage{}, fmt.Errorf("HTTP 403")
+		}
+		if category == "" {
+			return pageOf(false, "main"), nil
+		}
+		return pageOf(true, "cat-"+category), nil // 撞 pages 上限
+	}
+	categories := func(string) ([]string, error) {
+		return []string{"bad", "deep"}, nil
+	}
+	items, truncated, err := dumpSourceWith(fetch, categories, "shayu", 1, true, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !truncated {
+		t.Fatal("分类失败/撞上限应置 truncated")
+	}
+	if len(items) != 2 {
+		t.Fatalf("主排序+成功分类条目应保留，实际 %d", len(items))
 	}
 }

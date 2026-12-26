@@ -67,7 +67,7 @@ func (engine *nativeEngine) pruneLocalCatalogCacheLocked() bool {
 // 每轮判定没灌满反复重下。分类桶仍封顶，简介截断仍生效。
 func snapshotBaseBucketExempt(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceAI2048, sourceHeitao, sourceModu, sourceModuR18, source91MD, sourceGiri:
+	case sourceAI2048, sourceHeitao, sourceModu, sourceModuR18, source91MD, sourceGiri, sourceSenlin, sourceTaohua, sourceShayu:
 		return true
 	}
 	return false
@@ -84,6 +84,9 @@ func (engine *nativeEngine) pruneBoundedSourceLocked(source string) bool {
 			continue
 		}
 		for index := range items {
+			if baseExempt && !categorized {
+				break
+			}
 			if runes := []rune(items[index].Description); len(runes) > localCatalogDescMaxRunes {
 				items[index].Description = string(runes[:localCatalogDescMaxRunes])
 				changed = true

@@ -36,7 +36,7 @@ func TestSenlinOnlineFilterParams(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(queries, "&")
-	for _, want := range []string{"ac=list", "t=22", "h=168", "h=24"} {
+	for _, want := range []string{"ac=detail", "pagesize=100", "t=22", "h=168", "h=24"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("在线筛选参数缺 %s: %s", want, joined)
 		}

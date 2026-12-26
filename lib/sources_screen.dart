@@ -18,6 +18,12 @@ String sourceTimestamp(DateTime? value) {
   return '${local.month}/${local.day} ${two(local.hour)}:${two(local.minute)}';
 }
 
+/// 分片大小文案（字节 → MB）。小片多留一位小数，免得几百 KB 显示成 0.0 MB。
+String catalogShardSizeLabel(int bytes) {
+  final mb = (bytes < 0 ? 0 : bytes) / 1048576;
+  return '${mb.toStringAsFixed(mb >= 10 ? 1 : 2)} MB';
+}
+
 class SourcesScreen extends StatefulWidget {
   const SourcesScreen({
     super.key,
@@ -58,6 +64,10 @@ class _SourcesScreenState extends State<SourcesScreen> {
   /// 生成时间摆出来 —— 用户点按钮之前就该知道远端有多新、本机是不是已经吃过。
   CatalogSnapshotInfo? _snapshot;
   bool _snapshotBusy = false;
+
+  /// 分片选择框正开着：框没关之前不许再发起一轮同步（模态框本就挡住
+  /// 页面按钮，这里防的是同一入口被重复触发时叠两个框）。
+  bool _selectingShards = false;
   String _snapshotError = '';
   CatalogSnapshotProgress? _snapshotProgress;
   Timer? _snapshotProgressTimer;
@@ -192,12 +202,45 @@ class _SourcesScreenState extends State<SourcesScreen> {
   ///
   /// `only` 非空时只同步那一个站源 —— 传下去的 `catalogSources` 会与原生的
   /// 可用站源求交集，原生据此只下载这一份文件；其余站源已灌过的记录保留不变。
+  ///
+  /// 远端索引带分片（`shards`）时先弹分片选择框（默认全选），勾选结果以
+  /// `catalogParts` 传下去；取消选择则整轮同步不跑。没有分片（旧原生 /
+  /// 旧索引，或这次要同步的站源没有分片）走原来的整源流程，`parts` 为空
+  /// 即契约里的"全部"。
   Future<void> _syncSnapshot({SourceSite? only, bool force = false}) async {
-    if (_snapshotAnyBusy) return;
+    if (_snapshotAnyBusy || _selectingShards) return;
     final epoch = widget.store.profileEpoch;
     final sources = only == null
         ? [for (final site in widget.store.sources) site.id]
         : [only.id];
+    // 进页面时读的那份索引还没回来就点了同步：先补读一次，免得明明有
+    // 分片却因为索引没到而直接全量同步。读不到也不拦，照原流程走，
+    // 同步本身会给出明确的失败提示。
+    if (_snapshot == null) {
+      await _loadSnapshot();
+      if (!mounted || epoch != widget.store.profileEpoch) return;
+      if (_snapshotAnyBusy || _selectingShards) return;
+    }
+    final sourceIds = sources.toSet();
+    final seenShardKeys = <String>{};
+    final shards = [
+      for (final shard in _snapshot?.shards ?? const <CatalogSnapshotShard>[])
+        if (sourceIds.contains(shard.source) && seenShardKeys.add(shard.key))
+          shard,
+    ];
+    var parts = const <String>[];
+    if (shards.isNotEmpty) {
+      _selectingShards = true;
+      try {
+        final picked = await _pickCatalogShards(shards, only: only);
+        if (picked == null) return; // 用户取消：不跑同步，也不报错。
+        parts = picked;
+      } finally {
+        _selectingShards = false;
+      }
+      if (!mounted || epoch != widget.store.profileEpoch) return;
+      if (_snapshotAnyBusy) return;
+    }
     setState(() {
       if (only == null) {
         _snapshotBusy = true;
@@ -223,6 +266,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
       final result = await widget.repository.syncCatalogSnapshot(
         sources: sources,
         force: force,
+        parts: parts,
       );
       if (!mounted || epoch != widget.store.profileEpoch) return;
       if (result.changed) {
@@ -271,6 +315,164 @@ class _SourcesScreenState extends State<SourcesScreen> {
         });
       }
     }
+  }
+
+  /// 分片选择框：按站源分组、默认全选，返回勾选的 `source/partId` 列表
+  /// （保持索引里的顺序）；用户取消 / 按返回键时返回 null。
+  ///
+  /// 一片都不选时「确认同步」禁用 —— 契约里 `catalogParts` 为空表示
+  /// 全部，把"全不选"传成空列表会被原生当成全量同步，正好反了。
+  ///
+  /// 电视端靠 [CheckboxListTile] 本身的焦点（方向键逐行移动、确定键
+  /// 勾选），第一行 autofocus 让遥控器进框就有落点；底部合计与按钮
+  /// 固定在 actions 区，不随列表滚动。
+  Future<List<String>?> _pickCatalogShards(
+    List<CatalogSnapshotShard> shards, {
+    SourceSite? only,
+  }) {
+    final television = AppLayout.isTelevision(context);
+    // 按站源分组，组与组内都保持索引顺序。
+    final groups = <String, List<CatalogSnapshotShard>>{};
+    for (final shard in shards) {
+      groups.putIfAbsent(shard.source, () => []).add(shard);
+    }
+    final selected = {for (final shard in shards) shard.key};
+    return showDialog<List<String>>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          final colors = Theme.of(dialogContext).colorScheme;
+          var selectedCount = 0;
+          var selectedBytes = 0;
+          for (final shard in shards) {
+            if (!selected.contains(shard.key)) continue;
+            selectedCount++;
+            selectedBytes += shard.size;
+          }
+          final firstShardKey = shards.first.key;
+          return AlertDialog(
+            insetPadding: EdgeInsets.symmetric(
+              horizontal: television ? 72 : 24,
+              vertical: 24,
+            ),
+            title: Text(
+              only == null ? '选择要同步的分片' : '选择「${only.name}」要同步的分片',
+              style: TextStyle(
+                fontSize: television ? 22 : 18,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            // 宽度给满 560（窄屏会被 insetPadding 钳到屏宽），不然
+            // 内容多窄框就多窄，电视上只剩一窄条。
+            content: SizedBox(
+              width: 560,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  // 列表再长也不能把底部合计和按钮挤出屏幕：内容区封顶后
+                  // 内部滚动，actions 始终可见。
+                  maxHeight: MediaQuery.sizeOf(dialogContext).height * .62,
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final group in groups.entries) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(4, 10, 4, 2),
+                          child: Text(
+                            _sourceName(group.key),
+                            style: TextStyle(
+                              fontSize: television ? 17 : 15,
+                              fontWeight: FontWeight.w700,
+                              color: colors.primary,
+                            ),
+                          ),
+                        ),
+                        for (final shard in group.value)
+                          CheckboxListTile(
+                            key: ValueKey('catalog-shard-${shard.key}'),
+                            autofocus: shard.key == firstShardKey,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                            ),
+                            controlAffinity: ListTileControlAffinity.leading,
+                            value: selected.contains(shard.key),
+                            title: Text(
+                              shard.displayLabel,
+                              style: TextStyle(
+                                fontSize: television ? 17 : 15,
+                              ),
+                            ),
+                            subtitle: Text(
+                              '${shard.count} 条 · '
+                              '${catalogShardSizeLabel(shard.size)}'
+                              '${shard.downloaded ? ' · 已下载' : ''}',
+                              style: TextStyle(
+                                fontSize: television ? 14 : 13,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                            onChanged: (value) => setDialogState(() {
+                              if (value == true) {
+                                selected.add(shard.key);
+                              } else {
+                                selected.remove(shard.key);
+                              }
+                            }),
+                          ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            actionsAlignment: MainAxisAlignment.spaceBetween,
+            actionsPadding: EdgeInsets.fromLTRB(
+              16,
+              4,
+              16,
+              television ? 16 : 8,
+            ),
+            actions: [
+              Padding(
+                padding: const EdgeInsets.only(left: 8),
+                child: Text(
+                  '已选 $selectedCount 片 · '
+                  '合计 ${catalogShardSizeLabel(selectedBytes)}',
+                  key: const ValueKey('catalog-shards-total'),
+                  style: TextStyle(
+                    fontSize: television ? 16 : 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextButton(
+                    key: const ValueKey('cancel-catalog-shards'),
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: const Text('取消'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    key: const ValueKey('confirm-catalog-shards'),
+                    onPressed: selected.isEmpty
+                        ? null
+                        : () => Navigator.pop(dialogContext, [
+                            for (final shard in shards)
+                              if (selected.contains(shard.key)) shard.key,
+                          ]),
+                    child: const Text('确认同步'),
+                  ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   /// 一键更新全部站源（0.2.27：改为**自动续批**）。

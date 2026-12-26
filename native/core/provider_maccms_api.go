@@ -20,8 +20,9 @@ import (
 // 参数化站源 id / 名称 / 接口候选 / 允许分类集，厂长、ikun 等
 // 同类采集站后续只需加一份 profile。
 //
-// 森林资源（senlin）：纯成人向，黑洞默认不展示，只做在线目录、
-// 不进目录快照（总量约 26.9 万条，远超快照分片量级）。
+// 森林资源（senlin）：纯成人向，黑洞默认不展示；总量约 26.9 万条，
+// 与桃花/鲨鱼同为大库快照源，采集走 pagesize=100 + ac=detail
+// （目录行带分集地址与简介进快照，见 profile 的 catalogPageSize）。
 // 名称暗示未成年 / 非自愿的分类在 profile 层明确排除：不出现在
 // 筛选面板，目录与搜索结果按分类 id 后过滤，详情也拒绝。
 const (
@@ -81,7 +82,15 @@ type maccmsAPIProfile struct {
 	// 接口域名不可达、播放域名可达时，快照必须带分集地址，详情在线
 	// 失败时才能本地兜底起播。长番（魔都国产均 75 集）靠
 	// encodeMaccmsAPIPlayURL 紧凑编码控制体积；厂长那种大库仍不开。
+	// 森林/桃花/鲨鱼进大库快照后同开（单集为主，多集走紧凑编码），
+	// 且必须配 detailCatalog：ac=list 行不带 vod_play_url/vod_content，
+	// 只开本 flag 等于没开。
 	storeEpisodeURLs bool
+	// catalogPageSize：目录/搜索请求固定 pagesize（森林/桃花/鲨鱼=100，
+	// 2026-12-26 鲨鱼实测支持；大库全量采集页数从 ~1.5 万降到 ~3000）。
+	// 0 表示不带参数走站方默认（其余站不变：部分站 pagesize 过大异常；
+	// 搜索原有固定 100 的行为保留，见 fetchMaccmsAPICatalogPage）。
+	catalogPageSize int
 }
 
 func (p maccmsAPIProfile) titleAllowed(title string) bool {
@@ -219,7 +228,42 @@ var maccmsAPIMediaHostRewrites = map[string]map[string]string{
 	},
 }
 
+// rewriteShayuPlayHost 按鲨鱼 macrep 替换助手公告（2026-12-26 抓
+// www.shayuzy1.com/index.php/macrep.html，58 条）迁移旧播放域名：
+// 2603.sysl2026.com→2603.shayuv261209.com、cdn2.shayubf3.com→
+// cdn2.shayuv261209.com；2609.sysl2026.com 按路径日期月迁
+// 202610→2610、202611→2611。站方库已迁移，新行不带旧域；
+// 本地缓存/收藏/快照里的旧播放地址靠这里救活。巡检可抓 macrep
+// 页解析「旧→新」公告自动发现后续迁移（见 state 巡检说明）。
+func rewriteShayuPlayHost(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" {
+		return raw
+	}
+	switch strings.ToLower(parsed.Hostname()) {
+	case "2603.sysl2026.com":
+		parsed.Host = "2603.shayuv261209.com"
+	case "cdn2.shayubf3.com":
+		parsed.Host = "cdn2.shayuv261209.com"
+	case "2609.sysl2026.com":
+		switch {
+		case strings.HasPrefix(parsed.Path, "/202611"):
+			parsed.Host = "2611.sysl2026.com"
+		case strings.HasPrefix(parsed.Path, "/202610"):
+			parsed.Host = "2610.sysl2026.com"
+		default:
+			return raw
+		}
+	default:
+		return raw
+	}
+	return parsed.String()
+}
+
 func rewriteMaccmsAPIMediaHost(source, raw string) string {
+	if canonicalProviderSource(source) == sourceShayu {
+		raw = rewriteShayuPlayHost(raw)
+	}
 	rewrites := maccmsAPIMediaHostRewrites[canonicalProviderSource(source)]
 	if len(rewrites) == 0 || strings.TrimSpace(raw) == "" {
 		return raw
@@ -720,6 +764,9 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		},
 		categories: senlinCategories, timeFilter: true, yearFilter: true,
 		searchNoType: true, titleDeny: adultTitleDeny,
+		// 进大库快照：ac=detail 目录行带 vod_play_url/vod_content，
+		// pagesize=100 把全量采集压到约 2700 页（主排序口径）。
+		detailCatalog: true, storeEpisodeURLs: true, catalogPageSize: 100,
 	},
 	source155: {
 		source: source155, name: "155资源", siteBase: "https://155zy.com",
@@ -853,10 +900,10 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		},
 		categories: taohuaCategories, detailCatalog: true,
 		timeFilter: true, yearFilter: true, isendFilter: true, mergeAllCategories: true,
-		titleDeny: adultTitleDeny, storeEpisodeURLs: true,
+		titleDeny: adultTitleDeny, storeEpisodeURLs: true, catalogPageSize: 100,
 	},
 	source91MD: {
-		source: source91MD, name: "91麻豆", siteBase: "https://91md.me",
+		source: source91MD, name: "91麻豆", siteBase: "http://www.9191md.me",
 		apiPath: "/api.php/provide/vod/",
 		// 2026-12-26 实测：首页页脚+发布页 7000.me 公布域名中 10 个
 		// host 为真镜像（http/https 均直达 JSON 不跳转、total 一致）；
@@ -869,38 +916,47 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// hits/day/week/month 单调为站方口径热度；score 合成不展示；
 		// remarks 为时长 mm:ss。单集直链无拼接广告。进远端快照
 		// （白名单 20,836 条估算约 10MB，未超单文件上限）。
+		// 2026-12-26 用户大陆实测：仅 www.9191md.me 通且网页/播放
+		// 很快。复核机制：网页与 API 同 host 同 http 明文（首页
+		// 1.4s、详情 API 0.64s 服务器口径），https 本身坏（连接
+		// 中断无响应）；App 慢是池里 14 条死线（https/bt4 超时/
+		// 91cg/36717 重置）竞速拖累+记住死线路。池瘦身为实测活线
+		// 优先、反代第二、裸域与 91cg 垫底，bt4/https 全删。
 		builtins: []string{
-			"http://www.9191md.me", "http://91md.me", "http://www.91cg.pw",
-			"http://www.36717.info", "http://www.bt4.cc",
-			"https://www.9191md.me", "https://91md.me", "https://www.91cg.pw",
-			"https://www.36717.info", "https://www.bt4.cc",
-			"http://9191md.me", "http://91cg.pw", "http://36717.info",
-			"http://bt4.cc", "https://www.91md.me",
+			"http://www.9191md.me",
+			"https://pz.v88.qzz.io/?url={url}",
+			"http://9191md.me", "http://www.91cg.pw", "http://91md.me",
 		},
 		categories: md91Categories, detailCatalog: true,
 		timeFilter: true, titleDeny: adultTitleDeny, hideScore: true,
 		storeEpisodeURLs: true,
 	},
 	sourceShayu: {
-		source: sourceShayu, name: "鲨鱼资源", siteBase: "https://shayuapi.com",
+		source: sourceShayu, name: "鲨鱼资源", siteBase: "http://www.shayuzy1.com",
 		apiPath: "/api.php/provide/vod/",
 		// 2026-12-26 实测：官网帮助页只公布 shayuapi.com 与备用
 		// shayuzy.com，8 种组合全答 API 且 http 明文直达不跳转，
 		// http 优先、https 兜底；大陆顺序待用户实测。
-		// ac=list 带封面走 list；h 真；year/isend/area/lang 真但
-		// 覆盖约 2.3% 或语义假，不声明；by/order 全假。
+		// ac=list 带封面，但不带 vod_play_url/vod_content；进大库
+		// 快照后目录改走 ac=detail+pagesize=100（实测支持，全量约
+		// 2965 页），目录行带分集地址与简介。h 真；year/isend/area/
+		// lang 真但覆盖约 2.3% 或语义假，不声明；by/order 全假。
 		// wd 搜索 total 封顶 2000 且 wd+t/h 叠加假，搜索走全局
-		// wd+本地分类/时间过滤。总量 29.6 万在线-only 不进快照。
+		// wd+本地分类/时间过滤。
+		// 2026-12-26 用户大陆实测：仅 www.shayuzy1.com 通（旧池
+		// shayuapi/shayuzy 按 SNI 过滤全重置），反代比直连快。
+		// 池序：实测活线→反代→zy 编号别名→旧线垫底。
 		builtins: []string{
+			"http://www.shayuzy1.com",
+			"https://pz.v88.qzz.io/?url={url}",
+			"http://shayuzy1.com", "http://www.shayuzy2.com",
 			"http://shayuapi.com", "http://www.shayuzy.com",
-			"https://shayuapi.com", "https://www.shayuzy.com",
-			"http://www.shayuapi.com", "http://shayuzy.com",
-			"https://www.shayuapi.com", "https://shayuzy.com",
 		},
 		categories: shayuCategories,
 		timeFilter: true, titleDeny: adultTitleDeny,
 		hideScore: true, hideHits: true,
 		searchNoType: true, searchNoTime: true,
+		detailCatalog: true, storeEpisodeURLs: true, catalogPageSize: 100,
 	},
 }
 
@@ -1250,7 +1306,8 @@ func (p maccmsAPIProfile) dramaFromRow(row maccmsAPIRow) Drama {
 		firstPlay = chapters[0].VideoURL
 		// 目录走 ac=detail 的站（厂长/黑桃/奶香香）列表行自带 vod_play_url，
 		// 集数直接按分集数下发，不再等点进详情才从 1 变成真实集数。
-		if p.detailCatalog {
+		// storeEpisodeURLs 的站同理：PlayURL 存了多集，集数不能还报 1。
+		if p.detailCatalog || p.storeEpisodeURLs {
 			episodeCount = len(chapters)
 		}
 		if len(chapters) == 1 {
@@ -1287,6 +1344,22 @@ func (p maccmsAPIProfile) dramaFromRow(row maccmsAPIRow) Drama {
 		OnlineDate:    online,
 		ChannelName:   p.name,
 	}
+}
+
+// maccmsAPIHasMore 分页收尾判定，适配 pagesize=100 的大库源：
+// 站方 pagecount 已按实际 limit 重算（鲨鱼 total=296403、
+// limit=100 ⇒ pagecount=2965），有 pagecount 就以它为准；
+// 个别站 pagecount 缺失/为 0 时退回 total 与 limit 推算
+// （current*limit < total），limit 同样是站方回的实际每页条数，
+// 不能写死 20，否则 100/页时会多翻四倍空页或提前收尾。
+func maccmsAPIHasMore(payload maccmsAPIPage, page int) bool {
+	if payload.PageCount > 0 {
+		return int(payload.PageCount) > page
+	}
+	if payload.Total > 0 && payload.Limit > 0 {
+		return int64(page)*int64(payload.Limit) < int64(payload.Total)
+	}
+	return false
 }
 
 func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source string, page int, category, query string) ([]Drama, bool, error) {
@@ -1331,8 +1404,12 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 			ac = "detail"
 		}
 		values := url.Values{"ac": {ac}, "pg": {strconv.Itoa(current)}}
-		if query != "" {
-			// 155 搜索 pagesize<20 时 total 是假数，固定 100。
+		if profile.catalogPageSize > 0 {
+			// 森林/桃花/鲨鱼目录与搜索统一 pagesize=100。
+			values.Set("pagesize", strconv.Itoa(profile.catalogPageSize))
+		} else if query != "" {
+			// 其余站目录不带 pagesize（部分站过大异常）；搜索维持原有
+			// 固定 100（155 搜索 pagesize<20 时 total 是假数）。
 			values.Set("pagesize", "100")
 		}
 		if typeID != "" && !(query != "" && profile.searchNoType) {
@@ -1376,7 +1453,7 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 			seen[row.ID] = true
 			items = append(items, profile.dramaFromRow(row))
 		}
-		hasMore = int(payload.PageCount) > current
+		hasMore = maccmsAPIHasMore(payload, current)
 		// 「全部」过滤后一页可能只剩个位数（155 首屏实测 7 条），
 		// 继续向后翻补到一屏，避免看起来像没数据；分类页通常一页满。
 		if len(items) >= 20 || !hasMore || attempt > 0 && len(items) == before {
@@ -1397,6 +1474,9 @@ func (d *Downloader) fetchMaccmsAPIMergedAllPage(ctx context.Context, profile ma
 	for _, category := range profile.categories {
 		go func(typeID string) {
 			values := url.Values{"ac": {"detail"}, "pg": {strconv.Itoa(page)}, "t": {typeID}}
+			if profile.catalogPageSize > 0 {
+				values.Set("pagesize", strconv.Itoa(profile.catalogPageSize))
+			}
 			if filter.hours != "" {
 				values.Set("h", filter.hours)
 			}
@@ -1422,7 +1502,7 @@ func (d *Downloader) fetchMaccmsAPIMergedAllPage(ctx context.Context, profile ma
 			continue
 		}
 		succeeded++
-		if int(result.payload.PageCount) > page {
+		if maccmsAPIHasMore(result.payload, page) {
 			hasMore = true
 		}
 		for _, row := range result.payload.List {

@@ -31,8 +31,9 @@ func TestSenlinCatalogFiltersExcludedCategories(t *testing.T) {
 		if request.URL.Path != "/api.php/provide/vod/" {
 			t.Fatalf("意外请求 %s", request.URL.Path)
 		}
-		if request.URL.Query().Get("ac") != "list" {
-			t.Errorf("目录参数错误: %s", request.URL.RawQuery)
+		if request.URL.Query().Get("ac") != "detail" ||
+			request.URL.Query().Get("pagesize") != "100" {
+			t.Errorf("目录参数错误（应 ac=detail+pagesize=100）: %s", request.URL.RawQuery)
 		}
 		return sourceFixtureResponse(request, http.StatusOK, senlinPageFixture), nil
 	})
@@ -122,10 +123,17 @@ func TestSenlinRegistration(t *testing.T) {
 	if providerSourceForURL("https://slapibf.com/api.php/provide/vod/") != sourceSenlin {
 		t.Fatal("接口域名识别未注册")
 	}
+	previousBuild := buildAllSources
+	buildAllSources = "true"
+	defer func() { buildAllSources = previousBuild }()
+	found := false
 	for _, source := range CatalogSnapshotSources() {
 		if source == sourceSenlin {
-			t.Fatal("森林资源不应进目录快照")
+			found = true
 		}
+	}
+	if !found {
+		t.Fatal("森林资源应进目录快照")
 	}
 	profile, found := maccmsAPIProfileFor(sourceSenlin)
 	if !found || len(profile.categories) != 35 {
@@ -218,7 +226,7 @@ func TestNewMaccmsProfilesFilterAndDefaults(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].ID != "naixx:7" {
 		t.Fatalf("奶香香 suggest 过滤失败: %v %v", items, err)
 	}
-	// 快照源：厂长/155/奶香香按森林原则在线不进快照，只有黑桃进。
+	// 快照源：厂长/155/奶香香在线不进快照（森林/桃花/鲨鱼大库三源进）。
 	for _, source := range CatalogSnapshotSources() {
 		if source == source155 || source == sourceNaixx || source == sourceChangzhang {
 			t.Fatalf("%s 不应进快照", source)
@@ -893,9 +901,10 @@ func TestTaohuaProfileWhitelistCoverAndAds(t *testing.T) {
 		}
 	}
 	profile, _ := maccmsAPIProfileFor(sourceTaohua)
-	if found || !profile.storeEpisodeURLs || !isLongVideoSource(sourceTaohua) ||
-		!isBoundedCatalogSource(sourceTaohua) || snapshotBaseBucketExempt(sourceTaohua) {
-		t.Fatal("桃花应在线-only（不进快照/基础桶不豁免）、带分集、走长视频与有界缓存")
+	if !found || !profile.storeEpisodeURLs || !profile.detailCatalog ||
+		profile.catalogPageSize != 100 || !isLongVideoSource(sourceTaohua) ||
+		!isBoundedCatalogSource(sourceTaohua) || !snapshotBaseBucketExempt(sourceTaohua) {
+		t.Fatal("桃花应进快照+基础桶豁免、ac=detail 带分集、pagesize=100、走长视频与有界缓存")
 	}
 	// 封面回退链：24→25→26→23…，旧缓存地址同样生效，key 按路径归一。
 	addresses := coverDownloadAddresses(sourceTaohua, "https://thjpg24.cyou/upload/vod/x.png")
@@ -998,11 +1007,11 @@ func Test91MDAndShayuProfiles(t *testing.T) {
 	for _, source := range CatalogSnapshotSources() {
 		snapshot[source] = true
 	}
-	if !snapshot[source91MD] || snapshot[sourceShayu] ||
-		!snapshotBaseBucketExempt(source91MD) || snapshotBaseBucketExempt(sourceShayu) ||
+	if !snapshot[source91MD] || !snapshot[sourceShayu] ||
+		!snapshotBaseBucketExempt(source91MD) || !snapshotBaseBucketExempt(sourceShayu) ||
 		!isLongVideoSource(source91MD) || !isLongVideoSource(sourceShayu) ||
 		!isBoundedCatalogSource(source91MD) || !isBoundedCatalogSource(sourceShayu) {
-		t.Fatal("91麻豆应进快照+基础桶豁免，鲨鱼在线-only，两源均长视频+有界缓存")
+		t.Fatal("91麻豆与鲨鱼均应进快照+基础桶豁免、长视频+有界缓存")
 	}
 	// 假指标抑制：91麻豆保留 hits 隐藏 score，鲨鱼两者全隐藏。
 	mdProfile, _ := maccmsAPIProfileFor(source91MD)
@@ -1102,5 +1111,147 @@ func Test91MDAndShayuProfiles(t *testing.T) {
 		!maccmsFallbackAllowed(source91MD, nativeDrama{Title: "示例", Category: "麻豆视频"}) ||
 		maccmsFallbackAllowed(sourceShayu, nativeDrama{Title: "示例", Category: "隐藏类"}) {
 		t.Fatal("91麻豆/鲨鱼兜底分类复检错误")
+	}
+}
+
+func TestShayuMacrepPlayHostRewrite(t *testing.T) {
+	cases := map[string]string{
+		"https://2603.sysl2026.com/20261201/x/index.m3u8": "https://2603.shayuv261209.com/20261201/x/index.m3u8",
+		"https://cdn2.shayubf3.com/x/index.m3u8":          "https://cdn2.shayuv261209.com/x/index.m3u8",
+		"https://2609.sysl2026.com/20261127/x/index.m3u8": "https://2611.sysl2026.com/20261127/x/index.m3u8",
+		"https://2609.sysl2026.com/20261030/x/index.m3u8": "https://2610.sysl2026.com/20261030/x/index.m3u8",
+		"https://2612.sysl2026.com/20261201/x/index.m3u8": "https://2612.sysl2026.com/20261201/x/index.m3u8",
+	}
+	for in, want := range cases {
+		if got := rewriteMaccmsAPIMediaHost(sourceShayu, in); got != want {
+			t.Fatalf("rewrite %s = %s, want %s", in, got, want)
+		}
+	}
+	if canonicalProviderSource("www.shayuzy1.com") != sourceShayu {
+		t.Fatal("shayuzy1 alias not recognized")
+	}
+}
+
+// 大库三源（森林/桃花/鲨鱼）采集改造：pagesize=100 + ac=detail +
+// storeEpisodeURLs，目录行带分集地址与简介（vod_content→Desc）进快照；
+// 其余 MacCMS 源目录不带 pagesize、搜索维持原有固定 100。
+func TestMaccmsBigSourcesPageSizeDetailAndSnapshot(t *testing.T) {
+	for _, source := range []string{sourceSenlin, sourceTaohua, sourceShayu} {
+		profile, found := maccmsAPIProfileFor(source)
+		if !found || profile.catalogPageSize != 100 ||
+			!profile.detailCatalog || !profile.storeEpisodeURLs {
+			t.Fatalf("%s 应 pagesize=100+ac=detail+带分集: %+v", source, profile)
+		}
+	}
+	for _, source := range []string{source155, sourceNaixx, sourceChangzhang,
+		sourceHeitao, sourceModu, sourceModuR18, source91MD} {
+		profile, _ := maccmsAPIProfileFor(source)
+		if profile.catalogPageSize != 0 {
+			t.Fatalf("%s 目录不应带 pagesize: %d", source, profile.catalogPageSize)
+		}
+	}
+	previousBuild := buildAllSources
+	buildAllSources = "true"
+	defer func() { buildAllSources = previousBuild }()
+	snapshot := map[string]bool{}
+	for _, source := range CatalogSnapshotSources() {
+		snapshot[source] = true
+	}
+	for _, source := range []string{sourceSenlin, sourceTaohua, sourceShayu} {
+		if !snapshot[source] {
+			t.Fatalf("%s 应注册进 CatalogSnapshotSources", source)
+		}
+	}
+
+	// 森林目录：ac=detail+pagesize=100，单集地址与简介保留在目录行。
+	downloader := senlinFixture(t, []string{"https://api.senlin.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		query := request.URL.Query()
+		if query.Get("ac") != "detail" || query.Get("pagesize") != "100" {
+			t.Errorf("森林目录参数错误: %s", request.URL.RawQuery)
+		}
+		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"limit":100,"total":1,"list":[
+		 {"vod_id":101,"vod_name":"示例视频甲","type_id":22,"type_name":"国产色情","vod_pic":"https://img.test/a.jpg","vod_content":"示例简介","vod_play_url":"在线播放$https://cdn.test/a/index.m3u8"}]}`), nil
+	})
+	items, more, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceSenlin, 1, "22", "")
+	if err != nil || more || len(items) != 1 {
+		t.Fatalf("森林目录失败: %v more=%v err=%v", items, more, err)
+	}
+	if items[0].Desc != "示例简介" || items[0].PlayURL != "https://cdn.test/a/index.m3u8" {
+		t.Fatalf("森林目录行应带简介与分集地址: %+v", items[0])
+	}
+
+	// 鲨鱼搜索：pagesize=100 且不下发 t/h；多集行 PlayURL 存全部分集。
+	downloader = senlinFixture(t, []string{"https://api.shayu.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		query := request.URL.Query()
+		if query.Get("ac") != "detail" || query.Get("pagesize") != "100" ||
+			query.Get("t") != "" || query.Get("h") != "" {
+			t.Errorf("鲨鱼搜索参数错误: %s", request.URL.RawQuery)
+		}
+		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"limit":100,"total":1,"list":[
+		 {"vod_id":"21","vod_name":"示例国产","type_id":"1","type_name":"国产情色","vod_content":"鲨鱼简介","vod_play_url":"第1集$https://cdn.test/1.m3u8#第2集$https://cdn.test/2.m3u8"}]}`), nil
+	})
+	items, _, err = downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceShayu, 1, "", "示例")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("鲨鱼搜索失败: %v %v", items, err)
+	}
+	if items[0].Desc != "鲨鱼简介" ||
+		!strings.Contains(items[0].PlayURL, "https://cdn.test/1.m3u8") ||
+		!strings.Contains(items[0].PlayURL, "https://cdn.test/2.m3u8") ||
+		items[0].EpisodeCount != 2 {
+		t.Fatalf("鲨鱼目录行应带简介与全部分集: %+v", items[0])
+	}
+
+	// 桃花「全部」逐类合并：每类请求同样 ac=detail+pagesize=100。
+	downloader = senlinFixture(t, []string{"https://api.taohua.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		query := request.URL.Query()
+		if query.Get("ac") != "detail" || query.Get("pagesize") != "100" || query.Get("t") == "" {
+			t.Errorf("桃花合并参数错误: %s", request.URL.RawQuery)
+		}
+		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"limit":100,"total":0,"list":[]}`), nil
+	})
+	if _, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceTaohua, 1, "", ""); err != nil {
+		t.Fatalf("桃花合并目录失败: %v", err)
+	}
+
+	// 其余源不变：厂长目录不带 pagesize，155 搜索仍固定 100。
+	downloader = senlinFixture(t, []string{"https://api.cz.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		if request.URL.Query().Get("pagesize") != "" {
+			t.Errorf("厂长目录不应带 pagesize: %s", request.URL.RawQuery)
+		}
+		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":1,"list":[
+		 {"vod_id":9,"vod_name":"示例短剧","type_id":5,"type_name":"短剧"}]}`), nil
+	})
+	if _, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceChangzhang, 1, "", ""); err != nil {
+		t.Fatalf("厂长目录失败: %v", err)
+	}
+	downloader = senlinFixture(t, []string{"https://api.155.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		if request.URL.Query().Get("pagesize") != "100" {
+			t.Errorf("155 搜索应维持 pagesize=100: %s", request.URL.RawQuery)
+		}
+		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":1,"list":[
+		 {"vod_id":1,"vod_name":"示例甲","type_id":38,"type_name":"女优明星"}]}`), nil
+	})
+	if _, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), source155, 1, "", "示例"); err != nil {
+		t.Fatalf("155 搜索失败: %v", err)
+	}
+}
+
+func TestMaccmsAPIHasMorePageSize100(t *testing.T) {
+	// 鲨鱼口径：total=296403、limit=100 ⇒ pagecount=2965。
+	page := maccmsAPIPage{PageCount: 2965, Limit: 100, Total: 296403}
+	if !maccmsAPIHasMore(page, 2964) || maccmsAPIHasMore(page, 2965) {
+		t.Fatal("pagecount 判定应适配 100/页")
+	}
+	// pagecount 缺失时按 total/limit 推算，不能写死 20/页。
+	page = maccmsAPIPage{Limit: 100, Total: 296403}
+	if !maccmsAPIHasMore(page, 2964) || maccmsAPIHasMore(page, 2965) {
+		t.Fatal("total/limit 兜底判定应适配 100/页")
+	}
+	page = maccmsAPIPage{Limit: 20, Total: 50}
+	if !maccmsAPIHasMore(page, 2) || maccmsAPIHasMore(page, 3) {
+		t.Fatal("total/limit 兜底判定应适配 20/页")
+	}
+	if maccmsAPIHasMore(maccmsAPIPage{}, 1) {
+		t.Fatal("无分页信息应判定到底")
 	}
 }

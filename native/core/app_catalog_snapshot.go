@@ -1,6 +1,8 @@
 package core
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -57,16 +59,29 @@ const (
 	catalogSnapshotIndexTimeout = 15 * time.Second
 	// 整轮同步超时。十几个站源、大的单个十几 MB，逐个下载；这个动作是用户
 	// 手动点的，慢一点可以接受，但要给足预算，别让最后一个站源永远轮不到。
-	catalogSnapshotTotalTimeout = 400 * time.Second
+	catalogSnapshotTotalTimeout = 1200 * time.Second
 
-	catalogSnapshotMaxIndex  = 256 << 10
-	catalogSnapshotMaxFile   = 24 << 20
+	catalogSnapshotMaxIndex = 1 << 20
+	catalogSnapshotMaxFile  = 24 << 20
+	// 分片单片压缩后目标 5-10MB，下载上限留余量。
+	catalogSnapshotMaxPart   = 16 << 20
 	catalogSnapshotMaxBytes  = catalogSnapshotMaxFile + 64
 	catalogSnapshotStateName = "catalog-snapshot.json"
 
 	// 密钥材料。与 `scripts/build_catalog_snapshot.py` 里的 SECRET 必须一致。
 	catalogSnapshotSecret = "zhenguojianTV/catalog-snapshot/v1"
 )
+
+type catalogSnapshotPart struct {
+	ID       string `json:"id"`
+	Label    string `json:"label,omitempty"`
+	File     string `json:"file"`
+	Shard    string `json:"shard,omitempty"`
+	SHA256   string `json:"sha256"`
+	Count    int    `json:"count"`
+	Size     int64  `json:"size,omitempty"`
+	Encoding string `json:"encoding,omitempty"`
+}
 
 type catalogSnapshotAsset struct {
 	File string `json:"file"`
@@ -75,6 +90,11 @@ type catalogSnapshotAsset struct {
 	Shard  string `json:"shard,omitempty"`
 	SHA256 string `json:"sha256"`
 	Count  int    `json:"count"`
+	// 全站分片（index v2）：大源 File 留空、Parts 为分片清单，旧客户端
+	// 见 File 空直接跳过该源不崩；新客户端按用户勾选下载分片。
+	Size     int64                 `json:"size,omitempty"`
+	Encoding string                `json:"encoding,omitempty"`
+	Parts    []catalogSnapshotPart `json:"parts,omitempty"`
 }
 
 type catalogSnapshotIndex struct {
@@ -87,6 +107,8 @@ type catalogSnapshotIndex struct {
 type catalogSnapshotPayload struct {
 	Source      string        `json:"source"`
 	GeneratedAt string        `json:"generatedAt"`
+	Part        string        `json:"part,omitempty"`
+	Label       string        `json:"label,omitempty"`
 	Items       []nativeDrama `json:"items"`
 }
 
@@ -98,6 +120,9 @@ type catalogSnapshotState struct {
 	// Assets 记录每个站源已灌文件的 sha256：新版 index 里 sha 没变的站源
 	// 不必重下；老状态文件没有这个字段，首次同步后补齐。
 	Assets map[string]string `json:"assets,omitempty"`
+	// Parts 记录已下载分片 "source/partId" -> sha256，用户勾选子集时
+	// 只下选中的，未选分片不进本地剧库。
+	Parts map[string]string `json:"parts,omitempty"`
 }
 
 // nativeCatalogSnapshotSyncResult 是一轮同步的结果（失败必须显形，不能再
@@ -237,16 +262,26 @@ func (engine *nativeEngine) downloadClient() *http.Client {
 //	AppliedGeneratedAt 本机已经灌过的那一版（与 GeneratedAt 相同即"已是最新"）
 //	Counts             各站源在快照里的条数，按这份构建可用的站源过滤过
 type nativeCatalogSnapshotInfo struct {
-	GeneratedAt        string         `json:"generatedAt"`
-	AppliedAt          string         `json:"appliedAt"`
-	AppliedGeneratedAt string         `json:"appliedGeneratedAt"`
-	Counts             map[string]int `json:"counts"`
-	Sources            []string       `json:"sources"`
+	GeneratedAt        string                     `json:"generatedAt"`
+	AppliedAt          string                     `json:"appliedAt"`
+	AppliedGeneratedAt string                     `json:"appliedGeneratedAt"`
+	Counts             map[string]int             `json:"counts"`
+	Sources            []string                   `json:"sources"`
+	Shards             []catalogSnapshotShardInfo `json:"shards,omitempty"`
 	// Route 是这份 index 实际来自哪条线路（多线路取最新时记录）。
 	Route string `json:"route,omitempty"`
 }
 
 // nativeCatalogSnapshotInfo 读远端索引，返回给站源管理页做提示。
+type catalogSnapshotShardInfo struct {
+	Source     string `json:"source"`
+	PartID     string `json:"partId"`
+	Label      string `json:"label"`
+	Count      int    `json:"count"`
+	Size       int64  `json:"size"`
+	Downloaded bool   `json:"downloaded"`
+}
+
 func (engine *nativeEngine) nativeCatalogSnapshotInfo(ctx context.Context) (nativeCatalogSnapshotInfo, error) {
 	// 索引本身只有几 KB，但 jsDelivr 冷启动偶尔要等十几秒；两次镜像尝试
 	// 各 20 秒，这里给 45 秒总预算（Dart 侧 `_call` 给 55 秒）。
@@ -274,7 +309,28 @@ func (engine *nativeEngine) nativeCatalogSnapshotInfo(ctx context.Context) (nati
 	}
 	sort.Strings(sources)
 	applied := engine.loadCatalogSnapshotState()
+	var shards []catalogSnapshotShardInfo
+	for source, asset := range index.Sources {
+		source = canonicalProviderSource(source)
+		if source == "" || !nativeSourceAvailable(source) {
+			continue
+		}
+		for _, part := range asset.Parts {
+			shards = append(shards, catalogSnapshotShardInfo{
+				Source: source, PartID: part.ID, Label: part.Label,
+				Count: part.Count, Size: part.Size,
+				Downloaded: part.SHA256 != "" && strings.EqualFold(applied.Parts[source+"/"+part.ID], part.SHA256),
+			})
+		}
+	}
+	sort.Slice(shards, func(i, j int) bool {
+		if shards[i].Source != shards[j].Source {
+			return shards[i].Source < shards[j].Source
+		}
+		return shards[i].PartID < shards[j].PartID
+	})
 	info := nativeCatalogSnapshotInfo{
+		Shards:             shards,
 		GeneratedAt:        index.GeneratedAt,
 		AppliedGeneratedAt: applied.GeneratedAt,
 		Counts:             counts,
@@ -329,11 +385,17 @@ func CatalogSnapshotSources() []string {
 		// 普通源快照绝不含里番（采集白名单 + 灌库复检双挡）。
 		sourceModu,
 		sourceModuR18,
-		// 桃花 129,734 条快照估算 100MB+ 超单文件上限，照森林例
-		// 在线目录+有界 LRU，不进快照。鲨鱼 29.6 万条同理在线-only。
 		// 91麻豆白名单 20,836 条估算约 10MB，进远端采集，
 		// 快照供冷启动剧库、离线回退与播放量榜全库口径。
 		source91MD,
+		// 森林/桃花/鲨鱼大库三源进远端采集：pagesize=100 +
+		// ac=detail 目录行带分集地址与简介（storeEpisodeURLs），
+		// catalogdump 全量时自动放宽翻页上限并分类并发枚举；
+		// 在线筛选仍走接口参数，快照供冷启动/离线兜底/本地搜索池。
+		// 排除分类与标题边界靠采集白名单 + 灌库复检双挡。
+		sourceSenlin,
+		sourceTaohua,
+		sourceShayu,
 		sourceGiri,
 	}
 	sources := make([]string, 0, len(candidates))
@@ -548,7 +610,17 @@ func (engine *nativeEngine) fetchCatalogSnapshotIndexes(ctx context.Context) (ca
 // 续传、stall 判死、整文件 sha256 校验（不符整文件换线，见引擎文件头
 // 的版本错配说明）。解密/解析失败同样换线重试（index 无 sha 时的兜底），
 // 全部失败返回逐线路汇总的首因。
+func (engine *nativeEngine) fetchCatalogSnapshotPart(ctx context.Context, part catalogSnapshotPart, prefer string, onProgress func(downloaded, total int64)) (catalogSnapshotPayload, error) {
+	return engine.fetchCatalogSnapshotAsset(ctx, catalogSnapshotAsset{
+		File: part.File, Shard: part.Shard, SHA256: part.SHA256, Count: part.Count,
+	}, catalogSnapshotMaxPart, prefer, onProgress)
+}
+
 func (engine *nativeEngine) fetchCatalogSnapshotPayload(ctx context.Context, asset catalogSnapshotAsset, prefer string, onProgress func(downloaded, total int64)) (catalogSnapshotPayload, error) {
+	return engine.fetchCatalogSnapshotAsset(ctx, asset, catalogSnapshotMaxFile, prefer, onProgress)
+}
+
+func (engine *nativeEngine) fetchCatalogSnapshotAsset(ctx context.Context, asset catalogSnapshotAsset, maxBytes int64, prefer string, onProgress func(downloaded, total int64)) (catalogSnapshotPayload, error) {
 	ordered := orderedCatalogSnapshotRoutes(prefer)
 	routes := make([]downloadRoute, 0, len(ordered))
 	for _, route := range ordered {
@@ -558,7 +630,7 @@ func (engine *nativeEngine) fetchCatalogSnapshotPayload(ctx context.Context, ass
 	var failures []error
 	for len(exclude) < len(routes) {
 		result, err := engine.downloadEngine().download(ctx, engine.downloadClient(), routes, downloadOptions{
-			MaxBytes:       catalogSnapshotMaxFile,
+			MaxBytes:       maxBytes,
 			ExpectedSHA256: asset.SHA256,
 			Workers:        catalogSnapshotChunkWorkers,
 			Headers:        map[string]string{"User-Agent": userAgent, "Accept": "application/json, */*"},
@@ -570,6 +642,9 @@ func (engine *nativeEngine) fetchCatalogSnapshotPayload(ctx context.Context, ass
 			break
 		}
 		plain, err := decryptCatalogSnapshot(result.Data)
+		if err == nil {
+			plain, err = gunzipCatalogSnapshot(plain)
+		}
 		if err == nil {
 			var payload catalogSnapshotPayload
 			if err = json.Unmarshal(plain, &payload); err != nil {
@@ -646,6 +721,24 @@ func decryptCatalogSnapshot(data []byte) ([]byte, error) {
 	return plain, nil
 }
 
+// gunzipCatalogSnapshot 分片 payload 先 gzip 再加密；旧单文件明文 JSON
+// 无 gzip 魔数原样返回，兼容旧快照。
+func gunzipCatalogSnapshot(data []byte) ([]byte, error) {
+	if len(data) < 2 || data[0] != 0x1f || data[1] != 0x8b {
+		return data, nil
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, errors.New("剧集快照解压失败")
+	}
+	defer reader.Close()
+	plain, err := io.ReadAll(io.LimitReader(reader, 256<<20))
+	if err != nil {
+		return nil, errors.New("剧集快照解压失败")
+	}
+	return plain, nil
+}
+
 // nativeSyncCatalogSnapshot 同步一次剧集快照（0.8.19）。
 //
 // [allowed] 是调用方（Dart 首页）当前启用的站源：只下载用户真的会看到的那些。
@@ -680,6 +773,11 @@ func (engine *nativeEngine) catalogSnapshotBucketHealthy(source string, asset ca
 // （含总预算超时，不再吞掉）、最新版分片全线路失败时用次新版 index
 // 的 asset 回退重试。
 func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []string, force bool) (nativeCatalogSnapshotSyncResult, error) {
+	return engine.syncCatalogSnapshotParts(ctx, allowed, force, nil)
+}
+
+// selectedParts 为用户勾选分片 "source/partId"；空表示全部分片。
+func (engine *nativeEngine) syncCatalogSnapshotParts(ctx context.Context, allowed []string, force bool, selectedParts []string) (nativeCatalogSnapshotSyncResult, error) {
 	if !engine.snapshotProgress.running.CompareAndSwap(false, true) {
 		return nativeCatalogSnapshotSyncResult{}, errors.New("剧集快照正在同步中")
 	}
@@ -736,6 +834,14 @@ func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []s
 	for source, sha := range applied.Assets {
 		appliedAssets[source] = sha
 	}
+	appliedParts := make(map[string]string, len(applied.Parts))
+	for key, sha := range applied.Parts {
+		appliedParts[key] = sha
+	}
+	selected := make(map[string]bool, len(selectedParts))
+	for _, key := range selectedParts {
+		selected[strings.TrimSpace(key)] = true
+	}
 
 	// 次新版回退 asset 表：次新版不旧于本机已灌版、且与最新版 asset
 	// 不同、且本机还没灌过这份次新 asset（或桶不健康）时才回退，
@@ -762,11 +868,28 @@ func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []s
 	type syncJob struct {
 		source string
 		asset  catalogSnapshotAsset
+		part   *catalogSnapshotPart
 	}
 	var jobs []syncJob
 	skipped := 0
 	for _, source := range wanted {
 		asset := assets[source]
+		if len(asset.Parts) > 0 {
+			for index := range asset.Parts {
+				part := asset.Parts[index]
+				key := source + "/" + part.ID
+				if len(selected) > 0 && !selected[key] {
+					continue
+				}
+				if !force && part.SHA256 != "" && strings.EqualFold(appliedParts[key], part.SHA256) {
+					skipped++
+					continue
+				}
+				partCopy := part
+				jobs = append(jobs, syncJob{source: source, asset: asset, part: &partCopy})
+			}
+			continue
+		}
 		if asset.File == "" {
 			continue
 		}
@@ -798,6 +921,7 @@ func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []s
 	type syncOutcome struct {
 		source   string
 		asset    catalogSnapshotAsset
+		part     *catalogSnapshotPart
 		fallback bool
 		err      error
 	}
@@ -813,7 +937,7 @@ func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []s
 		go func() {
 			defer group.Done()
 			for job := range jobQueue {
-				outcome := syncOutcome{source: job.source, asset: job.asset}
+				outcome := syncOutcome{source: job.source, asset: job.asset, part: job.part}
 				if err := ctx.Err(); err != nil {
 					// 总预算超时也要记首因，不能让没轮到的站源无声消失。
 					outcome.err = fmt.Errorf("同步总预算超时，未能下载：%w", err)
@@ -821,8 +945,12 @@ func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []s
 					outcomes <- outcome
 					continue
 				}
+				progressKey := job.source
+				if job.part != nil {
+					progressKey = job.source + "/" + job.part.ID
+				}
 				onProgress := func(downloaded, total int64) {
-					engine.snapshotProgress.addBytes(job.source, downloaded, total)
+					engine.snapshotProgress.addBytes(progressKey, downloaded, total)
 				}
 				tryAsset := func(asset catalogSnapshotAsset, prefer string) error {
 					payload, err := engine.fetchCatalogSnapshotPayload(ctx, asset, prefer, onProgress)
@@ -831,8 +959,16 @@ func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []s
 					}
 					return engine.applyCatalogSnapshotPayload(job.source, payload)
 				}
-				outcome.err = tryAsset(job.asset, route)
-				if outcome.err != nil {
+				if job.part != nil {
+					payload, err := engine.fetchCatalogSnapshotPart(ctx, *job.part, route, onProgress)
+					if err == nil {
+						err = engine.applyCatalogSnapshotPart(job.source, payload)
+					}
+					outcome.err = err
+				} else {
+					outcome.err = tryAsset(job.asset, route)
+				}
+				if outcome.err != nil && job.part == nil {
 					if fallbackAsset, ok := fallbackAssets[job.source]; ok && ctx.Err() == nil {
 						if fallbackErr := tryAsset(fallbackAsset, indexes.secondRoute); fallbackErr == nil {
 							outcome.asset = fallbackAsset
@@ -855,16 +991,18 @@ func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []s
 	close(jobQueue)
 	group.Wait()
 	close(outcomes)
-	bySource := make(map[string]syncOutcome, len(jobs))
+	var outcomeList []syncOutcome
 	for outcome := range outcomes {
-		bySource[outcome.source] = outcome
+		outcomeList = append(outcomeList, outcome)
 	}
 	// 按 wanted 顺序汇总，结果确定；失败逐站源记首因。
 	var firstErr error
-	for _, job := range jobs {
-		outcome := bySource[job.source]
+	for _, outcome := range outcomeList {
+		job := syncJob{source: outcome.source, asset: outcome.asset, part: outcome.part}
 		if outcome.err != nil {
-			result.Failed = append(result.Failed, job.source)
+			if !containsSource(result.Failed, job.source) {
+				result.Failed = append(result.Failed, job.source)
+			}
 			if result.Failures == nil {
 				result.Failures = map[string]string{}
 			}
@@ -874,11 +1012,17 @@ func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []s
 			}
 			continue
 		}
-		result.Updated = append(result.Updated, job.source)
+		if !containsSource(result.Updated, job.source) {
+			result.Updated = append(result.Updated, job.source)
+		}
 		if outcome.fallback {
 			result.Fallback = append(result.Fallback, job.source)
 		}
-		appliedAssets[job.source] = outcome.asset.SHA256
+		if job.part != nil {
+			appliedParts[job.source+"/"+job.part.ID] = job.part.SHA256
+		} else {
+			appliedAssets[job.source] = outcome.asset.SHA256
+		}
 		if !containsSource(seeded, job.source) {
 			seeded = append(seeded, job.source)
 		}
@@ -917,6 +1061,7 @@ func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []s
 			AppliedAt:   time.Now(),
 			Sources:     seeded,
 			Assets:      appliedAssets,
+			Parts:       appliedParts,
 		})
 	}
 	if writeErr != nil {
@@ -977,7 +1122,15 @@ func (engine *nativeEngine) seedCatalogSnapshot(ctx context.Context, source stri
 
 // applyCatalogSnapshotPayload 把一份已下载校验的 payload 灌进内存剧库，
 // **不落盘**（整轮同步结束统一 writeCatalogDiskLocked 一次）。
+func (engine *nativeEngine) applyCatalogSnapshotPart(source string, payload catalogSnapshotPayload) error {
+	return engine.applyCatalogSnapshotPayloadMode(source, payload, true)
+}
+
 func (engine *nativeEngine) applyCatalogSnapshotPayload(source string, payload catalogSnapshotPayload) error {
+	return engine.applyCatalogSnapshotPayloadMode(source, payload, false)
+}
+
+func (engine *nativeEngine) applyCatalogSnapshotPayloadMode(source string, payload catalogSnapshotPayload, partial bool) error {
 	items := make([]nativeDrama, 0, len(payload.Items))
 	mismatched, invalid := 0, 0
 	for _, item := range payload.Items {
@@ -1016,7 +1169,7 @@ func (engine *nativeEngine) applyCatalogSnapshotPayload(source string, payload c
 		// 分类名再挡一道——普通源快照混进里番/伦理、里番快照混进普通番
 		// 或标题边界词，都不许灌进桶（本地搜索池与详情兜底都读这个桶，
 		// 串了就等于隔离失效）。分类名为空的旧条目不误杀，靠采集白名单。
-		if (source == sourceModu || source == sourceModuR18 || source == sourceTaohua || source == source91MD || source == sourceShayu) &&
+		if (source == sourceModu || source == sourceModuR18 || source == sourceSenlin || source == sourceTaohua || source == source91MD || source == sourceShayu) &&
 			!maccmsFallbackAllowed(source, item) {
 			mismatched++
 			continue
@@ -1046,17 +1199,22 @@ func (engine *nativeEngine) applyCatalogSnapshotPayload(source string, payload c
 	// 没有的条目（已下架残留，如 51 旧快照的 89% 死条目）必须清掉，
 	// 不能并集合并越积越多。仍在快照里的条目保留本地补齐字段（封面/
 	// 简介/集数回落）；收藏与历史是独立存储、按 id 引用，不受影响。
-	keep := make(map[string]bool, len(items))
-	for _, item := range items {
-		keep[item.ID] = true
-	}
-	local := make([]nativeDrama, 0, len(items))
-	for _, item := range engine.catalogs[source] {
-		if keep[item.ID] {
-			local = append(local, item)
+	if partial {
+		// 分片子集：只合并本片，不清其他分片/在线条目。
+		engine.catalogs[source] = mergeNativeCatalog(engine.catalogs[source], items)
+	} else {
+		keep := make(map[string]bool, len(items))
+		for _, item := range items {
+			keep[item.ID] = true
 		}
+		local := make([]nativeDrama, 0, len(items))
+		for _, item := range engine.catalogs[source] {
+			if keep[item.ID] {
+				local = append(local, item)
+			}
+		}
+		engine.catalogs[source] = mergeNativeCatalog(local, items)
 	}
-	engine.catalogs[source] = mergeNativeCatalog(local, items)
 	state := engine.catalogStates[source]
 	state.Page = max(1, state.Page)
 	state.HasMore = true

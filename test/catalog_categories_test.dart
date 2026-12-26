@@ -375,7 +375,14 @@ void main() {
     },
   );
 
-  test('senlin filtering is online, never local-cache categories', () async {
+  // 森林 / 桃花 / 鲨鱼改走分片快照缓存后本地优先筛选：本地分类可以
+  // 出现在筛选里、本地条目可补充分类结果，后台刷新由原生 / auto
+  // updater 负责。菜单分类 + 关键词搜索仍走在线接口，搜索结果不混
+  // 本地条目（这三站都有在线搜索能力）。
+  test('senlin filtering is local-first after shard caching', () async {
+    for (final id in ['senlin', 'taohua', 'shayu']) {
+      expect(onlineFilterSources, isNot(contains(id)), reason: '$id 本地优先');
+    }
     final repository = CategoryRepository();
     repository.cachedPages['senlin'] = CatalogPage(const [
       Drama(
@@ -390,8 +397,10 @@ void main() {
     await browser.loadCategories(group);
     expect(
       browser.categories(group).map((category) => category.name),
-      isNot(contains('本地伪分类')),
+      contains('本地伪分类'),
     );
+    final local = await browser.load(group, category: 'local:本地伪分类');
+    expect(local.items.map((drama) => drama.id), contains('senlin:old1'));
     final page = await browser.load(
       group,
       category: 'category:示例分类',
@@ -401,7 +410,7 @@ void main() {
     expect(page.items.map((drama) => drama.id), isNot(contains('senlin:old1')));
   });
 
-  test('2048 filtering can use local cache, senlin filtering cannot', () async {
+  test('2048 filtering can use local cache', () async {
     final repository = CategoryRepository();
     repository.cachedPages['2048ai'] = CatalogPage(const [
       Drama(

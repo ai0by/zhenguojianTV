@@ -1,10 +1,13 @@
 import contextlib
+import gzip
 import hashlib
 import io
 import json
+import random
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 try:  # 加密依赖不是所有环境都有，缺了就让用例跳过而不是红一片。
     import cryptography  # noqa: F401
@@ -13,10 +16,13 @@ try:  # 加密依赖不是所有环境都有，缺了就让用例跳过而不是
 except ImportError:  # pragma: no cover - 环境相关
     HAVE_CRYPTO = False
 
+import build_catalog_snapshot as snapshot_module
 from build_catalog_snapshot import (
     ALGORITHM,
     NONCE_SIZE,
+    PART_MAX_BYTES,
     SECRET,
+    assign_shards,
     build,
     decrypt,
     dedupe_items,
@@ -79,7 +85,7 @@ class CatalogSnapshotBuildTests(unittest.TestCase):
                 [{'id': 'hongguo:1', 'title': '甲'}, {'id': '', 'title': '脏数据'}],
             )
             index = build(incoming, output)
-            self.assertEqual(index['version'], 1)
+            self.assertEqual(index['version'], 2)
             self.assertEqual(index['algorithm'], ALGORITHM)
             # generatedAt 由脚本自己生成（不再取 dump 里的时间戳 —— 那个每轮都变，
             # 会让"内容没变就不发新版"失效）。
@@ -548,6 +554,241 @@ class CatalogSnapshotBuildTests(unittest.TestCase):
             index = build(fourth, output, merge=True)
             self.assertTrue(index['sources']['wangguo'].get('truncated'))
             self.assertEqual(index['sources']['wangguo']['count'], 2)
+
+
+@unittest.skipUnless(HAVE_CRYPTO, '缺少 cryptography')
+class CatalogSnapshotPartedTests(unittest.TestCase):
+    """index version=2 大源分片 + gzip（小源旧单文件格式不变）。"""
+
+    def _dump(self, directory: Path, source: str, items: list[dict]) -> None:
+        payload = {'source': source, 'generatedAt': '2026-12-26T00:00:00Z', 'items': items}
+        (directory / f'{source}.json').write_text(
+            json.dumps(payload, ensure_ascii=False), encoding='utf-8'
+        )
+
+    def _read_part(self, output: Path, part: dict) -> dict:
+        blob = (output / part['file']).read_bytes()
+        self.assertEqual(hashlib.sha256(blob).hexdigest(), part['sha256'])
+        self.assertEqual(len(blob), part['size'])
+        gzipped = decrypt(blob)
+        self.assertEqual(gzipped[:2], b'\x1f\x8b')
+        self.assertEqual(gzipped[4:8], b'\x00\x00\x00\x00')  # gzip mtime=0 确定性
+        return json.loads(gzip.decompress(gzipped))
+
+    def test_forced_source_is_parted_by_category_and_round_trips(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            incoming, output = root / 'in', root / 'out'
+            incoming.mkdir()
+            self._dump(
+                incoming,
+                'senlin',
+                [
+                    {
+                        'id': 'senlin:1',
+                        'title': '甲',
+                        'category': '国产',
+                        'description': '简介甲',
+                        'episodes': [{'name': '第1集', 'url': 'https://cdn.test/1.m3u8'}],
+                    },
+                    {'id': 'senlin:2', 'title': '乙', 'category': '欧美'},
+                    {'id': 'senlin:3', 'title': '丙', 'category': '国产'},
+                    {'id': 'senlin:4', 'title': '丁'},
+                ],
+            )
+            index = build(incoming, output)
+            self.assertEqual(index['version'], 2)
+            entry = index['sources']['senlin']
+            self.assertEqual(
+                set(entry), {'file', 'sha256', 'count', 'size', 'encoding', 'parts'}
+            )
+            self.assertEqual(entry['file'], '')  # 旧客户端跳过不崩
+            self.assertEqual(entry['encoding'], 'gzip')
+            self.assertEqual(entry['count'], 4)
+            self.assertEqual(entry['size'], sum(p['size'] for p in entry['parts']))
+            self.assertEqual(
+                entry['sha256'],
+                hashlib.sha256(
+                    ''.join(p['sha256'] for p in entry['parts']).encode('utf-8')
+                ).hexdigest(),
+            )
+            self.assertFalse((output / 'sources/senlin.json.enc').exists())
+            # 按分类分组（组序=首次出现），组内原顺序，无分类归「全部」。
+            self.assertEqual([p['label'] for p in entry['parts']], ['国产', '欧美', '全部'])
+            self.assertEqual([p['id'] for p in entry['parts']], ['p001', 'p002', 'p003'])
+            self.assertEqual([p['count'] for p in entry['parts']], [2, 1, 1])
+            for part in entry['parts']:
+                self.assertEqual(
+                    set(part),
+                    {'id', 'label', 'file', 'shard', 'sha256', 'count', 'size', 'encoding'},
+                )
+                self.assertEqual(part['file'], f"sources/senlin/{part['id']}.json.enc")
+                self.assertTrue(part['shard'].startswith('catalog-s'))
+                self.assertEqual(part['encoding'], 'gzip')
+                payload = self._read_part(output, part)
+                self.assertEqual(payload['source'], 'senlin')
+                self.assertEqual(payload['part'], part['id'])
+                self.assertEqual(payload['label'], part['label'])
+                self.assertEqual(len(payload['items']), part['count'])
+            first = self._read_part(output, entry['parts'][0])
+            self.assertEqual([i['id'] for i in first['items']], ['senlin:1', 'senlin:3'])
+            # 简介 + 分集原样保留，不删字段。
+            self.assertEqual(first['items'][0]['description'], '简介甲')
+            self.assertEqual(
+                first['items'][0]['episodes'],
+                [{'name': '第1集', 'url': 'https://cdn.test/1.m3u8'}],
+            )
+            # 同一份输入再跑一遍，index 逐字节不变。
+            before = (output / 'index.json').read_bytes()
+            build(incoming, output)
+            self.assertEqual((output / 'index.json').read_bytes(), before)
+
+    def test_small_source_keeps_legacy_single_file_format(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            incoming, output = root / 'in', root / 'out'
+            incoming.mkdir()
+            self._dump(incoming, 'hongguo', [{'id': 'hongguo:1', 'title': '甲', 'category': '短剧'}])
+            index = build(incoming, output)
+            entry = index['sources']['hongguo']
+            self.assertEqual(set(entry), {'file', 'sha256', 'count', 'shard'})
+            self.assertEqual(entry['file'], 'sources/hongguo.json.enc')
+            payload = json.loads(decrypt((output / entry['file']).read_bytes()))
+            self.assertEqual(payload['items'][0]['id'], 'hongguo:1')
+
+    def test_plain_over_24mib_is_parted_even_for_unlisted_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            incoming, output = root / 'in', root / 'out'
+            incoming.mkdir()
+            items = [
+                {
+                    'id': f'bigsource:{n}',
+                    'category': '甲类' if n < 13 else '乙类',
+                    'description': 'x' * 1_000_000,
+                }
+                for n in range(26)
+            ]
+            self._dump(incoming, 'bigsource', items)
+            index = build(incoming, output)
+            entry = index['sources']['bigsource']
+            self.assertEqual(entry['file'], '')
+            self.assertEqual(entry['count'], 26)
+            self.assertEqual([p['label'] for p in entry['parts']], ['甲类', '乙类'])
+            recovered = []
+            for part in entry['parts']:
+                recovered.extend(self._read_part(output, part)['items'])
+            self.assertEqual(len(recovered), 26)
+            self.assertEqual(len(recovered[0]['description']), 1_000_000)
+
+    def test_part_size_cap_by_recursive_halving(self):
+        self.assertEqual(PART_MAX_BYTES, 10 << 20)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            incoming, output = root / 'in', root / 'out'
+            incoming.mkdir()
+            rng = random.Random(7)
+            items = [
+                {
+                    'id': f'senlin:{n}',
+                    'category': '国产',
+                    # 十六进制随机串基本压不动，逼递归对半切真正生效。
+                    'description': rng.randbytes(30_000).hex(),
+                }
+                for n in range(40)
+            ]
+            self._dump(incoming, 'senlin', items)
+            with mock.patch.object(snapshot_module, 'PART_MAX_BYTES', 64 << 10), mock.patch.object(
+                snapshot_module, 'PART_PLAIN_TARGET_BYTES', 1 << 30
+            ):
+                index = build(incoming, output)
+            entry = index['sources']['senlin']
+            self.assertGreater(len(entry['parts']), 4)
+            for part in entry['parts']:
+                self.assertLessEqual(part['size'], 64 << 10)
+            recovered = []
+            for part in entry['parts']:
+                recovered.extend(i['id'] for i in self._read_part(output, part)['items'])
+            self.assertEqual(recovered, [f'senlin:{n}' for n in range(40)])
+
+    def test_previous_parts_carried_and_merge_reads_them_back(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / 'out'
+            first = root / 'first'
+            first.mkdir()
+            self._dump(
+                first,
+                'taohua',
+                [
+                    {'id': 'taohua:1', 'category': '国产'},
+                    {'id': 'taohua:2', 'category': '欧美'},
+                    {'id': 'taohua:3', 'category': '国产'},
+                ],
+            )
+            index = build(first, output)
+            part_shas = [p['sha256'] for p in index['sources']['taohua']['parts']]
+            # 本轮未产出：parts 清单原样沿用，digest 不变。
+            empty = root / 'empty'
+            empty.mkdir()
+            carried = build(empty, output, merge=True)
+            self.assertEqual(carried['digest'], index['digest'])
+            self.assertEqual(carried['sources']['taohua']['count'], 3)
+            self.assertEqual(
+                [p['sha256'] for p in carried['sources']['taohua']['parts']], part_shas
+            )
+            # 增量 merge 能读回全部分片 items 再补齐。
+            fresh = root / 'fresh'
+            fresh.mkdir()
+            self._dump(fresh, 'taohua', [{'id': 'taohua:4', 'category': '国产'}])
+            merged = build(fresh, output, merge=True)
+            entry = merged['sources']['taohua']
+            self.assertEqual(entry['count'], 4)
+            recovered = set()
+            for part in entry['parts']:
+                recovered.update(i['id'] for i in self._read_part(output, part)['items'])
+            self.assertEqual(recovered, {'taohua:1', 'taohua:2', 'taohua:3', 'taohua:4'})
+            # 缺一片文件时整源不沿用，不发残缺清单。
+            (output / entry['parts'][0]['file']).unlink()
+            dropped = build(empty, output, merge=True)
+            self.assertNotIn('taohua', dropped['sources'])
+
+    def test_assign_shards_caps_branch_size_and_backfills_parts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            entries = {
+                'senlin': {
+                    'file': '',
+                    'sha256': 'x',
+                    'count': 3,
+                    'size': 180,
+                    'encoding': 'gzip',
+                    'parts': [
+                        {'id': f'p00{n}', 'label': '全部',
+                         'file': f'sources/senlin/p00{n}.json.enc', 'shard': '',
+                         'sha256': 'y', 'count': 1, 'size': 60, 'encoding': 'gzip'}
+                        for n in (1, 2, 3)
+                    ],
+                },
+                'hongguo': {'file': 'sources/hongguo.json.enc', 'sha256': 'z', 'count': 1},
+            }
+            for part in entries['senlin']['parts']:
+                path = output / part['file']
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'x' * 60)
+            (output / 'sources/hongguo.json.enc').write_bytes(b'x' * 10)
+            with mock.patch.object(snapshot_module, 'SHARD_MAX_BYTES', 100):
+                assignment = assign_shards(entries, output)
+            totals: dict[str, int] = {}
+            for file, branch in assignment.items():
+                totals[branch] = totals.get(branch, 0) + (output / file).stat().st_size
+            self.assertTrue(all(total <= 100 for total in totals.values()))
+            self.assertNotIn('shard', entries['senlin'])
+            for part in entries['senlin']['parts']:
+                self.assertEqual(part['shard'], assignment[part['file']])
+            self.assertEqual(
+                entries['hongguo']['shard'], assignment['sources/hongguo.json.enc']
+            )
 
 
 if __name__ == '__main__':

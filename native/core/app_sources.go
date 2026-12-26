@@ -61,7 +61,13 @@ func (engine *nativeEngine) lockSourceCatalog(ctx context.Context, source string
 	}
 	gate := engine.sourceCatalogs[source]
 	if gate == nil {
-		gate = make(chan struct{}, 1)
+		capacity := 1
+		if catalogDumpNoDiskWrite() {
+			// 远端全量采集分类并发 4 路，同源锁放宽到 4，
+			// 否则 catalogdump 并发在 core 内被串行化。
+			capacity = 4
+		}
+		gate = make(chan struct{}, capacity)
 		engine.sourceCatalogs[source] = gate
 	}
 	engine.sourceCatalogMu.Unlock()

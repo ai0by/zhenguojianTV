@@ -69,6 +69,10 @@ class SnapshotFixtureRepository extends SourceFixtureRepository {
   int infoReads = 0;
   int syncCalls = 0;
   List<String> lastSources = const [];
+  List<String> lastParts = const [];
+
+  /// 非空时索引带分片，同步前应先弹分片选择框。
+  List<CatalogSnapshotShard> shards = const [];
 
   @override
   Future<CatalogSnapshotInfo?> catalogSnapshotInfo() async {
@@ -76,6 +80,7 @@ class SnapshotFixtureRepository extends SourceFixtureRepository {
     return CatalogSnapshotInfo(
       generatedAt: DateTime.utc(2026, 11, 2, 2, 30),
       counts: const {'hongguo': 7, 'huangju': 5},
+      shards: shards,
     );
   }
 
@@ -83,9 +88,11 @@ class SnapshotFixtureRepository extends SourceFixtureRepository {
   Future<CatalogSnapshotSyncResult> syncCatalogSnapshot({
     List<String> sources = const [],
     bool force = false,
+    List<String> parts = const [],
   }) async {
     syncCalls++;
     lastSources = sources;
+    lastParts = parts;
     return const CatalogSnapshotSyncResult(changed: true);
   }
 }
@@ -609,6 +616,9 @@ void main() {
     expect(repository.lastSources, [
       for (final site in store.sources) site.id,
     ]);
+    // 索引没有分片时不弹选择框，parts 为空即契约里的"全部"。
+    expect(repository.lastParts, isEmpty);
+    expect(find.text('选择要同步的分片'), findsNothing);
     expect(repository.catalogUpdates.snapshotRevision, 1);
     expect(find.textContaining('已同步远端剧集'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -638,5 +648,103 @@ void main() {
     expect(find.textContaining('已同步「红果」远端剧集'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     store.dispose();
+  });
+
+  // 分片快照：索引带 shards 时同步前先选片，默认全选、底部合计大小，
+  // 取消不跑同步；只勾一片时 catalogParts 只传那一片（空 = 全部，
+  // 所以一片都不选时确认按钮必须禁用，不能传空列表）。
+  testWidgets('shard picker defaults to all and syncs only checked parts', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    final repository = SnapshotFixtureRepository()
+      ..shards = const [
+        CatalogSnapshotShard(
+          source: 'hongguo',
+          partId: 'part-a',
+          label: '分片甲',
+          count: 100,
+          size: 10485760, // 10 MB
+          downloaded: true,
+        ),
+        CatalogSnapshotShard(
+          source: 'hongguo',
+          partId: 'part-b',
+          label: '分片乙',
+          count: 50,
+          size: 5242880, // 5 MB
+        ),
+      ];
+    await tester.pumpWidget(
+      MaterialApp(home: SourcesScreen(repository: repository, store: store)),
+    );
+    await tester.pumpAndSettle();
+
+    final sync = find.byKey(const ValueKey('sync-catalog-snapshot'));
+    await tester.ensureVisible(sync);
+    await tester.pumpAndSettle();
+    await tester.tap(sync);
+    await tester.pumpAndSettle();
+    // 按源分组（组标题是站源名）、每片 label + 条数 + 大小、默认全选合计。
+    expect(find.text('选择要同步的分片'), findsOneWidget);
+    expect(find.text('红果'), findsWidgets);
+    expect(find.text('分片甲'), findsOneWidget);
+    expect(find.textContaining('100 条 · 10.0 MB · 已下载'), findsOneWidget);
+    expect(find.textContaining('50 条 · 5.00 MB'), findsOneWidget);
+    expect(find.textContaining('已选 2 片 · 合计 15.0 MB'), findsOneWidget);
+
+    // 取消：整轮同步不跑。
+    await tester.tap(find.byKey(const ValueKey('cancel-catalog-shards')));
+    await tester.pumpAndSettle();
+    expect(repository.syncCalls, 0);
+    expect(find.text('选择要同步的分片'), findsNothing);
+
+    // 再打开，取消勾选乙片：合计跟着变，只同步甲片。
+    await tester.tap(sync);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('catalog-shard-hongguo/part-b')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已选 1 片 · 合计 10.0 MB'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('confirm-catalog-shards')));
+    await tester.pumpAndSettle();
+    expect(repository.syncCalls, 1);
+    expect(repository.lastParts, ['hongguo/part-a']);
+    expect(find.textContaining('已同步远端剧集'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.dispose();
+  });
+
+  test('snapshot info parses shards and tolerates a missing field', () {
+    final info = CatalogSnapshotInfo.fromJson({
+      'counts': {'senlin': 3},
+      'shards': [
+        {
+          'source': 'senlin',
+          'partId': 'cat-47',
+          'label': '示例分类',
+          'count': 120,
+          'size': 2097152,
+          'downloaded': true,
+        },
+        // 缺 source / partId 的坏行拼不出 catalogParts，必须丢弃。
+        {'label': '坏行', 'count': 1, 'size': 1},
+        'not-a-map',
+      ],
+    });
+    expect(info.shards, hasLength(1));
+    final shard = info.shards.single;
+    expect(shard.key, 'senlin/cat-47');
+    expect(shard.displayLabel, '示例分类');
+    expect(shard.count, 120);
+    expect(shard.size, 2097152);
+    expect(shard.downloaded, isTrue);
+
+    // 旧原生 / 旧索引没有 shards 字段：兼容为空，走整源同步。
+    expect(CatalogSnapshotInfo.fromJson(const {}).shards, isEmpty);
+    expect(const CatalogSnapshotInfo().shards, isEmpty);
   });
 }

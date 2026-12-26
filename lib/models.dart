@@ -374,6 +374,48 @@ class CatalogCategory {
       );
 }
 
+/// 远端剧集快照的一个分片（大站源按分类 / 时间段拆开单独下载）。
+///
+/// [source] + [partId] 唯一标识一片，同步时以 `source/partId` 的形式
+/// 传回原生（`catalogParts`）；[label] 是给用户看的名字，[count] 是
+/// 这片的条数，[size] 是下载字节数，[downloaded] 表示本机已经有这一片。
+class CatalogSnapshotShard {
+  const CatalogSnapshotShard({
+    required this.source,
+    required this.partId,
+    this.label = '',
+    this.count = 0,
+    this.size = 0,
+    this.downloaded = false,
+  });
+
+  final String source;
+  final String partId;
+  final String label;
+  final int count;
+  final int size;
+  final bool downloaded;
+
+  /// 传给原生的分片标识，契约格式 `source/partId`。
+  String get key => '$source/$partId';
+
+  /// 显示名：原生没给 label 时退回 partId，别留一行空白。
+  String get displayLabel => label.isNotEmpty ? label : partId;
+
+  factory CatalogSnapshotShard.fromJson(Map<String, dynamic> json) {
+    final count = intValue(json['count']);
+    final size = intValue(json['size']);
+    return CatalogSnapshotShard(
+      source: json['source'] as String? ?? '',
+      partId: json['partId'] as String? ?? '',
+      label: json['label'] as String? ?? '',
+      count: count < 0 ? 0 : count,
+      size: size < 0 ? 0 : size,
+      downloaded: json['downloaded'] == true,
+    );
+  }
+}
+
 /// 远端剧集快照的索引摘要（0.8.20）。
 ///
 /// 站源管理页的「同步远程数据源」按钮靠它显示两件事：
@@ -386,6 +428,7 @@ class CatalogSnapshotInfo {
     this.appliedGeneratedAt,
     this.counts = const {},
     this.route = '',
+    this.shards = const [],
   });
 
   /// 远端这一版快照的生成时间。内容没变时不会前进（CI 会沿用上一版时间）。
@@ -402,6 +445,10 @@ class CatalogSnapshotInfo {
 
   /// 这份 index 实际来自哪条线路（多线路取最新时记录），排查缓存滞后用。
   final String route;
+
+  /// 可单独选择同步的分片。旧原生 / 旧索引没有这个字段时为空，
+  /// 同步走原来的整源流程。
+  final List<CatalogSnapshotShard> shards;
 
   int get total => counts.values.fold(0, (sum, count) => sum + count);
 
@@ -421,12 +468,27 @@ class CatalogSnapshotInfo {
         if (key is String) counts[key] = intValue(value);
       });
     }
+    final shards = <CatalogSnapshotShard>[];
+    final rawShards = json['shards'];
+    if (rawShards is List) {
+      for (final row in rawShards) {
+        if (row is! Map) continue;
+        final shard = CatalogSnapshotShard.fromJson(
+          Map<String, dynamic>.from(row),
+        );
+        // 没有 source / partId 的片拼不出 catalogParts 标识，丢弃，
+        // 不能让它进选择框变成点了也同步不了的一行。
+        if (shard.source.isEmpty || shard.partId.isEmpty) continue;
+        shards.add(shard);
+      }
+    }
     return CatalogSnapshotInfo(
       generatedAt: parse(json['generatedAt']),
       appliedAt: parse(json['appliedAt']),
       appliedGeneratedAt: parse(json['appliedGeneratedAt']),
       counts: counts,
       route: json['route'] as String? ?? '',
+      shards: shards,
     );
   }
 }
