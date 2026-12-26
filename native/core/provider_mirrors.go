@@ -119,6 +119,7 @@ func resetProviderMirrorCaches() {
 	providerSourceOrigins.Lock()
 	providerSourceOrigins.hosts = nil
 	providerSourceOrigins.Unlock()
+	resetDomainRewriteCache()
 	resetDuanju51Discovery()
 }
 
@@ -182,6 +183,8 @@ func parseProviderMirrorDocument(body []byte) (map[string][]string, time.Duratio
 }
 
 func (d *Downloader) remoteProviderMirrors(ctx context.Context) map[string][]string {
+	// 域名改写表随镜像池一起刷新（后台并行，不阻塞镜像拉取）。
+	go d.refreshDomainRewrites(context.Background())
 	now := time.Now()
 	providerMirrorCache.Lock()
 	if now.Before(providerMirrorCache.expires) {

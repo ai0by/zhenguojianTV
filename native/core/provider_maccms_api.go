@@ -208,75 +208,12 @@ var changzhangParentTypes = map[string]map[string]bool{
 	"5": {"501": true, "502": true, "503": true, "504": true, "505": true, "506": true, "507": true, "508": true},
 }
 
-// maccmsAPIMediaHostRewrites：站方返回的媒体域名不可直连时，按同路径
-// 换到实测可达的同源域名（路径、查询不变）。
-//
-// 黑桃（2026-12 实测）：采集接口 zy.djqiepian.app 直连 200，但 vod_pic 与
-// vod_play_url 指向 vod.djqiepian.app（大陆直连 TLS 被重置 ec=35）；同路径
-// 换成 play.djqiepian.app 后封面与 m3u8 都直连 200，播放不需要代理。
-var maccmsAPIMediaHostRewrites = map[string]map[string]string{
-	sourceHeitao: {"vod.djqiepian.app": "play.djqiepian.app"},
-	// 森林（2026-12-26 用户大陆家宽实测）：封面域 1028/1111.slp*.top
-	// 直连全被连接重置，五条 API 线返回的 vod_pic 逐字相同、远程镜像池
-	// 救不了；同路径别名 2604/2605.senlin2026.com 大陆正常（2603 404）。
-	// 目录行先改写到 2604，封面加载时再走 2604→2605→反代回退链
-	// （coverDownloadAddresses），本地缓存/收藏里的旧死域名地址同样生效。
-	sourceSenlin: {
-		"1028.slp261028.top": "2604.senlin2026.com",
-		"1111.slp261111.top": "2604.senlin2026.com",
-	},
-}
-
-// rewriteShayuPlayHost 按鲨鱼 macrep 替换助手公告（2026-12-26 抓
-// www.shayuzy1.com/index.php/macrep.html，58 条）迁移旧播放域名：
-// 2603.sysl2026.com→2603.shayuv261209.com、cdn2.shayubf3.com→
-// cdn2.shayuv261209.com；2609.sysl2026.com 按路径日期月迁
-// 202610→2610、202611→2611。站方库已迁移，新行不带旧域；
-// 本地缓存/收藏/快照里的旧播放地址靠这里救活。巡检可抓 macrep
-// 页解析「旧→新」公告自动发现后续迁移（见 state 巡检说明）。
-func rewriteShayuPlayHost(raw string) string {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || parsed.Host == "" {
-		return raw
-	}
-	switch strings.ToLower(parsed.Hostname()) {
-	case "2603.sysl2026.com":
-		parsed.Host = "2603.shayuv261209.com"
-	case "cdn2.shayubf3.com":
-		parsed.Host = "cdn2.shayuv261209.com"
-	case "2609.sysl2026.com":
-		switch {
-		case strings.HasPrefix(parsed.Path, "/202611"):
-			parsed.Host = "2611.sysl2026.com"
-		case strings.HasPrefix(parsed.Path, "/202610"):
-			parsed.Host = "2610.sysl2026.com"
-		default:
-			return raw
-		}
-	default:
-		return raw
-	}
-	return parsed.String()
-}
-
+// rewriteMaccmsAPIMediaHost 走通用域名改写表（provider_domain_rewrites.go，
+// 远程 config/domain_rewrites.json 可热更新）：播放与封面规则都试一遍，
+// 旧快照/收藏/缓存里的旧域名地址同样救活。
 func rewriteMaccmsAPIMediaHost(source, raw string) string {
-	if canonicalProviderSource(source) == sourceShayu {
-		raw = rewriteShayuPlayHost(raw)
-	}
-	rewrites := maccmsAPIMediaHostRewrites[canonicalProviderSource(source)]
-	if len(rewrites) == 0 || strings.TrimSpace(raw) == "" {
-		return raw
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Host == "" {
-		return raw
-	}
-	target, ok := rewrites[strings.ToLower(parsed.Hostname())]
-	if !ok {
-		return raw
-	}
-	parsed.Host = target
-	return parsed.String()
+	raw = applyDomainRewrite(source, domainRewritePlay, raw)
+	return applyDomainRewrite(source, domainRewriteCover, raw)
 }
 
 // v155FallbackPlayHost：155 封面改写的默认播放 CDN 节点。实测 2612 节点对
@@ -292,19 +229,9 @@ const v155FallbackPlayHost = "2612.v155p.com"
 func rewriteMaccmsAPICoverHost(source, raw, playURL string) string {
 	canonical := canonicalProviderSource(source)
 	if canonical == sourceShayu {
-		// 鲨鱼封面 https 实测读不完、http 完整（2026-12-26）；
-		// 旧别名 sycdn.kd-pic6669.com 已死，官方公告换 un 域。
-		parsed, err := url.Parse(strings.TrimSpace(raw))
-		if err != nil || parsed.Host == "" {
-			return raw
-		}
-		switch strings.ToLower(parsed.Hostname()) {
-		case "un.shayu260522.top", "sycdn.kd-pic6669.com":
-			parsed.Scheme = "http"
-			parsed.Host = "un.shayu260522.top"
-			return parsed.String()
-		}
-		return raw
+		// 鲨鱼封面 https 实测读不完、http 完整；旧别名 sycdn 已死换 un 域。
+		// 规则在通用改写表（cover 类，带 schemeTo=http）。
+		return applyDomainRewrite(canonical, domainRewriteCover, raw)
 	}
 	if canonical == source91MD {
 		// 91麻豆封面 95% 是裸 IP:8443；/video/m3u8/.../vod.jpg
@@ -369,11 +296,11 @@ func isSenlinCoverHost(host string) bool {
 // （含本地缓存/收藏里存的旧地址、目录行已改写的 2604 地址）走
 // 2604→2605→镜像池反代模板回退链；其余站源/地址原样单候选。
 // 反代目标用原始死域名地址（用户大陆实测套反代可看）。
-// taohuaCoverFallbackHosts：桃花封面 thjpg24.cyou 当前在用，站方公告
-// 图片域名已被移动屏蔽轮换至第 24 个；thjpg17-26.cyou 同路径实测
-// 全出图（25/26 预置），按新号优先回退。
+// taohuaCoverFallbackHosts：桃花封面 thjpg25.cyou 当前在用（2026-12-26
+// 主站公告，24 及更早已被移动屏蔽）；thjpg17-26.cyou 同路径实测
+// 全出图（26 预置），25 首位、其后新号优先回退。
 var taohuaCoverFallbackHosts = []string{
-	"thjpg24.cyou", "thjpg25.cyou", "thjpg26.cyou", "thjpg23.cyou",
+	"thjpg25.cyou", "thjpg26.cyou", "thjpg24.cyou", "thjpg23.cyou",
 	"thjpg22.cyou", "thjpg21.cyou", "thjpg20.cyou", "thjpg19.cyou",
 	"thjpg18.cyou", "thjpg17.cyou",
 }

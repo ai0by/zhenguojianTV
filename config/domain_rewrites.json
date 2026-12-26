@@ -1,0 +1,83 @@
+{
+  "revision": 202612262252,
+  "rules": [
+    {
+      "hostFrom": "thm3u8.com",
+      "hostTo": "thm3u8.org",
+      "kind": "play",
+      "source": "taohua"
+    },
+    {
+      "hostFrom": "thm3u8.vip",
+      "hostTo": "thm3u8.co",
+      "kind": "play",
+      "source": "taohua"
+    },
+    {
+      "hostFrom": "2603.sysl2026.com",
+      "hostTo": "2603.shayuv261209.com",
+      "kind": "play",
+      "source": "shayu"
+    },
+    {
+      "hostFrom": "cdn2.shayubf3.com",
+      "hostTo": "cdn2.shayuv261209.com",
+      "kind": "play",
+      "source": "shayu"
+    },
+    {
+      "hostFrom": "2609.sysl2026.com",
+      "hostTo": "2611.sysl2026.com",
+      "kind": "play",
+      "pathPrefix": "/202611",
+      "source": "shayu"
+    },
+    {
+      "hostFrom": "2609.sysl2026.com",
+      "hostTo": "2610.sysl2026.com",
+      "kind": "play",
+      "pathPrefix": "/202610",
+      "source": "shayu"
+    },
+    {
+      "hostFrom": "sycdn.kd-pic6669.com",
+      "hostTo": "un.shayu260522.top",
+      "kind": "cover",
+      "schemeTo": "http",
+      "source": "shayu"
+    },
+    {
+      "hostFrom": "un.shayu260522.top",
+      "hostTo": "un.shayu260522.top",
+      "kind": "cover",
+      "schemeTo": "http",
+      "source": "shayu"
+    },
+    {
+      "hostFrom": "1028.slp261028.top",
+      "hostTo": "2604.senlin2026.com",
+      "kind": "cover",
+      "source": "senlin"
+    },
+    {
+      "hostFrom": "1111.slp261111.top",
+      "hostTo": "2604.senlin2026.com",
+      "kind": "cover",
+      "source": "senlin"
+    },
+    {
+      "hostFrom": "vod.djqiepian.app",
+      "hostTo": "play.djqiepian.app",
+      "kind": "play",
+      "source": "heitao"
+    },
+    {
+      "hostFrom": "vod.djqiepian.app",
+      "hostTo": "play.djqiepian.app",
+      "kind": "cover",
+      "source": "heitao"
+    }
+  ],
+  "ttlSeconds": 3600,
+  "version": 1
+}

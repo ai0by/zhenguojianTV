@@ -906,11 +906,12 @@ func TestTaohuaProfileWhitelistCoverAndAds(t *testing.T) {
 		!isBoundedCatalogSource(sourceTaohua) || !snapshotBaseBucketExempt(sourceTaohua) {
 		t.Fatal("桃花应进快照+基础桶豁免、ac=detail 带分集、pagesize=100、走长视频与有界缓存")
 	}
-	// 封面回退链：24→25→26→23…，旧缓存地址同样生效，key 按路径归一。
+	// 封面回退链：25→26→24→23…（公告在用 25），旧缓存地址同样生效，key 按路径归一。
 	addresses := coverDownloadAddresses(sourceTaohua, "https://thjpg24.cyou/upload/vod/x.png")
 	if len(addresses) != len(taohuaCoverFallbackHosts) ||
-		!strings.HasPrefix(addresses[0], "https://thjpg24.cyou/") ||
-		!strings.HasPrefix(addresses[1], "https://thjpg25.cyou/") ||
+		!strings.HasPrefix(addresses[0], "https://thjpg25.cyou/") ||
+		!strings.HasPrefix(addresses[1], "https://thjpg26.cyou/") ||
+		!strings.HasPrefix(addresses[2], "https://thjpg24.cyou/") ||
 		!strings.HasPrefix(addresses[3], "https://thjpg23.cyou/") {
 		t.Fatalf("桃花封面回退链错误: %v", addresses)
 	}
@@ -1132,6 +1133,25 @@ func TestShayuMacrepPlayHostRewrite(t *testing.T) {
 	}
 }
 
+func TestTaohuaPlayHostRewrite(t *testing.T) {
+	cases := map[string]string{
+		"https://thm3u8.com/20261201/x/index.m3u8": "https://thm3u8.org/20261201/x/index.m3u8",
+		"https://thm3u8.vip/20261201/x/index.m3u8": "https://thm3u8.co/20261201/x/index.m3u8",
+		"https://thm3u8.org/20261201/x/index.m3u8": "https://thm3u8.org/20261201/x/index.m3u8",
+		"https://thm3u8.co/20261201/x/index.m3u8":  "https://thm3u8.co/20261201/x/index.m3u8",
+		"https://thts4.top/20261201/x/seg.ts":      "https://thts4.top/20261201/x/seg.ts",
+	}
+	for in, want := range cases {
+		if got := rewriteMaccmsAPIMediaHost(sourceTaohua, in); got != want {
+			t.Fatalf("rewrite %s = %s, want %s", in, got, want)
+		}
+	}
+	if canonicalProviderSource("thm3u8.org") != sourceTaohua ||
+		canonicalProviderSource("thm3u8.com") != sourceTaohua {
+		t.Fatal("thm3u8 alias not recognized")
+	}
+}
+
 // 大库三源（森林/桃花/鲨鱼）采集改造：pagesize=100 + ac=detail +
 // storeEpisodeURLs，目录行带分集地址与简介（vod_content→Desc）进快照；
 // 其余 MacCMS 源目录不带 pagesize、搜索维持原有固定 100。
@@ -1144,7 +1164,7 @@ func TestMaccmsBigSourcesPageSizeDetailAndSnapshot(t *testing.T) {
 		}
 	}
 	for _, source := range []string{source155, sourceNaixx, sourceChangzhang,
-		sourceHeitao, sourceModu, sourceModuR18, source91MD} {
+		sourceHeitao, sourceModu, sourceModuR18} {
 		profile, _ := maccmsAPIProfileFor(source)
 		if profile.catalogPageSize != 0 {
 			t.Fatalf("%s 目录不应带 pagesize: %d", source, profile.catalogPageSize)

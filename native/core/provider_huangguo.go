@@ -286,7 +286,7 @@ func canonicalProviderSource(source string) string {
 		return sourceModu
 	case "modu-r18", "魔都里番":
 		return sourceModuR18
-	case "taohua", "桃花", "桃花资源", "thzy.me", "thzy1.me", "thm3u8.co", "thts4.top":
+	case "taohua", "桃花", "桃花资源", "thzy.me", "thzy1.me", "thm3u8.co", "thm3u8.org", "thm3u8.com", "thm3u8.vip", "thts4.top":
 		return sourceTaohua
 	case "91md", "91麻豆", "91md.me", "www.91md.me", "9191md.me", "www.9191md.me",
 		"91cg.pw", "www.91cg.pw", "36717.info", "www.36717.info", "bt4.cc", "www.bt4.cc":

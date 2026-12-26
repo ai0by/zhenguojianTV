@@ -185,6 +185,7 @@ func providerSourceForURL(raw string) string {
 		host == "mdzypic.com" || strings.HasSuffix(host, ".mdzypic.com"):
 		return sourceModu
 	case host == "thzy.me" || host == "thzy1.me" || host == "thm3u8.co" ||
+		host == "thm3u8.org" || host == "thm3u8.com" || host == "thm3u8.vip" ||
 		host == "thts4.top" || isTaohuaCoverHost(host):
 		return sourceTaohua
 	case host == "91md.me" || host == "www.91md.me" || host == "9191md.me" ||
