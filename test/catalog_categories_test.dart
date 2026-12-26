@@ -655,6 +655,93 @@ void main() {
     skip: !allSourcesEnabled,
   );
 
+  testWidgets(
+    'senlin all clears the time slot and reselects all',
+    (tester) async {
+      final repository = CategoryRepository();
+      await mount(tester, repository, source: 'senlin');
+      Future<void> choose(String id) async {
+        final chip = find.byKey(ValueKey('category-$id'));
+        await tester.ensureVisible(chip);
+        await tester.tap(chip);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+      }
+
+      repository.categoryRequests.clear();
+      await choose('category:近24小时');
+      expect(repository.categoryRequests.last, 'senlin|h:24|1|');
+      await choose('');
+      expect(repository.categoryRequests.last, 'senlin||1|');
+      expect(
+        tester
+            .widget<ChoiceChip>(find.byKey(const ValueKey('category-')))
+            .selected,
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    },
+    skip: !allSourcesEnabled,
+  );
+
+  testWidgets('giri all clears the year slot and reselects all', (tester) async {
+    final repository = CategoryRepository();
+    await mount(tester, repository, source: 'giri');
+    Future<void> choose(String id) async {
+      final chip = find.byKey(ValueKey('category-$id'));
+      await tester.ensureVisible(chip);
+      await tester.tap(chip);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+    }
+
+    repository.categoryRequests.clear();
+    await choose('category:2024年');
+    expect(repository.categoryRequests.last, 'giri|y:2024|1|');
+    await choose('');
+    expect(repository.categoryRequests.last, 'giri||1|');
+    expect(
+      tester
+          .widget<ChoiceChip>(find.byKey(const ValueKey('category-')))
+          .selected,
+      isTrue,
+    );
+    expect(tester.takeException(), isNull);
+  }, skip: !allSourcesEnabled);
+
+  testWidgets(
+    'retapping the time chip toggles it off and keeps the category',
+    (tester) async {
+      final repository = CategoryRepository();
+      await mount(tester, repository, source: 'senlin');
+      Future<void> choose(String id) async {
+        final chip = find.byKey(ValueKey('category-$id'));
+        await tester.ensureVisible(chip);
+        await tester.tap(chip);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+      }
+
+      repository.categoryRequests.clear();
+      await choose('category:示例分类');
+      expect(repository.categoryRequests.last, 'senlin|47|1|');
+      await choose('category:近24小时');
+      expect(repository.categoryRequests.last, 'senlin|47+h:24|1|');
+      await choose('category:近24小时');
+      expect(repository.categoryRequests.last, 'senlin|47|1|');
+      expect(
+        tester
+            .widget<ChoiceChip>(
+              find.byKey(const ValueKey('category-category:示例分类')),
+            )
+            .selected,
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    },
+    skip: !allSourcesEnabled,
+  );
+
   testWidgets('catalog update progress never shows a banner on discover', (
     tester,
   ) async {

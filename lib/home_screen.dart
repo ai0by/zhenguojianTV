@@ -1278,19 +1278,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         's' => _seasonSelections,
         _ => _giriYearSelections,
       };
-      if (!_showRecommendations &&
-          selections[_group.id]?.segment == segment.segment) {
-        return;
-      }
+      final toggleOff =
+          !_showRecommendations &&
+          selections[_group.id]?.segment == segment.segment;
       _debounce?.cancel();
       setState(() {
         _showRecommendations = false;
         _selectionMode = false;
         _catalogPanelOpen = false;
         _selectedDramas.clear();
-        selections[_group.id] = (segment: segment.segment, id: category);
-        if (segment.kind == 'h') _seasonSelections.remove(_group.id);
-        if (segment.kind == 's') _timeSelections.remove(_group.id);
+        if (toggleOff) {
+          selections.remove(_group.id);
+        } else {
+          selections[_group.id] = (segment: segment.segment, id: category);
+          if (segment.kind == 'h') _seasonSelections.remove(_group.id);
+          if (segment.kind == 's') _timeSelections.remove(_group.id);
+        }
         _items = [];
         _hasMore = true;
       });
@@ -1298,7 +1301,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _load(useCache: true);
       return;
     }
-    if (_category == category && !_showRecommendations) return;
+    final clearingAll = category.isEmpty;
+    if (!clearingAll && _category == category && !_showRecommendations) {
+      return;
+    }
+    if (clearingAll &&
+        !_showRecommendations &&
+        _category.isEmpty &&
+        _timeSlot.isEmpty &&
+        _seasonSlot.isEmpty &&
+        _giriYearSlot.isEmpty) {
+      return;
+    }
     _debounce?.cancel();
     setState(() {
       _showRecommendations = false;
@@ -1306,6 +1320,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _catalogPanelOpen = false;
       _selectedDramas.clear();
       _categorySelections[_group.id] = category;
+      if (clearingAll) {
+        _timeSelections.remove(_group.id);
+        _seasonSelections.remove(_group.id);
+        _giriYearSelections.remove(_group.id);
+      }
       _items = [];
       _hasMore = true;
     });

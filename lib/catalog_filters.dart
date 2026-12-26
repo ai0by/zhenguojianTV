@@ -415,7 +415,7 @@ class _CatalogFiltersState extends State<CatalogFilters> {
       child: InkWell(
         onTap: () {
           setState(() => _panelOpen = false);
-          if (entry.id != widget.category) widget.onCategory(entry.id);
+          widget.onCategory(entry.id);
         },
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
