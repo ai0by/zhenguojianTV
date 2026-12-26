@@ -60,6 +60,28 @@ func TestApplyCatalogSnapshotPartMergesWithoutClearing(t *testing.T) {
 	}
 }
 
+func TestShardLocalFirstRequiresDownloadedPartsAndSkipsDump(t *testing.T) {
+	engine := &nativeEngine{directory: t.TempDir()}
+	if engine.shardLocalFirstEnabled(sourceTaohua) {
+		t.Fatal("未下载分片时本地优先必须关，否则在线分页被残留缓存截断")
+	}
+	engine.saveCatalogSnapshotState(catalogSnapshotState{
+		Parts: map[string]string{"taohua/p001": "abc"},
+	})
+	if !engine.shardLocalFirstEnabled(sourceTaohua) {
+		t.Fatal("下载过分片后本地优先应开启")
+	}
+	if engine.shardLocalFirstEnabled(sourceSenlin) {
+		t.Fatal("没下载过分片的站源不能借用别源的下载记录")
+	}
+	// 远端采集逐页在线：本地优先会让每类只采到第 1 页
+	// （桃花全量只剩 851 条的根因），dump 模式必须关。
+	t.Setenv("DUANJU_CATALOG_DUMP", "1")
+	if engine.shardLocalFirstEnabled(sourceTaohua) {
+		t.Fatal("catalogdump 模式本地优先必须关")
+	}
+}
+
 func TestSenlinExcludedCategoryShardBlocked(t *testing.T) {
 	engine := &nativeEngine{
 		catalogs:      map[string][]nativeDrama{},

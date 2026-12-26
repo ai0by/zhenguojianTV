@@ -213,14 +213,13 @@ class _SourcesScreenState extends State<SourcesScreen> {
     final sources = only == null
         ? [for (final site in widget.store.sources) site.id]
         : [only.id];
-    // 进页面时读的那份索引还没回来就点了同步：先补读一次，免得明明有
-    // 分片却因为索引没到而直接全量同步。读不到也不拦，照原流程走，
-    // 同步本身会给出明确的失败提示。
-    if (_snapshot == null) {
-      await _loadSnapshot();
-      if (!mounted || epoch != widget.store.profileEpoch) return;
-      if (_snapshotAnyBusy || _selectingShards) return;
-    }
+    // 点同步时先重读一次远端索引：进页面时读的那份可能还没回来，
+    // 也可能已过期（页面开着期间远端刚发布带分片的新索引），只用
+    // 旧索引判定会明明有分片却不弹选择框、直接整源同步。读不到
+    // 也不拦，照原流程走，同步本身会给出明确的失败提示。
+    await _loadSnapshot();
+    if (!mounted || epoch != widget.store.profileEpoch) return;
+    if (_snapshotAnyBusy || _selectingShards) return;
     final sourceIds = sources.toSet();
     final seenShardKeys = <String>{};
     final shards = [

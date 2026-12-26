@@ -22,6 +22,29 @@ func isShardCacheSource(source string) bool {
 	return false
 }
 
+// shardLocalFirstEnabled 本地优先只对真正下载过分片的站源生效。
+//
+// 两个必须挡住的场景（2026-12-26 桃花快照只有 851 条的根因）：
+//   - catalogdump 远端采集：翻页第 2 页起不带 Force，若吃本地优先，
+//     拿到的只是第 1 页在线结果存进基础桶后的本地切片，hasMore 随
+//     本地条数耗尽而变 false，采集在每类一页处收尾——桃花逐类合并
+//     「全部」第 1 页 851 条进基础桶后，分类枚举每类第 2 页都被
+//     本地切片截断，全量只剩 851。采集必须逐页在线。
+//   - App 未同步分片：基础桶里只有浏览过的在线残留，本地优先会把
+//     目录分页截断在残留条数内，翻不到在线后面的内容。
+func (engine *nativeEngine) shardLocalFirstEnabled(source string) bool {
+	if catalogDumpNoDiskWrite() {
+		return false
+	}
+	prefix := canonicalProviderSource(source) + "/"
+	for key, sha := range engine.loadCatalogSnapshotState().Parts {
+		if strings.HasPrefix(key, prefix) && sha != "" {
+			return true
+		}
+	}
+	return false
+}
+
 var shardRefreshMu sync.Mutex
 var shardRefreshAt = map[string]time.Time{}
 

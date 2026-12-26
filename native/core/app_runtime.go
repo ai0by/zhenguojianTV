@@ -760,7 +760,7 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 	}
 	// 全站分片缓存本地优先：已下载分片目录/搜索/筛选吃缓存，
 	// 同时后台刷新远程合并；本地无数据（未下载该分类）回落在线。
-	if !input.Force && isShardCacheSource(source) {
+	if !input.Force && isShardCacheSource(source) && engine.shardLocalFirstEnabled(source) {
 		if local, ok := engine.localShardCatalog(source, category, query, sort, page); ok {
 			engine.maybeBackgroundRefreshCatalog(source)
 			return local, nil
