@@ -442,6 +442,9 @@ class CatalogCapabilities {
     this.year = false,
     this.isend = false,
     this.remoteSorts = const {},
+    this.category = true,
+    this.time = false,
+    this.season = false,
   });
 
   final Set<CatalogSort> sorts;
@@ -450,7 +453,28 @@ class CatalogCapabilities {
   final bool year;
   final bool isend;
   final Set<CatalogSort> remoteSorts;
+
+  /// 分类维度：黄豆无分类菜单，其余源由实际分类菜单决定是否生成组
+  /// （单分类源不生成）。多选时分类同名合并，见面板生成。
+  final bool category;
+
+  /// 时间档（MacCMS `h:`）：实测真过滤的源才声明；多选要求全源支持。
+  final bool time;
+
+  /// 季度档（Giri `s:`）：只有 Giri 单源有，多选不生成。
+  final bool season;
 }
+
+const _timeSources = {
+  'senlin',
+  'zy155',
+  'naixx',
+  'changzhang',
+  'heitao',
+  'modu',
+  'modu-r18',
+  'taohua',
+};
 
 const _releaseSources = {
   'hongguo',
@@ -563,6 +587,9 @@ CatalogCapabilities catalogCapabilitiesFor(Iterable<String> sourceIds) {
     year: ids.every(_yearSources.contains),
     isend: ids.every(_isendSources.contains),
     remoteSorts: remoteSorts.intersection(sorts),
+    category: !(ids.length == 1 && ids.first == 'huangdou'),
+    time: ids.every(_timeSources.contains),
+    season: ids.length == 1 && ids.first == 'giri',
   );
 }
 
@@ -634,4 +661,235 @@ CatalogView effectiveCatalogView(
     year: capabilities.year ? view.year : '',
     tags: capabilities.tags ? view.tags : const <String>{},
   );
+}
+
+/// 多维筛选的维度标识（0.9.4-rc.3 完整版）。
+///
+/// 面板按站源生成维度组，顺序固定：分类 → 时间/季度 → 年份 →
+/// 剧集状态 → 标签 → 排序。分类/时间/季度以前只在分类条上，
+/// 与面板是两套入口两套状态，用户在「筛选」里找不到分类。
+enum FilterDimensionId { category, time, season, year, release, tags, sort }
+
+class FilterOption {
+  const FilterOption(this.value, this.label, {this.count = 0});
+  final String value;
+  final String label;
+  final int count;
+}
+
+/// 一个筛选维度组：选项、已选、单选/多选、口径标注。
+///
+/// [modeLabel] 明示这一维是向站源远程拉取（「站源」）还是只作用于
+/// 已加载条目（「已加载」），多选聚合时分类只覆盖部分源标「部分站源」。
+class FilterDimension {
+  const FilterDimension({
+    required this.id,
+    required this.title,
+    required this.modeLabel,
+    required this.options,
+    required this.selected,
+    this.multi = false,
+    this.searchable = false,
+  });
+
+  final FilterDimensionId id;
+  final String title;
+  final String modeLabel;
+  final List<FilterOption> options;
+  final Set<String> selected;
+  final bool multi;
+
+  /// 选项很多（黄剧 442 类）时组内带搜索框。
+  final bool searchable;
+
+  bool get active => selected.any((value) => value.isNotEmpty);
+}
+
+/// 分类条与筛选面板共用的同一份筛选状态（0.9.4-rc.3 状态归一）。
+///
+/// 持久化仍只存面板侧维度（排序/状态/年份/标签，见 [CatalogView]），
+/// 分类/时间/季度按站源组存内存，避免冷启动带着旧分类进源；
+/// 但读写都经这一份状态，改任一入口另一入口即时反映。
+/// Giri 年份与 MacCMS 年份合并为同一个 [year] 字段。
+class FilterState {
+  const FilterState({
+    this.category = '',
+    this.categoryLabel = '',
+    this.time = '',
+    this.timeLabel = '',
+    this.season = '',
+    this.seasonLabel = '',
+    this.year = '',
+    this.release = '',
+    this.sort = CatalogSort.source,
+    this.tags = const {},
+    this.allSources = false,
+  });
+
+  final String category;
+  final String categoryLabel;
+  final String time;
+  final String timeLabel;
+  final String season;
+  final String seasonLabel;
+  final String year;
+  final String release;
+  final CatalogSort sort;
+  final Set<String> tags;
+  final bool allSources;
+
+  CatalogView toCatalogView() => CatalogView(
+    sort: sort,
+    release: release,
+    year: year,
+    allSources: allSources,
+    tags: tags,
+  );
+
+  /// 活跃维度数（标签算一维，排序非默认算一维），筛选胶囊计数用。
+  int get activeCount =>
+      (category.isNotEmpty ? 1 : 0) +
+      (time.isNotEmpty ? 1 : 0) +
+      (season.isNotEmpty ? 1 : 0) +
+      (year.isNotEmpty ? 1 : 0) +
+      (release.isNotEmpty ? 1 : 0) +
+      (tags.isNotEmpty ? 1 : 0) +
+      (sort != CatalogSort.source ? 1 : 0);
+
+  /// 不含排序的活跃筛选维度数（空态文案/清除判断用）。
+  int get activeFilterCount => activeCount - (sort != CatalogSort.source ? 1 : 0);
+
+  FilterState cleared() => FilterState(allSources: allSources);
+
+  FilterState clearDimension(FilterDimensionId id, [String value = '']) =>
+      switch (id) {
+        FilterDimensionId.category => copyWith(category: '', categoryLabel: ''),
+        FilterDimensionId.time => copyWith(time: '', timeLabel: ''),
+        FilterDimensionId.season => copyWith(season: '', seasonLabel: ''),
+        FilterDimensionId.year => copyWith(year: ''),
+        FilterDimensionId.release => copyWith(release: ''),
+        FilterDimensionId.tags => copyWith(
+          tags: value.isEmpty ? const <String>{} : ({...tags}..remove(value)),
+        ),
+        FilterDimensionId.sort => copyWith(sort: CatalogSort.source),
+      };
+
+  FilterState copyWith({
+    String? category,
+    String? categoryLabel,
+    String? time,
+    String? timeLabel,
+    String? season,
+    String? seasonLabel,
+    String? year,
+    String? release,
+    CatalogSort? sort,
+    Set<String>? tags,
+    bool? allSources,
+  }) => FilterState(
+    category: category ?? this.category,
+    categoryLabel: categoryLabel ?? this.categoryLabel,
+    time: time ?? this.time,
+    timeLabel: timeLabel ?? this.timeLabel,
+    season: season ?? this.season,
+    seasonLabel: seasonLabel ?? this.seasonLabel,
+    year: year ?? this.year,
+    release: release ?? this.release,
+    sort: sort ?? this.sort,
+    tags: tags ?? this.tags,
+    allSources: allSources ?? this.allSources,
+  );
+}
+
+/// 按站源实际能力生成筛选维度组（0.9.4-rc.3）。
+///
+/// 没数据的维度不生成：无分类源/单分类源无分类组、单集源无状态组、
+/// 时间组要求全源支持同一 `h` 段（调用方已按段校验过滤选项）。
+/// [categoryOptions] 等选项由调用方从分类菜单分类后传入，
+/// 值即分类条 chip 的 id，面板点选与分类条走同一路径。
+List<FilterDimension> buildFilterDimensions({
+  required FilterState state,
+  required CatalogCapabilities capabilities,
+  List<FilterOption> categoryOptions = const [],
+  String categoryMode = '站源',
+  List<FilterOption> timeOptions = const [],
+  List<FilterOption> seasonOptions = const [],
+  List<FilterOption> yearOptions = const [],
+  bool releaseEnabled = false,
+  String releaseMode = '已加载',
+  List<({String tag, int count})> tagCounts = const [],
+  List<CatalogSort> sorts = const [],
+  Set<CatalogSort> remoteSorts = const {},
+}) {
+  FilterOption allOption(String label) => FilterOption('', label);
+  return [
+    if (capabilities.category && categoryOptions.length > 1)
+      FilterDimension(
+        id: FilterDimensionId.category,
+        title: '分类',
+        modeLabel: categoryMode,
+        options: [allOption('全部'), ...categoryOptions],
+        selected: {state.category},
+        searchable: categoryOptions.length > 24,
+      ),
+    if (capabilities.time && timeOptions.isNotEmpty)
+      FilterDimension(
+        id: FilterDimensionId.time,
+        title: '时间',
+        modeLabel: '站源',
+        options: [allOption('全部'), ...timeOptions],
+        selected: {state.time},
+      ),
+    if (capabilities.season && seasonOptions.isNotEmpty)
+      FilterDimension(
+        id: FilterDimensionId.season,
+        title: '季度',
+        modeLabel: '站源',
+        options: [allOption('全部'), ...seasonOptions],
+        selected: {state.season},
+      ),
+    if (yearOptions.isNotEmpty)
+      FilterDimension(
+        id: FilterDimensionId.year,
+        title: '年份',
+        modeLabel: '站源',
+        options: [allOption('全部'), ...yearOptions],
+        selected: {state.year},
+      ),
+    if (releaseEnabled)
+      FilterDimension(
+        id: FilterDimensionId.release,
+        title: '剧集状态',
+        modeLabel: releaseMode,
+        options: const [
+          FilterOption('', '全部'),
+          FilterOption('ongoing', '连载中'),
+          FilterOption('finished', '已完结'),
+          FilterOption('unknown', '状态未知'),
+        ],
+        selected: {state.release},
+      ),
+    if (capabilities.tags && (tagCounts.isNotEmpty || state.tags.isNotEmpty))
+      FilterDimension(
+        id: FilterDimensionId.tags,
+        title: '标签',
+        modeLabel: '已加载',
+        options: [
+          for (final entry in catalogTagChips(tagCounts, state.tags))
+            FilterOption(entry.tag, entry.tag, count: entry.count),
+        ],
+        selected: state.tags,
+        multi: true,
+      ),
+    if (sorts.isNotEmpty)
+      FilterDimension(
+        id: FilterDimensionId.sort,
+        title: '排序',
+        modeLabel: remoteSorts.contains(state.sort) ? '站源' : '已加载',
+        options: [
+          for (final sort in sorts) FilterOption(sort.name, sort.label),
+        ],
+        selected: {state.sort.name},
+      ),
+  ];
 }

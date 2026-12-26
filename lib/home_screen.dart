@@ -1255,7 +1255,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return id;
   }
 
-  void _changeCategory(String category) {
+  /// [keepPanel] 面板内点选时保持筛选面板展开（与分类条同状态）。
+  /// [clearSlots] 点「全部」是否连时间/季度/年份槽一起清：分类条
+  /// 「全部」清（rc.3 语义），面板分类组「全部」只清分类一维。
+  void _changeCategory(
+    String category, {
+    bool keepPanel = false,
+    bool clearSlots = true,
+  }) {
     category = _resolveCategory(category);
     if (category == _recommendationCategory && _group.id == 'hongguo') {
       if (_showRecommendations) return;
@@ -1263,7 +1270,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       setState(() {
         _showRecommendations = true;
         _selectionMode = false;
-        _catalogPanelOpen = false;
+        _catalogPanelOpen = keepPanel && _catalogPanelOpen;
         _selectedDramas.clear();
         _search.clear();
         _searchVisible = false;
@@ -1285,7 +1292,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       setState(() {
         _showRecommendations = false;
         _selectionMode = false;
-        _catalogPanelOpen = false;
+        _catalogPanelOpen = keepPanel && _catalogPanelOpen;
         _selectedDramas.clear();
         if (toggleOff) {
           selections.remove(_group.id);
@@ -1308,19 +1315,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (clearingAll &&
         !_showRecommendations &&
         _category.isEmpty &&
-        _timeSlot.isEmpty &&
-        _seasonSlot.isEmpty &&
-        _giriYearSlot.isEmpty) {
+        (!clearSlots ||
+            (_timeSlot.isEmpty &&
+                _seasonSlot.isEmpty &&
+                _giriYearSlot.isEmpty))) {
       return;
     }
     _debounce?.cancel();
     setState(() {
       _showRecommendations = false;
       _selectionMode = false;
-      _catalogPanelOpen = false;
+      _catalogPanelOpen = keepPanel && _catalogPanelOpen;
       _selectedDramas.clear();
       _categorySelections[_group.id] = category;
-      if (clearingAll) {
+      if (clearingAll && clearSlots) {
         _timeSelections.remove(_group.id);
         _seasonSelections.remove(_group.id);
         _giriYearSelections.remove(_group.id);
@@ -2024,6 +2032,191 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   CatalogView get _effectiveView =>
       effectiveCatalogView(widget.store.catalogView, _capabilities, _items);
 
+  /// 分类条与筛选面板共用的同一份筛选状态（0.9.4-rc.3 状态归一）。
+  ///
+  /// 分类/时间/季度按组存内存、面板侧维度持久化，但读写都经这里，
+  /// 改任一入口另一入口即时反映。Giri 年份与 MacCMS 年份同为 year。
+  FilterState get _filterState {
+    final view = _effectiveView;
+    String labelOf(String id) => _displayCategories
+        .where((entry) => entry.id == id)
+        .map((entry) => entry.name)
+        .firstOrNull ??
+        '';
+    return FilterState(
+      category: _category,
+      categoryLabel: labelOf(_category),
+      time: _timeSelections[_group.id]?.id ?? '',
+      timeLabel: labelOf(_timeSelections[_group.id]?.id ?? ''),
+      season: _seasonSelections[_group.id]?.id ?? '',
+      seasonLabel: labelOf(_seasonSelections[_group.id]?.id ?? ''),
+      year: _capabilities.year
+          ? view.year
+          : _giriYearSlot.startsWith('y:')
+          ? _giriYearSlot.substring(2)
+          : '',
+      release: view.release,
+      sort: view.sort,
+      tags: view.tags,
+      allSources: view.allSources,
+    );
+  }
+
+  /// 按当前站源组生成多维筛选维度组。
+  ///
+  /// 分类菜单条目按段分类：`h:` 时间、`s:` 季度、`y:` 年份（Giri），
+  /// 其余是分类。时间/季度组要求每条段在全源一致（段非空）才生成，
+  /// 多选聚合分类同名合并、只覆盖部分源时标注。
+  List<FilterDimension> get _filterDimensions {
+    final capabilities = _capabilities;
+    final categoryOptions = <FilterOption>[];
+    final timeOptions = <FilterOption>[];
+    final seasonOptions = <FilterOption>[];
+    final giriYearOptions = <FilterOption>[];
+    var timeConsistent = true;
+    var seasonConsistent = true;
+    var categoryPartial = false;
+    var categoryLocal = true;
+    for (final entry in _displayCategories) {
+      if (entry.id.isEmpty || entry.id == _recommendationCategory) continue;
+      final segment = _browser.categorySegment(_group, entry.id);
+      if (segment != null) {
+        switch (segment.kind) {
+          case 'h':
+            if (segment.segment.isEmpty) timeConsistent = false;
+            timeOptions.add(FilterOption(entry.id, entry.name));
+          case 's':
+            if (segment.segment.isEmpty) seasonConsistent = false;
+            seasonOptions.add(FilterOption(entry.id, entry.name));
+          default:
+            giriYearOptions.add(
+              FilterOption(segment.segment.substring(2), entry.name),
+            );
+        }
+        continue;
+      }
+      categoryOptions.add(FilterOption(entry.id, entry.name));
+      if (!entry.local) categoryLocal = false;
+      if (_browser.categorySourceCount(_group, entry.id) <
+          _group.sources.length) {
+        categoryPartial = true;
+      }
+    }
+    final currentYear = DateTime.now().year;
+    final yearOptions = capabilities.year
+        ? [
+            for (var year = currentYear; year > currentYear - 10; year--)
+              FilterOption('$year', '$year'),
+            if (_effectiveView.year.isNotEmpty &&
+                int.tryParse(_effectiveView.year) != null &&
+                (int.parse(_effectiveView.year) > currentYear ||
+                    int.parse(_effectiveView.year) <= currentYear - 10))
+              FilterOption(_effectiveView.year, _effectiveView.year),
+          ]
+        : giriYearOptions;
+    return buildFilterDimensions(
+      state: _filterState,
+      capabilities: capabilities,
+      categoryOptions: categoryOptions,
+      categoryMode: categoryLocal && categoryOptions.isNotEmpty
+          ? '已加载'
+          : categoryPartial
+          ? '部分站源'
+          : '站源',
+      timeOptions: timeConsistent ? timeOptions : const [],
+      seasonOptions: seasonConsistent ? seasonOptions : const [],
+      yearOptions: yearOptions,
+      releaseEnabled: catalogReleaseEnabled(capabilities, _items),
+      releaseMode: capabilities.isend ? '站源' : '已加载',
+      tagCounts: _tagFilterEnabled
+          ? catalogTagCounts(_tagPool).take(36).toList()
+          : const [],
+      sorts: availableCatalogSorts(capabilities, _items),
+      remoteSorts: capabilities.remoteSorts,
+    );
+  }
+
+  /// 面板维度点选：分类/时间/季度/年份（Giri）走分类条同一路径，
+  /// 面板侧维度走 CatalogView 持久化。
+  void _onFilterDimension(FilterDimensionId id, String value) {
+    final view = _effectiveView;
+    switch (id) {
+      case FilterDimensionId.category:
+        _changeCategory(value, keepPanel: true, clearSlots: false);
+      case FilterDimensionId.time:
+      case FilterDimensionId.season:
+        if (value.isEmpty) {
+          final selected = id == FilterDimensionId.time
+              ? _timeSelections[_group.id]?.id
+              : _seasonSelections[_group.id]?.id;
+          if (selected != null) _changeCategory(selected, keepPanel: true);
+        } else {
+          _changeCategory(value, keepPanel: true);
+        }
+      case FilterDimensionId.year:
+        if (_capabilities.year) {
+          unawaited(_setCatalogView(view.copyWith(year: value)));
+        } else if (value.isEmpty) {
+          final selected = _giriYearSelections[_group.id]?.id;
+          if (selected != null) _changeCategory(selected, keepPanel: true);
+        } else {
+          _changeCategory('category:$value年', keepPanel: true);
+        }
+      case FilterDimensionId.release:
+        unawaited(_setCatalogView(view.copyWith(release: value)));
+      case FilterDimensionId.sort:
+        unawaited(
+          _setCatalogView(
+            view.copyWith(
+              sort:
+                  CatalogSort.values
+                      .where((sort) => sort.name == value)
+                      .firstOrNull ??
+                  CatalogSort.source,
+            ),
+          ),
+        );
+      case FilterDimensionId.tags:
+        // 面板标签点选与汇总 chip 清除都传标签值：已选则取消；
+        // 空值是整组清空。
+        final next = {...view.tags};
+        if (value.isEmpty) {
+          next.clear();
+        } else if (!next.remove(value)) {
+          next.add(value);
+        }
+        unawaited(_setCatalogView(view.copyWith(tags: next)));
+    }
+  }
+
+  /// 一键清除全部筛选维度（保留搜索词），只重拉一次。
+  void _clearAllFilters() => unawaited(_clearAllFiltersAsync());
+
+  Future<void> _clearAllFiltersAsync() async {
+    _debounce?.cancel();
+    setState(() {
+      _showRecommendations = false;
+      _selectionMode = false;
+      _selectedDramas.clear();
+      _categorySelections[_group.id] = '';
+      _timeSelections.remove(_group.id);
+      _seasonSelections.remove(_group.id);
+      _giriYearSelections.remove(_group.id);
+      _items = [];
+      _hasMore = true;
+    });
+    // 先落盘清面板维度再重拉，否则 _load 会读到旧 year/isend/sort。
+    await saveUserChange(
+      context,
+      () => widget.store.setCatalogView(
+        CatalogView(allSources: widget.store.catalogView.allSources),
+      ),
+    );
+    if (!mounted) return;
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    _load(useCache: true);
+  }
+
   /// 行内「排序与筛选」面板（0.9.2）：点选即生效，不再弹底部弹窗。
   ///
   /// 手机放在筛选条下方、列表上方；各端都限高并可上下滚动。
@@ -2038,6 +2231,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ? catalogTagCounts(_tagPool).take(36).toList()
         : const [],
     scrollable: scrollable,
+    dimensions: _filterDimensions,
+    onDimensionChanged: _onFilterDimension,
+    onClearAll: _clearAllFilters,
     onChanged: (next) => unawaited(_setCatalogView(next)),
     onClose: () => setState(() => _catalogPanelOpen = false),
   );
@@ -3095,9 +3291,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return MediaQuery.sizeOf(context).width < 360 || scaled > 17;
   }
 
-  /// 当前筛选是否生效（剧集状态或标签任一非空）。
+  /// 当前筛选是否生效（任一筛选维度非空，不含排序）。
   bool _catalogViewFiltered(CatalogView view) =>
-      view.release.isNotEmpty || view.year.isNotEmpty || view.tags.isNotEmpty;
+      _filterState.activeFilterCount > 0;
 
   /// 排序与筛选入口（0.8.41：从顶栏 / 溢出菜单搬到「全部剧集」旁边）。
   ///
@@ -3108,10 +3304,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget _catalogViewChip() {
     final scheme = Theme.of(context).colorScheme;
     final view = _effectiveView;
-    final filtered = _catalogViewFiltered(view);
-    final active = view.sort != CatalogSort.source || filtered;
+    final activeCount = _filterState.activeCount;
+    final active = activeCount > 0;
     final dense = _denseCatalogHeader;
-    final label = filtered ? '已筛选' : '筛选';
+    final label = activeCount > 0 ? '筛选·$activeCount' : '筛选';
     final foreground = active ? scheme.primary : scheme.onSurfaceVariant;
     return Material(
       key: const ValueKey('open-catalog-view'),
@@ -3267,11 +3463,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         (!_onlineSearch ||
             _search.text.isEmpty ||
             _group.sources.any((source) => source.pagedSearch));
-    void clearFilter() => unawaited(
-      _setCatalogView(
-        CatalogView(allSources: widget.store.catalogView.allSources),
-      ),
-    );
+    void clearFilter() => _clearAllFilters();
     return Column(
       children: [
         // 0.8.38：桌面原来那块 Jellyfin 式单张主推横幅已经撤掉——热榜轮播
@@ -3334,6 +3526,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           key: ValueKey('filters-${_group.id}'),
           categories: _displayCategories,
           category: _displayCategory,
+          selectedIds: _showRecommendations
+              ? {_recommendationCategory}
+              : {
+                  if (_category.isNotEmpty) _category,
+                  if (_timeSelections[_group.id] != null)
+                    _timeSelections[_group.id]!.id,
+                  if (_seasonSelections[_group.id] != null)
+                    _seasonSelections[_group.id]!.id,
+                  if (_giriYearSelections[_group.id] != null)
+                    _giriYearSelections[_group.id]!.id,
+                  if (_category.isEmpty &&
+                      _timeSlot.isEmpty &&
+                      _seasonSlot.isEmpty &&
+                      _giriYearSlot.isEmpty)
+                    '',
+                },
           // 0.9.2：站源只有一个分类时整条分类选择隐藏。
           showCategories: _hasCategoryChoice,
           error: _categoriesError,
@@ -3363,8 +3571,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   key: const ValueKey('tv-catalog-sort'),
                   label: _catalogPanelOpen
                       ? '收起'
-                      : _catalogViewFiltered(_effectiveView)
-                      ? '已筛选'
+                      : _filterState.activeCount > 0
+                      ? '筛选·${_filterState.activeCount}'
                       : '筛选',
                   icon: Icons.sort_rounded,
                   onPressed: () => setState(

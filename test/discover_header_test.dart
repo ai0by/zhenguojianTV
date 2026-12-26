@@ -281,11 +281,15 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('open-catalog-view')));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const ValueKey('catalog-sort-heat')));
     await tester.tap(find.byKey(const ValueKey('catalog-sort-heat')));
     await tester.pumpAndSettle();
     expect(store.catalogView.sort, CatalogSort.heat);
     expect(find.text('排序与筛选'), findsOneWidget);
 
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('catalog-release-ongoing')),
+    );
     await tester.tap(find.byKey(const ValueKey('catalog-release-ongoing')));
     await tester.pumpAndSettle();
     expect(store.catalogView.release, 'ongoing');
@@ -339,7 +343,7 @@ void main() {
     expect(store.catalogView.tags, {'甜宠'});
     final chip = find.byKey(const ValueKey('open-catalog-view'));
     expect(
-      find.descendant(of: chip, matching: find.text('已筛选')),
+      find.descendant(of: chip, matching: find.text('筛选·1')),
       findsOneWidget,
     );
 
@@ -445,7 +449,7 @@ void main() {
 
     final chip = find.byKey(const ValueKey('open-catalog-view'));
     expect(
-      find.descendant(of: chip, matching: find.text('已筛选')),
+      find.descendant(of: chip, matching: find.text('筛选·1')),
       findsOneWidget,
     );
     expect(

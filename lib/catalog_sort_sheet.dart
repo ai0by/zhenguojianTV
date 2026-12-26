@@ -2,13 +2,13 @@ import 'package:flutter/material.dart';
 
 import 'catalog_sort.dart';
 
-/// 「排序与筛选」行内面板（0.9.2）。
+/// 「排序与筛选」行内面板（0.9.2 行内卡片，0.9.4-rc.3 多维度化）。
 ///
-/// 以前是 `showModalBottomSheet` 弹出来的底部面板，拉起后还因为内容在滚动
-/// 视图里、下拉手势被吃掉而拉不回去（用户反馈）。现在改成直接嵌在页面里
-/// 的可折叠卡片：点标题行的「排序 / 已筛选」胶囊展开 / 收起，点选即生效，
-/// 不再有遮罩和「应用」按钮，视觉上和「全部剧集」标题行连成一块。
-class CatalogViewPanel extends StatelessWidget {
+/// 按站源生成维度组：分类 → 时间/季度 → 年份 → 剧集状态 → 标签 →
+/// 排序，没数据的维度不生成。顶部已选汇总 chip 可逐个清除，
+/// 一键清除清全部维度（保留搜索词）。分类/时间/季度与分类条共用
+/// 同一份状态，面板点选即时反映到分类条。
+class CatalogViewPanel extends StatefulWidget {
   const CatalogViewPanel({
     super.key,
     required this.view,
@@ -22,41 +22,147 @@ class CatalogViewPanel extends StatelessWidget {
     this.remoteSorts = const {},
     this.currentYear,
     this.loadedCount = 0,
+    this.dimensions,
+    this.onDimensionChanged,
+    this.onClearAll,
   });
 
-  /// 当前生效的排序与筛选条件。
+  /// 当前生效的排序与筛选条件（面板侧维度）。
   final CatalogView view;
 
-  /// 条件变化时回调（点选即生效）。
+  /// 面板侧条件变化时回调（点选即生效）。
   final ValueChanged<CatalogView> onChanged;
 
   /// 收起面板。
   final VoidCallback onClose;
 
-  /// 当前剧库统计出的标签及出现次数（已截断）。
   final List<({String tag, int count})> tagCounts;
-
-  /// 面板限高并可上下滚动，避免标签多时把海报挤出屏幕或内容超屏够不着。
   final bool scrollable;
-
-  /// 当前站源真有数据的排序项（能力声明 ∩ 字段覆盖率）。
   final List<CatalogSort> sorts;
-
-  /// 当前站源是否有完结状态数据；没有则整组隐藏。
   final bool releaseEnabled;
   final bool yearEnabled;
   final Set<CatalogSort> remoteSorts;
   final int? currentYear;
-
-  /// 已加载条目数，面板明示本地排序作用域。
   final int loadedCount;
 
-  bool get _filtered =>
-      view.release.isNotEmpty || view.year.isNotEmpty || view.tags.isNotEmpty;
+  /// 按站源生成的完整维度组；为空时按旧参数只生成面板侧维度。
+  final List<FilterDimension>? dimensions;
+
+  /// 维度点选回调（分类/时间/季度/年份等与分类条同状态的维度）。
+  final void Function(FilterDimensionId id, String value)?
+  onDimensionChanged;
+
+  /// 一键清除全部维度（含分类/时间/季度）；为空时只重置面板侧。
+  final VoidCallback? onClearAll;
+
+  @override
+  State<CatalogViewPanel> createState() => _CatalogViewPanelState();
+}
+
+class _CatalogViewPanelState extends State<CatalogViewPanel> {
+  final _queries = <FilterDimensionId, String>{};
+  final _expanded = <FilterDimensionId>{};
+
+  List<FilterDimension> get _dimensions =>
+      widget.dimensions ??
+      buildFilterDimensions(
+        state: FilterState(
+          year: widget.view.year,
+          release: widget.view.release,
+          sort: widget.view.sort,
+          tags: widget.view.tags,
+          allSources: widget.view.allSources,
+        ),
+        capabilities: CatalogCapabilities(
+          sorts: widget.sorts.toSet(),
+          release: widget.releaseEnabled,
+          tags: widget.tagCounts.isNotEmpty || widget.view.tags.isNotEmpty,
+          year: widget.yearEnabled,
+          remoteSorts: widget.remoteSorts,
+          category: false,
+        ),
+        yearOptions: widget.yearEnabled
+            ? [for (final year in _years) FilterOption(year, year)]
+            : const [],
+        releaseEnabled: widget.releaseEnabled,
+        tagCounts: widget.tagCounts,
+        sorts: widget.sorts,
+        remoteSorts: widget.remoteSorts,
+      );
+
+  List<String> get _years {
+    final current = widget.currentYear ?? DateTime.now().year;
+    final years = [
+      for (var year = current; year > current - 10; year--) '$year',
+    ];
+    if (widget.view.year.isNotEmpty && !years.contains(widget.view.year)) {
+      years.insert(0, widget.view.year);
+    }
+    return years;
+  }
+
+  bool get _anyActive => _dimensions.any(
+    (dimension) => dimension.id == FilterDimensionId.sort
+        ? dimension.selected.any((value) => value != CatalogSort.source.name)
+        : dimension.active,
+  );
+
+  void _pick(FilterDimension dimension, FilterOption option) {
+    final onDimension = widget.onDimensionChanged;
+    if (onDimension != null) {
+      onDimension(dimension.id, option.value);
+      return;
+    }
+    final view = widget.view;
+    widget.onChanged(switch (dimension.id) {
+      FilterDimensionId.sort => view.copyWith(
+        sort: CatalogSort.values
+            .where((sort) => sort.name == option.value)
+            .firstOrNull,
+      ),
+      FilterDimensionId.release => view.copyWith(release: option.value),
+      FilterDimensionId.year => view.copyWith(year: option.value),
+      FilterDimensionId.tags => view.copyWith(
+        tags: dimension.selected.contains(option.value)
+            ? ({...view.tags}..remove(option.value))
+            : {...view.tags, option.value},
+      ),
+      _ => view,
+    });
+  }
+
+  void _clearDimension(FilterDimension dimension, String value) {
+    final onDimension = widget.onDimensionChanged;
+    if (onDimension != null) {
+      // 标签逐个清传标签值，其余维度传空值清整维；排序清回默认顺序。
+      onDimension(
+        dimension.id,
+        dimension.id == FilterDimensionId.tags
+            ? value
+            : dimension.id == FilterDimensionId.sort
+            ? CatalogSort.source.name
+            : '',
+      );
+      return;
+    }
+    final view = widget.view;
+    widget.onChanged(switch (dimension.id) {
+      FilterDimensionId.sort => view.copyWith(sort: CatalogSort.source),
+      FilterDimensionId.release => view.copyWith(release: ''),
+      FilterDimensionId.year => view.copyWith(year: ''),
+      FilterDimensionId.tags => view.copyWith(
+        tags: value.isEmpty
+            ? const <String>{}
+            : ({...view.tags}..remove(value)),
+      ),
+      _ => view,
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final dimensions = _dimensions;
     final content = Padding(
       padding: const EdgeInsets.fromLTRB(14, 10, 10, 14),
       child: Column(
@@ -78,7 +184,7 @@ class CatalogViewPanel extends StatelessWidget {
                   ),
                 ),
               ),
-              if (_filtered || view.sort != CatalogSort.source)
+              if (_anyActive)
                 TextButton(
                   key: const ValueKey('catalog-view-reset'),
                   style: TextButton.styleFrom(
@@ -87,10 +193,12 @@ class CatalogViewPanel extends StatelessWidget {
                     minimumSize: const Size(0, 32),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  onPressed: () => onChanged(
-                    CatalogView(allSources: view.allSources),
-                  ),
-                  child: const Text('重置', style: TextStyle(fontSize: 12.5)),
+                  onPressed: () =>
+                      widget.onClearAll?.call() ??
+                      widget.onChanged(
+                        CatalogView(allSources: widget.view.allSources),
+                      ),
+                  child: const Text('一键清除', style: TextStyle(fontSize: 12.5)),
                 ),
               IconButton(
                 key: const ValueKey('catalog-view-close'),
@@ -98,125 +206,26 @@ class CatalogViewPanel extends StatelessWidget {
                 visualDensity: VisualDensity.compact,
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-                onPressed: onClose,
+                onPressed: widget.onClose,
                 icon: const Icon(Icons.expand_less_rounded, size: 20),
               ),
             ],
           ),
-          const SizedBox(height: 4),
-          _sectionTitle(context, '排序'),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final sort in sorts)
-                _choice(
-                  context,
-                  key: ValueKey('catalog-sort-${sort.name}'),
-                  label: sort.label,
-                  selected: view.sort == sort,
-                  onTap: () => onChanged(view.copyWith(sort: sort)),
-                ),
-            ],
-          ),
-          if (releaseEnabled) ...[
-            const SizedBox(height: 16),
-            _sectionTitle(context, '剧集状态'),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final entry in const {
-                  '': '全部',
-                  'ongoing': '连载中',
-                  'finished': '已完结',
-                  'unknown': '状态未知',
-                }.entries)
-                  _choice(
-                    context,
-                    key: ValueKey(
-                      'catalog-release-${entry.key.isEmpty ? 'all' : entry.key}',
-                    ),
-                    label: entry.value,
-                    selected: view.release == entry.key,
-                    onTap: () => onChanged(view.copyWith(release: entry.key)),
-                  ),
-              ],
-            ),
-          ],
-          if (yearEnabled) ...[
-            const SizedBox(height: 16),
-            _sectionTitle(context, '年份'),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                _choice(
-                  context,
-                  key: const ValueKey('catalog-year-all'),
-                  label: '全部',
-                  selected: view.year.isEmpty,
-                  onTap: () => onChanged(view.copyWith(year: '')),
-                ),
-                for (final year in _years)
-                  _choice(
-                    context,
-                    key: ValueKey('catalog-year-$year'),
-                    label: year,
-                    selected: view.year == year,
-                    onTap: () => onChanged(view.copyWith(year: year)),
-                  ),
-              ],
-            ),
-          ],
-          if (_tagChips.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                _sectionTitle(context, '标签'),
-                const SizedBox(width: 6),
-                Text(
-                  '${_tagChips.length}',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: scheme.onSurfaceVariant.withValues(alpha: .7),
-                  ),
-                ),
-                const Spacer(),
-                if (view.tags.isNotEmpty)
-                  TextButton(
-                    key: const ValueKey('catalog-tags-clear'),
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      minimumSize: const Size(0, 30),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    onPressed: () =>
-                        onChanged(view.copyWith(tags: const <String>{})),
-                    child: Text(
-                      '清空 (${view.tags.length})',
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                  ),
-              ],
-            ),
+          if (_summaryChips(dimensions).isNotEmpty) ...[
             const SizedBox(height: 6),
             Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final entry in _tagChips) _tagChip(context, entry),
-              ],
+              spacing: 6,
+              runSpacing: 6,
+              children: _summaryChips(dimensions),
             ),
+          ],
+          for (final dimension in dimensions) ...[
+            const SizedBox(height: 16),
+            _dimensionSection(context, dimension),
           ],
           const SizedBox(height: 12),
           Text(
-            _scopeNote,
+            _scopeNote(dimensions),
             style: TextStyle(
               fontSize: 11.5,
               height: 1.4,
@@ -237,7 +246,7 @@ class CatalogViewPanel extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: content,
     );
-    if (!scrollable) return card;
+    if (!widget.scrollable) return card;
     final maxHeight = (MediaQuery.sizeOf(context).height * .55).clamp(
       300.0,
       520.0,
@@ -251,87 +260,241 @@ class CatalogViewPanel extends StatelessWidget {
     );
   }
 
-  List<({String tag, int count})> get _tagChips =>
-      catalogTagChips(tagCounts, view.tags);
-
-  List<String> get _years {
-    final current = currentYear ?? DateTime.now().year;
-    final years = [
-      for (var year = current; year > current - 10; year--) '$year',
-    ];
-    if (view.year.isNotEmpty && !years.contains(view.year)) {
-      years.insert(0, view.year);
-    }
-    return years;
-  }
-
-  String get _scopeNote {
-    final loaded = loadedCount > 0 ? '已加载的 $loadedCount 条' : '已加载的剧集';
-    if (remoteSorts.contains(view.sort)) {
-      return '「${view.sort.label}」为站源排序，向站源重新拉取；其余筛选只作用于$loaded。';
-    }
-    if (view.sort != CatalogSort.source) {
-      return '「${view.sort.label}」排序只作用于$loaded；缺少排序资料的条目排在最后。';
-    }
-    return '排序和筛选只作用于$loaded；缺少排序资料的条目排在最后。';
-  }
-
-  Widget _sectionTitle(BuildContext context, String text) => Text(
-    text,
-    style: TextStyle(
-      fontSize: 12,
-      fontWeight: FontWeight.w700,
-      letterSpacing: .3,
-      color: Theme.of(context).colorScheme.onSurfaceVariant,
-    ),
-  );
-
-  Widget _choice(
-    BuildContext context, {
-    required Key key,
-    required String label,
-    required bool selected,
-    required VoidCallback onTap,
-  }) {
+  List<Widget> _summaryChips(List<FilterDimension> dimensions) {
     final scheme = Theme.of(context).colorScheme;
-    return Material(
-      key: key,
-      color: selected
-          ? scheme.primary.withValues(alpha: .14)
-          : scheme.surface,
-      shape: StadiumBorder(
-        side: BorderSide(
-          color: selected
-              ? scheme.primary.withValues(alpha: .5)
-              : scheme.outlineVariant.withValues(alpha: .75),
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              color: selected ? scheme.primary : scheme.onSurfaceVariant,
+    final chips = <Widget>[];
+    for (final dimension in dimensions) {
+      for (final value in dimension.selected) {
+        if (value.isEmpty) continue;
+        if (dimension.id == FilterDimensionId.sort &&
+            value == CatalogSort.source.name) {
+          continue;
+        }
+        final option = dimension.options
+            .where((entry) => entry.value == value)
+            .firstOrNull;
+        final label = option?.label ?? value;
+        chips.add(
+          Material(
+            key: ValueKey('filter-summary-${dimension.id.name}-$value'),
+            color: scheme.primary.withValues(alpha: .14),
+            shape: StadiumBorder(
+              side: BorderSide(color: scheme.primary.withValues(alpha: .5)),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => _clearDimension(dimension, value),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 5, 6, 5),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    Icon(Icons.close_rounded, size: 13, color: scheme.primary),
+                  ],
+                ),
+              ),
             ),
           ),
+        );
+      }
+    }
+    return chips;
+  }
+
+  Widget _dimensionSection(BuildContext context, FilterDimension dimension) {
+    final scheme = Theme.of(context).colorScheme;
+    final query = (_queries[dimension.id] ?? '').trim().toLowerCase();
+    var options = dimension.options;
+    if (query.isNotEmpty) {
+      options = [
+        for (final option in options)
+          if (option.value.isEmpty ||
+              option.label.toLowerCase().contains(query))
+            option,
+      ];
+    }
+    final expanded = _expanded.contains(dimension.id) || query.isNotEmpty;
+    final pinned = [
+      for (final option in options)
+        if (dimension.selected.contains(option.value) &&
+            option.value.isNotEmpty)
+          option,
+    ];
+    final rest = [
+      for (final option in options)
+        if (!pinned.contains(option)) option,
+    ];
+    final visible = expanded
+        ? [...pinned, ...rest]
+        : [...pinned, ...rest.take(12)];
+    final hiddenCount = options.length - visible.length;
+    return Column(
+      key: ValueKey('catalog-dimension-${dimension.id.name}'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text(
+              dimension.title,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                letterSpacing: .3,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              dimension.modeLabel,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                color: scheme.onSurfaceVariant.withValues(alpha: .65),
+              ),
+            ),
+            if (dimension.id == FilterDimensionId.tags) ...[
+              const SizedBox(width: 6),
+              Text(
+                '${dimension.options.length}',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: scheme.onSurfaceVariant.withValues(alpha: .7),
+                ),
+              ),
+              const Spacer(),
+              if (dimension.selected.isNotEmpty)
+                TextButton(
+                  key: const ValueKey('catalog-tags-clear'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 30),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () => _clearDimension(dimension, ''),
+                  child: Text(
+                    '清空 (${dimension.selected.length})',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+            ],
+          ],
         ),
-      ),
+        if (dimension.searchable) ...[
+          const SizedBox(height: 8),
+          TextField(
+            key: ValueKey('catalog-dimension-search-${dimension.id.name}'),
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: '搜索${dimension.title}',
+              prefixIcon: const Icon(Icons.search_rounded, size: 16),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 8,
+              ),
+            ),
+            style: const TextStyle(fontSize: 13),
+            onChanged: (value) =>
+                setState(() => _queries[dimension.id] = value),
+          ),
+        ],
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final option in visible)
+              _choice(
+                context,
+                dimension: dimension,
+                option: option,
+                selected: dimension.selected.contains(option.value),
+              ),
+            if (hiddenCount > 0)
+              TextButton(
+                key: ValueKey(
+                  'catalog-dimension-expand-${dimension.id.name}',
+                ),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () =>
+                    setState(() => _expanded.add(dimension.id)),
+                child: Text(
+                  '展开全部 (${dimension.options.length})',
+                  style: const TextStyle(fontSize: 12.5),
+                ),
+              ),
+          ],
+        ),
+      ],
     );
   }
 
-  Widget _tagChip(BuildContext context, ({String tag, int count}) entry) {
+  String _scopeNote(List<FilterDimension> dimensions) {
+    final loaded = widget.loadedCount > 0
+        ? '已加载的 ${widget.loadedCount} 条'
+        : '已加载的剧集';
+    final hasRemote = dimensions.any(
+      (dimension) => dimension.modeLabel == '站源',
+    );
+    final hasLocal = dimensions.any(
+      (dimension) => dimension.modeLabel == '已加载',
+    );
+    if (hasRemote && hasLocal) {
+      return '标「站源」的维度向站源重新拉取；标「已加载」的只作用于$loaded。';
+    }
+    if (hasRemote) return '筛选向站源重新拉取。';
+    return '排序和筛选只作用于$loaded；缺少排序资料的条目排在最后。';
+  }
+
+  Key _optionKey(FilterDimension dimension, FilterOption option) =>
+      switch (dimension.id) {
+        FilterDimensionId.sort => ValueKey('catalog-sort-${option.value}'),
+        FilterDimensionId.release => ValueKey(
+          'catalog-release-${option.value.isEmpty ? 'all' : option.value}',
+        ),
+        FilterDimensionId.year => ValueKey(
+          'catalog-year-${option.value.isEmpty ? 'all' : option.value}',
+        ),
+        FilterDimensionId.tags => ValueKey('catalog-tag-${option.value}'),
+        FilterDimensionId.category => ValueKey(
+          'catalog-category-option-${option.value}',
+        ),
+        FilterDimensionId.time => ValueKey(
+          'catalog-time-option-${option.value}',
+        ),
+        FilterDimensionId.season => ValueKey(
+          'catalog-season-option-${option.value}',
+        ),
+      };
+
+  Widget _choice(
+    BuildContext context, {
+    required FilterDimension dimension,
+    required FilterOption option,
+    required bool selected,
+  }) {
     final scheme = Theme.of(context).colorScheme;
-    final selected = view.tags.contains(entry.tag);
     return Material(
-      key: ValueKey('catalog-tag-${entry.tag}'),
-      color: selected
-          ? scheme.primary.withValues(alpha: .14)
-          : scheme.surface,
+      key: _optionKey(dimension, option),
+      color: selected ? scheme.primary.withValues(alpha: .14) : scheme.surface,
       shape: StadiumBorder(
         side: BorderSide(
           color: selected
@@ -341,32 +504,27 @@ class CatalogViewPanel extends StatelessWidget {
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () {
-          final next = {...view.tags};
-          if (selected) {
-            next.remove(entry.tag);
-          } else {
-            next.add(entry.tag);
-          }
-          onChanged(view.copyWith(tags: next));
-        },
+        onTap: () => _pick(dimension, option),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          padding: EdgeInsets.symmetric(
+            horizontal: dimension.id == FilterDimensionId.tags ? 10 : 12,
+            vertical: dimension.id == FilterDimensionId.tags ? 5 : 6,
+          ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                entry.tag,
+                option.label,
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                   color: selected ? scheme.primary : scheme.onSurfaceVariant,
                 ),
               ),
-              if (entry.count > 0) const SizedBox(width: 4),
-              if (entry.count > 0)
+              if (option.count > 0) ...[
+                const SizedBox(width: 4),
                 Text(
-                  '${entry.count}',
+                  '${option.count}',
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
@@ -375,6 +533,7 @@ class CatalogViewPanel extends StatelessWidget {
                         : scheme.onSurfaceVariant.withValues(alpha: .6),
                   ),
                 ),
+              ],
             ],
           ),
         ),

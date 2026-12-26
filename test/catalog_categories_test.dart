@@ -64,6 +64,7 @@ class CategoryRepository extends FixtureRepository {
       CatalogCategory.all,
       CatalogCategory('h:24', '近24小时'),
       CatalogCategory('47', '示例分类'),
+      CatalogCategory('48', '另一分类'),
     ],
     'giri' => const [
       CatalogCategory.all,
@@ -757,4 +758,85 @@ void main() {
     expect(store.sources, isNotEmpty);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'filter panel stacks category time year and syncs the category bar',
+    (tester) async {
+      final repository = CategoryRepository();
+      await mount(tester, repository, source: 'senlin');
+      Future<void> tapKey(String key) async {
+        final finder = find.byKey(ValueKey(key));
+        await tester.ensureVisible(finder);
+        await tester.tap(finder);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+      }
+
+      repository.categoryRequests.clear();
+      await tapKey('open-catalog-view');
+      expect(find.text('排序与筛选'), findsOneWidget);
+      await tapKey('catalog-category-option-category:示例分类');
+      expect(repository.categoryRequests.last, 'senlin|47|1|');
+      // 面板保持展开，分类条 chip 同步点亮。
+      expect(find.text('排序与筛选'), findsOneWidget);
+      expect(
+        tester
+            .widget<ChoiceChip>(
+              find.byKey(const ValueKey('category-category:示例分类')),
+            )
+            .selected,
+        isTrue,
+      );
+      await tapKey('catalog-time-option-category:近24小时');
+      expect(repository.categoryRequests.last, 'senlin|47+h:24|1|');
+      final year = '${DateTime.now().year}';
+      await tapKey('catalog-year-$year');
+      expect(repository.categoryRequests.last, 'senlin|47+h:24+y:$year|1|');
+      // 胶囊计数含分类/时间/年份三维。
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('open-catalog-view')),
+          matching: find.text('筛选·3'),
+        ),
+        findsOneWidget,
+      );
+      // 已选汇总 chip 单独清时间，保留分类与年份。
+      await tapKey('filter-summary-time-category:近24小时');
+      expect(repository.categoryRequests.last, 'senlin|47+y:$year|1|');
+      // 一键清除清全部维度回到全部。
+      await tapKey('catalog-view-reset');
+      expect(repository.categoryRequests.last, 'senlin||1|');
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('open-catalog-view')),
+          matching: find.text('筛选'),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    },
+    skip: !allSourcesEnabled,
+  );
+
+  testWidgets('filter panel giri season and year stack', (tester) async {
+    final repository = CategoryRepository();
+    await mount(tester, repository, source: 'giri');
+    Future<void> tapKey(String key) async {
+      final finder = find.byKey(ValueKey(key));
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+    }
+
+    repository.categoryRequests.clear();
+    await tapKey('open-catalog-view');
+    await tapKey('catalog-season-option-category:冬季番');
+    expect(repository.categoryRequests.last, 'giri|s:1|1|');
+    await tapKey('catalog-year-2024');
+    expect(repository.categoryRequests.last, 'giri|s:1+y:2024|1|');
+    await tapKey('catalog-view-reset');
+    expect(repository.categoryRequests.last, 'giri||1|');
+    expect(tester.takeException(), isNull);
+  }, skip: !allSourcesEnabled);
 }

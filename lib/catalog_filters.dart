@@ -28,6 +28,7 @@ class CatalogFilters extends StatefulWidget {
     this.onRankings,
     this.rankingsEnabled = true,
     this.showCategories = true,
+    this.selectedIds = const {},
   });
 
   final List<CatalogCategory> categories;
@@ -50,6 +51,12 @@ class CatalogFilters extends StatefulWidget {
 
   /// 是否展示分类选择（0.9.2）：站源只有一个分类时不展示。
   final bool showCategories;
+
+  /// 叠加选中态（分类×时间/季度/年份同时点亮）；为空时只认 [category]。
+  final Set<String> selectedIds;
+
+  bool isSelected(String id) =>
+      selectedIds.isEmpty ? id == category : selectedIds.contains(id);
 
   @override
   State<CatalogFilters> createState() => _CatalogFiltersState();
@@ -106,7 +113,7 @@ class _CatalogFiltersState extends State<CatalogFilters> {
     final categories = widget.categories;
 
     Widget chip(CatalogCategory entry) {
-      final selected = entry.id == widget.category;
+      final selected = widget.isSelected(entry.id);
       return Padding(
         padding: const EdgeInsets.only(right: 8),
         child: ChoiceChip(
@@ -400,7 +407,7 @@ class _CatalogFiltersState extends State<CatalogFilters> {
 
   Widget _panelChip(BuildContext context, CatalogCategory entry) {
     final scheme = Theme.of(context).colorScheme;
-    final selected = entry.id == widget.category;
+    final selected = widget.isSelected(entry.id);
     return Material(
       key: ValueKey('panel-category-${entry.id}'),
       color: selected ? scheme.primary.withValues(alpha: .14) : scheme.surface,
@@ -451,7 +458,7 @@ class _CatalogFiltersState extends State<CatalogFilters> {
                       child: RemoteButton(
                         key: ValueKey('category-${entry.id}'),
                         label: entry.name,
-                        selected: entry.id == widget.category,
+                        selected: widget.isSelected(entry.id),
                         onPressed: () => widget.onCategory(entry.id),
                       ),
                     ),

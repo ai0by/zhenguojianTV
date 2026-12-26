@@ -232,6 +232,14 @@ class CatalogBrowser {
     group,
   ).where((choice) => choice.category.id == category).firstOrNull;
 
+  /// 某个分类实际覆盖组内几个站源（多选聚合时面板标注「仅 X 源」）。
+  int categorySourceCount(SourceGroup group, String category) {
+    final choice = _choice(group, category);
+    if (choice == null) return 0;
+    if (choice.category.local) return group.sources.length;
+    return choice.requests.length;
+  }
+
   ({String kind, String segment})? categorySegment(
     SourceGroup group,
     String category,
