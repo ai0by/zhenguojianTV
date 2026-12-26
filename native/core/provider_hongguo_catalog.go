@@ -29,10 +29,50 @@ type libraryUpdateKey struct{}
 type libraryKnownKey struct{}
 
 func (downloader *Downloader) fetchHongguoAppCatalog(ctx context.Context) ([]Drama, error) {
-	return downloader.fetchHongguoAppCatalogCategory(ctx, "")
+	return downloader.fetchHongguoAppCatalogCategory(ctx, "", "")
 }
 
-func (downloader *Downloader) fetchHongguoAppCatalogCategory(ctx context.Context, category string) ([]Drama, error) {
+// hongguoSortValue 把 CatalogSort 映射到 select_items.sort 的取值；
+// 不支持/空返回空，调用方回落默认 online_time。
+func hongguoSortValue(sort string) string {
+	switch normalizeCatalogSort(sort) {
+	case "heat":
+		return "hot"
+	case "views":
+		return "play_count"
+	case "date":
+		return "online_time"
+	}
+	return ""
+}
+
+// hongguoFeedKey 分页游标 key：显式远程排序独立游标，不与默认序
+// 共用 offset/session；无 sort 时与旧 key 逐字一致。
+func hongguoFeedKey(category, genreKey, sort string) string {
+	key := genreKey
+	if category != "" {
+		key = "category:" + genreKey
+	}
+	if hongguoSortValue(sort) != "" {
+		key += "|sort:" + normalizeCatalogSort(sort)
+	}
+	return key
+}
+
+func hongguoFeedKeyKnown(name string) bool {
+	for _, genre := range hongguoAppGenres {
+		for _, category := range []string{"", genre.key} {
+			for _, sort := range []string{"", "heat", "views", "date"} {
+				if name == hongguoFeedKey(category, genre.key, sort) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (downloader *Downloader) fetchHongguoAppCatalogCategory(ctx context.Context, category, catalogSort string) ([]Drama, error) {
 	genres := hongguoAppGenres
 	if category != "" {
 		genres = nil
@@ -46,10 +86,12 @@ func (downloader *Downloader) fetchHongguoAppCatalogCategory(ctx context.Context
 		}
 	}
 	feedKey := func(key string) string {
-		if category != "" {
-			return "category:" + key
-		}
-		return key
+		return hongguoFeedKey(category, key, catalogSort)
+	}
+	sortValue := hongguoSortValue(catalogSort)
+	explicitSort := sortValue != ""
+	if !explicitSort {
+		sortValue = "online_time"
 	}
 	client := downloader.hongguoClient()
 	client.catalogMu.Lock()
@@ -111,7 +153,7 @@ func (downloader *Downloader) fetchHongguoAppCatalogCategory(ctx context.Context
 				"req_type": "only_content", "need_selector_panel": false, "client_req_type": 3,
 				"session_id": cursor.SessionID, "filter_ids": "",
 				"select_items": map[string]any{
-					"genre": []string{genre.key}, "sort": []string{"online_time"}, "gender": []string{},
+					"genre": []string{genre.key}, "sort": []string{sortValue}, "gender": []string{},
 					"category_dim_theme": []string{}, "category_dim_role": []string{}, "category_dim_epoch": []string{},
 					"online_time": []string{}, "creation_status": []string{},
 				},
@@ -189,7 +231,10 @@ func (downloader *Downloader) fetchHongguoAppCatalogCategory(ctx context.Context
 			break
 		}
 	}
-	sort.SliceStable(dramas, func(left, right int) bool { return dramas[left].DisplayTitle() < dramas[right].DisplayTitle() })
+	// 显式远程排序保留站方顺序；默认序仍按标题重排（剧库并集口径）。
+	if !explicitSort {
+		sort.SliceStable(dramas, func(left, right int) bool { return dramas[left].DisplayTitle() < dramas[right].DisplayTitle() })
+	}
 	return dramas, errors.Join(failures...)
 }
 

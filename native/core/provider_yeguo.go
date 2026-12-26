@@ -335,10 +335,24 @@ func yeguoFilterDramas(items []Drama, query string) []Drama {
 }
 
 func (d *Downloader) fetchYeguoCatalogPage(ctx context.Context, page int, query string) ([]Drama, bool, error) {
+	return d.fetchYeguoCatalogPageSort(ctx, page, query, "")
+}
+
+// fetchYeguoCatalogPageSort：heat->recommend=2、date->recommend=1；
+// 显式排序绕过首页聚合捷径（首页是多栏目混排，不代表该排序）。
+func (d *Downloader) fetchYeguoCatalogPageSort(ctx context.Context, page int, query, catalogSort string) ([]Drama, bool, error) {
 	if page < 1 {
 		page = 1
 	}
-	if query == "" && page == 1 {
+	recommend := "1"
+	explicitSort := false
+	switch normalizeCatalogSort(catalogSort) {
+	case "heat":
+		recommend, explicitSort = "2", true
+	case "date":
+		recommend, explicitSort = "1", true
+	}
+	if query == "" && page == 1 && !explicitSort {
 		root, _, err := d.fetchYeguoPayload(ctx, "/")
 		if err == nil {
 			items := yeguoDramas(root)
@@ -358,9 +372,10 @@ func (d *Downloader) fetchYeguoCatalogPage(ctx context.Context, page int, query 
 	attempts := []map[string]string{{
 		"page": strconv.Itoa(page), "limit": strconv.Itoa(yeguoPageSize), "page_size": strconv.Itoa(yeguoPageSize),
 		// 0.8.36：野果 exploreList 的 recommend=1 是「最新」、2 是「最热」，
-		// 不传时服务端按热度回。用户要求目录默认按时间加载，这里显式指定。
-		// 这个参数只对目录生效；搜索仍走 /api/search/result，不加排序。
-		"recommend": "1",
+		// 不传时服务端按热度回。目录默认按时间加载（recommend=1），
+		// 显式 heat 才切 2。这个参数只对目录生效；搜索仍走
+		// /api/search/result，不加排序。
+		"recommend": recommend,
 	}}
 	if strings.TrimSpace(query) != "" {
 		endpoint = "/api/search/result"

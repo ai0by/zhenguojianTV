@@ -509,11 +509,16 @@ class DramaTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final television = AppLayout.isTelevision(context);
+    // 角标优先用调用方给的（追剧状态等），没有时用集数状态
+    // （更新至X集 / 全X集），追番不用点进详情就知道更到哪。
+    final effectiveBadge = (badge != null && badge!.isNotEmpty)
+        ? badge!
+        : drama.episodeBadge;
     final coverStack = Stack(
       fit: StackFit.expand,
       children: [
         DramaCover(drama: drama, repository: repository),
-        if (badge != null && badge!.isNotEmpty)
+        if (effectiveBadge.isNotEmpty)
           Positioned(
             left: 6,
             right: 6,
@@ -529,7 +534,7 @@ class DramaTile extends StatelessWidget {
                   vertical: 4,
                 ),
                 child: Text(
-                  badge!,
+                  effectiveBadge,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -619,7 +624,7 @@ class DramaTile extends StatelessWidget {
           focusStyle: RemoteFocusStyle.corners,
           label:
               '${drama.title}${drama.episodes > 0 ? '，${drama.episodes}集' : ''}'
-              '${badge == null ? '' : '，$badge'}',
+              '${effectiveBadge.isEmpty ? '' : '，$effectiveBadge'}',
           child: content,
         ),
       );

@@ -52,6 +52,16 @@ var rankingBoards = []rankingBoard{
 	{ID: "faguo-anime", Source: sourceFaguo, Name: "动漫月榜", Description: "发果站点动漫月榜。", path: "/xzyxvt/dongmann.html"},
 	{ID: "jcydm-riman", Source: sourceJcydm, Name: "日漫榜", Description: "囧次元日本动漫人气榜。", upstreamKey: "riman"},
 	{ID: "jcydm-juchang", Source: sourceJcydm, Name: "剧场榜", Description: "囧次元动漫剧场人气榜。", upstreamKey: "juchangban"},
+	// 计算榜（provider_rankings_computed.go）：接口无排序参数，用真字段本地排。
+	// Giri 接口 limit=500 可全量拉取，hits_day/week/month 为真日/周/月热度；
+	// 魔都全量靠本地剧库（快照同步后），无库时各分类最新样本兜底并明示口径。
+	{ID: "giri-day", Source: sourceGiri, Name: "日热度榜", Description: "Giri 全库按站点日热度排序。", upstreamKey: "day"},
+	{ID: "giri-week", Source: sourceGiri, Name: "周热度榜", Description: "Giri 全库按站点周热度排序。", upstreamKey: "week"},
+	{ID: "giri-month", Source: sourceGiri, Name: "月热度榜", Description: "Giri 全库按站点月热度排序。", upstreamKey: "month"},
+	{ID: "modu-views", Source: sourceModu, Name: "总播放榜", Description: "魔都动漫按总播放量排序。", upstreamKey: "views"},
+	{ID: "modu-recent", Source: sourceModu, Name: "近期热播", Description: "魔都动漫近7天更新中按总播放量排序。", upstreamKey: "recent"},
+	{ID: "modu-r18-views", Source: sourceModuR18, Name: "总播放榜", Description: "魔都里番按总播放量排序。", upstreamKey: "views"},
+	{ID: "modu-r18-recent", Source: sourceModuR18, Name: "近期热播", Description: "魔都里番近7天更新中按总播放量排序。", upstreamKey: "recent"},
 }
 
 type rankingItem struct {
@@ -190,21 +200,20 @@ func (d *Downloader) fetchRankingPage(ctx context.Context, board rankingBoard, p
 		return parseHuangguoRanking(body, board)
 	// ---- 0.8.25 第三批：黄剧 / 51 / E站 / 网果 / 发果 / 囧次元的榜单。
 	case sourceHuangju:
-		// 黄剧的 /dramas 接口本身支持 sort=hot/new，目录页一直在用；
-		// 榜单只是「不带分类、按排序取前几页」，直接复用。
-		// 注意 latest 必须传 @new（sort=new），空分类是 sort=hot。
+		// 黄剧 /dramas 支持 sort=hot/new；榜单显式传 sort，
+		// 目录默认序（new）不再连带影响热播榜。
 		if page < 1 || page > 25 {
 			return rankingPage{}, errors.New("榜单页码无效")
 		}
-		category := ""
+		sortKey := "hot"
 		if board.upstreamKey == "new" {
-			category = huangjuNewestCategory
+			sortKey = "new"
 		}
-		items, _, err := d.fetchHuangjuCatalogPage(ctx, page, category, "")
+		items, hasMore, err := d.fetchHuangjuCatalogPageSort(ctx, page, "", "", sortKey)
 		if err != nil {
 			return rankingPage{}, err
 		}
-		return buildHuangjuRanking(items, board, page)
+		return buildHuangjuRanking(items, board, page, hasMore)
 	case sourceDuanju51:
 		// 改版后是 /ranks/{hot,recommend,potential}/ 三张单页榜，20 条一页，
 		// 没有分页器；卡片换成 hg-rank-item，由 duanju51CardDramas 统一解析。
@@ -222,12 +231,7 @@ func (d *Downloader) fetchRankingPage(ctx context.Context, board rankingBoard, p
 		if err != nil {
 			return rankingPage{}, err
 		}
-		result, err := buildDuanju51Ranking(duanju51CardDramas(body), board, page)
-		if err != nil {
-			return rankingPage{}, err
-		}
-		result.HasMore, result.TotalPages = false, 1
-		return result, nil
+		return buildDuanju51Ranking(duanju51CardDramas(body), board, page)
 	case sourceEZDMW:
 		if page != 1 {
 			return rankingPage{}, errors.New("该榜单只有一页")
@@ -270,6 +274,8 @@ func (d *Downloader) fetchRankingPage(ctx context.Context, board rankingBoard, p
 			return rankingPage{}, err
 		}
 		return parseJcydmRanking(body, base, board)
+	case sourceGiri, sourceModu, sourceModuR18:
+		return d.fetchComputedRankingPage(ctx, board, page)
 	default:
 		return rankingPage{}, fmt.Errorf("不支持的榜单站源 %s", board.Source)
 	}

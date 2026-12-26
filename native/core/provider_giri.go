@@ -49,16 +49,68 @@ var giriCategories = []nativeCategory{
 	{ID: "y:2020", Name: "2020年"},
 }
 
-func validGiriCategory(category string) bool {
+// parseGiriCategory 解析复合筛选编码 `s:<一月|四月|七月|十月>+y:<年份>`
+// 的任意子集（段序固定 s 在前 y 在后，重复维度拒绝）。单段编码与
+// 旧分类菜单 id 逐字一致，旧缓存桶兼容。
+func parseGiriCategory(category string) (season, year string, ok bool) {
+	category = strings.TrimSpace(category)
 	if category == "" {
-		return true
+		return "", "", true
 	}
-	for _, entry := range giriCategories {
-		if entry.ID == category {
-			return true
+	parts := strings.Split(category, "+")
+	if len(parts) > 2 {
+		return "", "", false
+	}
+	rank := -1
+	for _, part := range parts {
+		var segmentRank int
+		switch {
+		case strings.HasPrefix(part, "s:"):
+			segmentRank = 0
+			season = strings.TrimPrefix(part, "s:")
+			switch season {
+			case "一月", "四月", "七月", "十月":
+			default:
+				return "", "", false
+			}
+		case strings.HasPrefix(part, "y:"):
+			segmentRank = 1
+			year = strings.TrimPrefix(part, "y:")
+			if len(year) != 4 || strings.IndexFunc(year, func(r rune) bool {
+				return r < '0' || r > '9'
+			}) >= 0 {
+				return "", "", false
+			}
+		default:
+			return "", "", false
 		}
+		if segmentRank <= rank {
+			return "", "", false
+		}
+		rank = segmentRank
 	}
-	return false
+	return season, year, true
+}
+
+func validGiriCategory(category string) bool {
+	_, _, ok := parseGiriCategory(category)
+	return ok
+}
+
+// giriOrderBy 把 CatalogSort 映射到 get_list 的 orderby 参数；
+// 不支持/空返回空，不下发参数保持站方默认序。
+func giriOrderBy(sort string) string {
+	switch normalizeCatalogSort(sort) {
+	case "views":
+		return "hits"
+	case "score":
+		return "score"
+	case "heat":
+		return "hits_day"
+	case "date":
+		return "pubdate"
+	}
+	return ""
 }
 
 type giriRow struct {
@@ -70,6 +122,10 @@ type giriRow struct {
 	Content  string        `json:"vod_content"`
 	Actor    string        `json:"vod_actor"`
 	Score    string        `json:"vod_score"`
+	Hits     maccmsFlexInt `json:"vod_hits"`
+	HitsDay  maccmsFlexInt `json:"vod_hits_day"`
+	HitsWeek maccmsFlexInt `json:"vod_hits_week"`
+	HitsMon  maccmsFlexInt `json:"vod_hits_month"`
 	Area     string        `json:"vod_area"`
 	Year     string        `json:"vod_year"`
 	Class    string        `json:"vod_class"`
@@ -216,12 +272,17 @@ func giriDramaFromRow(row giriRow) Drama {
 		Desc: desc, Intro: desc, Cover: cover, CoverURL: cover,
 		EpisodeCount: giriEpisodeCount(row.Remarks),
 		Category:     category, ChannelName: "Giri动漫",
-		Remark: strings.TrimSpace(row.Remarks), Heat: strings.TrimSpace(row.Score),
+		Remark: strings.TrimSpace(row.Remarks), ReleaseStatus: knownReleaseStatus(row.Remarks),
+		Score: normalizedVodScore(row.Score), Views: vodHitsText(row.Hits),
 		OnlineDate: online, Tags: tags,
 	}
 }
 
 func (d *Downloader) fetchGiriCatalogPage(ctx context.Context, page int, category, query string) ([]Drama, bool, error) {
+	return d.fetchGiriCatalogPageSort(ctx, page, category, query, "")
+}
+
+func (d *Downloader) fetchGiriCatalogPageSort(ctx context.Context, page int, category, query, sort string) ([]Drama, bool, error) {
 	if page < 1 || page > giriMaxPage {
 		return nil, false, errors.New("Giri动漫目录页码无效")
 	}
@@ -239,11 +300,15 @@ func (d *Downloader) fetchGiriCatalogPage(ctx context.Context, page int, categor
 	if query != "" {
 		values.Set("vod_name", query)
 	}
-	if season, found := strings.CutPrefix(category, "s:"); found {
+	season, year, _ := parseGiriCategory(category)
+	if season != "" {
 		values.Set("vod_area", season)
 	}
-	if year, found := strings.CutPrefix(category, "y:"); found {
+	if year != "" {
 		values.Set("vod_year", year)
+	}
+	if orderBy := giriOrderBy(sort); orderBy != "" {
+		values.Set("orderby", orderBy)
 	}
 	var payload giriListPayload
 	if err := d.giriRequest(ctx, "get_list", values, &payload); err != nil {

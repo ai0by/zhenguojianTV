@@ -134,12 +134,22 @@ func catalogBucketAccessTime(state nativeCatalogState) time.Time {
 // localCachedFallback 森林 / 2048 在线请求失败时回退有界本地缓存：
 // 只给目录页兜底（无对应桶时在全部本地条目里按分类过滤）。搜索一律
 // 在线，不在这里回退本地条目。
-func (engine *nativeEngine) localCachedFallback(source, category, query string, page int) (nativeCatalogResult, bool) {
+func (engine *nativeEngine) localCachedFallback(source, category, sort, query string, page int) (nativeCatalogResult, bool) {
 	if !isBoundedCatalogSource(source) || query != "" {
 		return nativeCatalogResult{}, false
 	}
-	cached := engine.nativeCached(nativeCatalogKey(source, category))
-	if len(cached.Items) == 0 && category != "" {
+	cached := engine.nativeCached(nativeCatalogKey(source, category, sort))
+	// MacCMS 复合编码带 y/e 时不扫桶兜底：本地条目没有可靠年份/
+	// 完结字段可匹配（OnlineDate 是更新时间、ReleaseStatus 多为
+	// unknown），扫出来的结果会冒充年份/完结筛选。同编码同排序的
+	// 精确桶（上面已查）是在线请求时按参数存的，可以用。
+	scanFallback := category != ""
+	if _, found := maccmsAPIProfileFor(source); found {
+		if filter, valid := parseSenlinCategory(category); valid && (filter.year != "" || filter.isend != "") {
+			scanFallback = false
+		}
+	}
+	if len(cached.Items) == 0 && scanFallback {
 		engine.mu.Lock()
 		seen := map[string]bool{}
 		for key, bucket := range engine.catalogs {
@@ -167,7 +177,8 @@ func (engine *nativeEngine) localCachedFallback(source, category, query string, 
 func boundedItemMatchesCategory(source, category string, item nativeDrama) bool {
 	switch canonicalProviderSource(source) {
 	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua:
-		typeID, _, _ := parseSenlinCategory(category)
+		filter, _ := parseSenlinCategory(category)
+		typeID := filter.typeID
 		if typeID == "" {
 			return true
 		}
@@ -198,11 +209,17 @@ func boundedItemMatchesCategory(source, category string, item nativeDrama) bool 
 		}
 		return false
 	case sourceGiri:
-		if season, found := strings.CutPrefix(category, "s:"); found {
-			return strings.HasSuffix(item.Category, season)
+		// 复合编码 s+y 叠加：条目 Category 是「<年份>年<季度>」，
+		// 两段都要对上；排序不影响条目集合，兜底忽略 sort。
+		season, year, valid := parseGiriCategory(category)
+		if !valid {
+			return false
 		}
-		if year, found := strings.CutPrefix(category, "y:"); found {
-			return strings.HasPrefix(item.Category, year+"年")
+		if season != "" && !strings.HasSuffix(item.Category, season) {
+			return false
+		}
+		if year != "" && !strings.HasPrefix(item.Category, year+"年") {
+			return false
 		}
 		return true
 	case sourceAI2048:

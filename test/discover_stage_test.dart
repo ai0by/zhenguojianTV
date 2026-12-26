@@ -58,7 +58,11 @@ class StageRepository extends FixtureRepository {
 
   /// 本地剧库：每个分类 [perCategory] 部，舞台就是从这里面挑的。
   @override
-  Future<CatalogPage> cached(String source, {String category = ''}) async =>
+  Future<CatalogPage> cached(
+    String source, {
+    String category = '',
+    String sort = '',
+  }) async =>
       CatalogPage([
         for (final id in _categories)
           for (var index = 0; index < perCategory; index++)
@@ -82,6 +86,7 @@ class StageRepository extends FixtureRepository {
     int page = 1,
     String query = '',
     String category = '',
+    String sort = '',
     bool force = false,
   }) async {
     pages.add(page);
@@ -112,7 +117,11 @@ class LocalOnlyRepository extends StageRepository {
   static const localNames = ['都市', '逆袭', '甜宠'];
 
   @override
-  Future<CatalogPage> cached(String source, {String category = ''}) async {
+  Future<CatalogPage> cached(
+    String source, {
+    String category = '',
+    String sort = '',
+  }) async {
     final base = await super.cached(source, category: category);
     return CatalogPage([
       ...base.items,

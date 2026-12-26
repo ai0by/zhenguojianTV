@@ -228,6 +228,12 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 	if fresh.Views == "" {
 		fresh.Views = previous.Views
 	}
+	if fresh.Score == "" {
+		fresh.Score = previous.Score
+	}
+	if fresh.Remark == "" {
+		fresh.Remark = previous.Remark
+	}
 	if fresh.OnlineDate == "" {
 		fresh.OnlineDate = previous.OnlineDate
 	}
@@ -470,6 +476,7 @@ func (engine *nativeEngine) absorbDramas(source string, items []nativeDrama) (ch
 // 这里只覆盖会随远程刷新变化的那些字段，够用来判断"要不要落盘"。
 func nativeDramaEqual(first, second nativeDrama) bool {
 	if first.Heat != second.Heat || first.Views != second.Views ||
+		first.Score != second.Score || first.Remark != second.Remark ||
 		first.OnlineDate != second.OnlineDate || first.ReleaseStatus != second.ReleaseStatus ||
 		first.Title != second.Title || first.Cover != second.Cover ||
 		first.Episodes != second.Episodes || first.Category != second.Category ||

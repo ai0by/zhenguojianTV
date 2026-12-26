@@ -7,7 +7,8 @@ enum CatalogSort {
   season('自然季号'),
   date('上线日期'),
   heat('热度'),
-  views('播放量');
+  views('播放量'),
+  score('评分');
 
   const CatalogSort(this.label);
   final String label;
@@ -17,11 +18,13 @@ class CatalogView {
   const CatalogView({
     this.sort = CatalogSort.source,
     this.release = '',
+    this.year = '',
     this.allSources = false,
     this.tags = const {},
   });
   final CatalogSort sort;
   final String release;
+  final String year;
   final bool allSources;
 
   /// 标签筛选（0.9.0，目前只有红果有标签数据）。
@@ -33,11 +36,13 @@ class CatalogView {
   CatalogView copyWith({
     CatalogSort? sort,
     String? release,
+    String? year,
     bool? allSources,
     Set<String>? tags,
   }) => CatalogView(
     sort: sort ?? this.sort,
     release: release ?? this.release,
+    year: year ?? this.year,
     allSources: allSources ?? this.allSources,
     tags: tags ?? this.tags,
   );
@@ -45,6 +50,7 @@ class CatalogView {
   Map<String, dynamic> toJson() => {
     'sort': sort.name,
     'release': release,
+    'year': year,
     'allSources': allSources,
     'tags': tags.toList()..sort(),
   };
@@ -58,11 +64,129 @@ class CatalogView {
     release: {'', 'finished', 'ongoing', 'unknown'}.contains(value['release'])
         ? value['release'] as String
         : '',
+    year: value['year'] is String &&
+            RegExp(r'^\d{4}$').hasMatch(value['year'] as String)
+        ? value['year'] as String
+        : '',
     allSources: value['allSources'] == true,
     tags: {
       for (final tag in value['tags'] as List? ?? const [])
         if (tag is String && tag.trim().isNotEmpty) tag.trim(),
     },
+  );
+}
+
+class FilterQuery {
+  const FilterQuery({
+    this.category = '',
+    this.time = '',
+    this.year = '',
+    this.isend,
+    this.sort = CatalogSort.source,
+    this.query = '',
+    this.tags = const {},
+  });
+
+  final String category;
+  final String time;
+  final String year;
+  final bool? isend;
+  final CatalogSort sort;
+  final String query;
+  final Set<String> tags;
+
+  String get compositeCategory => composeFilterCategory(
+    category: category,
+    time: time,
+    year: year,
+    isend: isend,
+  );
+
+  String get signature => [
+    category,
+    time,
+    year,
+    isend?.toString() ?? '',
+    sort.name,
+    query,
+    (tags.toList()..sort()).join(','),
+  ].join('|');
+
+  FilterQuery copyWith({
+    String? category,
+    String? time,
+    String? year,
+    Object? isend = _unset,
+    CatalogSort? sort,
+    String? query,
+    Set<String>? tags,
+  }) => FilterQuery(
+    category: category ?? this.category,
+    time: time ?? this.time,
+    year: year ?? this.year,
+    isend: identical(isend, _unset) ? this.isend : isend as bool?,
+    sort: sort ?? this.sort,
+    query: query ?? this.query,
+    tags: tags ?? this.tags,
+  );
+
+  static const _unset = Object();
+}
+
+String composeFilterCategory({
+  String category = '',
+  String time = '',
+  String year = '',
+  bool? isend,
+}) => [
+  if (category.isNotEmpty) category,
+  if (time.isNotEmpty) time,
+  if (year.isNotEmpty) 'y:$year',
+  if (isend != null) 'e:${isend ? 1 : 0}',
+].join('+');
+
+FilterQuery parseFilterCategory(
+  String value, {
+  CatalogSort sort = CatalogSort.source,
+  String query = '',
+  Set<String> tags = const {},
+}) {
+  final parts = value.split('+');
+  var time = '';
+  var year = '';
+  bool? isend;
+  var end = parts.length;
+  while (end > 0) {
+    final segment = parts[end - 1];
+    if (RegExp(r'^[hs]:\d+$').hasMatch(segment) && time.isEmpty) {
+      time = segment;
+    } else if (RegExp(r'^y:\d{4}$').hasMatch(segment) && year.isEmpty) {
+      year = segment.substring(2);
+    } else if ((segment == 'e:1' || segment == 'e:0') && isend == null) {
+      isend = segment == 'e:1';
+    } else {
+      break;
+    }
+    end--;
+  }
+  return FilterQuery(
+    category: parts.take(end).join('+'),
+    time: time,
+    year: year,
+    isend: isend,
+    sort: sort,
+    query: query,
+    tags: tags,
+  );
+}
+
+String composeNativeCategory(String rawCategory, FilterQuery filter) {
+  final raw = parseFilterCategory(rawCategory);
+  return composeFilterCategory(
+    category: raw.category,
+    time: filter.time.isNotEmpty ? filter.time : raw.time,
+    year: filter.year.isNotEmpty ? filter.year : raw.year,
+    isend: filter.isend ?? raw.isend,
   );
 }
 
@@ -105,7 +229,7 @@ bool matchesDramaQuery(Drama drama, String query) {
 double? catalogMetric(String text) {
   final cleaned = text.toLowerCase().replaceAll(RegExp(r'[,，\s]'), '');
   final match = RegExp(
-    r'^(\d+(?:\.\d+)?)([亿万千wkmb]?)(?:\+)?(?:次播放|次观看|人看过|热度|播放|观看|次)?\+?$',
+    r'^(\d+(?:\.\d+)?)([亿万千wkmb]?)(?:\+)?(?:次播放|次观看|人看过|热度|播放|观看|次|分)?\+?$',
   ).firstMatch(cleaned);
   if (match == null) return null;
   final number = double.tryParse(match[1]!);
@@ -236,24 +360,51 @@ List<({String tag, int count})> catalogTagCounts(Iterable<Drama> rows) {
   return entries;
 }
 
-List<Drama> sortCatalog(Iterable<Drama> rows, CatalogView view) {
+List<({String tag, int count})> catalogTagChips(
+  List<({String tag, int count})> tagCounts,
+  Set<String> selected,
+) {
+  final counts = {for (final entry in tagCounts) entry.tag: entry.count};
+  final pinned = selected.toList()..sort();
+  return [
+    for (final tag in pinned) (tag: tag, count: counts[tag] ?? 0),
+    for (final entry in tagCounts)
+      if (!selected.contains(entry.tag)) entry,
+  ];
+}
+
+String normalizedReleaseStatus(Drama drama) => switch (drama.releaseStatus) {
+  'completed' || '完结' || '已完结' => 'finished',
+  '连载' || '连载中' => 'ongoing',
+  _ => drama.releaseStatus,
+};
+
+List<Drama> sortCatalog(
+  Iterable<Drama> rows,
+  CatalogView view, {
+  bool remoteSorted = false,
+  bool remoteRelease = false,
+}) {
   final items = rows.where((drama) {
     if (!matchesTags(drama, view.tags)) return false;
     if (view.release.isEmpty) return true;
-    final release = drama.releaseStatus == 'completed'
-        ? 'finished'
-        : drama.releaseStatus;
+    if (remoteRelease &&
+        (view.release == 'finished' || view.release == 'ongoing')) {
+      return true;
+    }
+    final release = normalizedReleaseStatus(drama);
     return view.release == 'unknown'
         ? release.isEmpty || release == 'unknown'
         : release == view.release;
   }).toList();
-  if (view.sort == CatalogSort.source) return items;
+  if (remoteSorted || view.sort == CatalogSort.source) return items;
   final positions = {for (final entry in items.indexed) entry.$2.id: entry.$1};
   final metrics = <String, num?>{
     for (final drama in items)
       drama.id: switch (view.sort) {
         CatalogSort.heat => catalogMetric(drama.heat),
         CatalogSort.views => catalogMetric(drama.views),
+        CatalogSort.score => catalogMetric(drama.score),
         CatalogSort.date => DateTime.tryParse(
           drama.onlineDate,
         )?.millisecondsSinceEpoch,
@@ -274,4 +425,213 @@ List<Drama> sortCatalog(Iterable<Drama> rows, CatalogView view) {
         : positions[a.id]!.compareTo(positions[b.id]!);
   });
   return items;
+}
+
+
+/// 「排序与筛选」按站源实际数据声明能力。
+///
+/// 分类条一直是按源声明的，面板以前却是全源固定一套：完结筛选对
+/// 单集视频源筛出来必然为空，热度对 MacCMS 源是评分冒充。这里按
+/// 审计实测的字段填充情况声明每个源真有数据的维度；多选聚合取
+/// 交集（任一源没有该维度，整组不显示，免得筛掉那个源的全部条目）。
+class CatalogCapabilities {
+  const CatalogCapabilities({
+    required this.sorts,
+    required this.release,
+    required this.tags,
+    this.year = false,
+    this.isend = false,
+    this.remoteSorts = const {},
+  });
+
+  final Set<CatalogSort> sorts;
+  final bool release;
+  final bool tags;
+  final bool year;
+  final bool isend;
+  final Set<CatalogSort> remoteSorts;
+}
+
+const _releaseSources = {
+  'hongguo',
+  'huangdou',
+  'huangju',
+  '51duanju',
+  'ezdmw',
+  'changzhang',
+  'heitao',
+  'modu',
+  'modu-r18',
+  'giri',
+  'huaguo',
+  'wangguo',
+  'faguo',
+  'wuguo',
+  'huangguo-video',
+  'cloudfront',
+  'mxdm',
+  'jcydm',
+};
+
+const _tagSources = {
+  'hongguo',
+  'yeguo',
+  'huangguoai',
+  'cloudfront',
+  '51duanju',
+  'huangju',
+};
+
+const _yearSources = {
+  'senlin',
+  'zy155',
+  'naixx',
+  'changzhang',
+  'modu',
+  'modu-r18',
+  'taohua',
+};
+
+const _isendSources = {'changzhang', 'modu', 'modu-r18', 'taohua'};
+
+Set<CatalogSort> _declaredSorts(String id) => switch (id) {
+  'changzhang' => {CatalogSort.date},
+  'modu' || 'modu-r18' => {CatalogSort.date, CatalogSort.views},
+  'senlin' || 'zy155' || 'naixx' || 'heitao' || 'taohua' => {
+    CatalogSort.date,
+    CatalogSort.views,
+    CatalogSort.score,
+  },
+  'giri' => {
+    CatalogSort.date,
+    CatalogSort.views,
+    CatalogSort.score,
+    CatalogSort.heat,
+  },
+  'hongguo' => {
+    CatalogSort.date,
+    CatalogSort.heat,
+    CatalogSort.views,
+    CatalogSort.score,
+  },
+  'huangdou' || 'cloudfront' => {
+    CatalogSort.date,
+    CatalogSort.heat,
+    CatalogSort.views,
+  },
+  'huangju' => {CatalogSort.date, CatalogSort.heat, CatalogSort.score},
+  'yeguo' => {CatalogSort.date, CatalogSort.heat},
+  'jinguo' => {CatalogSort.heat},
+  '91dj' || 'relang' => {CatalogSort.heat, CatalogSort.date},
+  '2048ai' => {CatalogSort.date, CatalogSort.heat, CatalogSort.views},
+  'huangguoai' => {CatalogSort.date, CatalogSort.views, CatalogSort.score},
+  _ => const {},
+};
+
+Set<CatalogSort> _declaredRemoteSorts(String id) => switch (id) {
+  'hongguo' => {CatalogSort.heat, CatalogSort.views, CatalogSort.date},
+  'huangju' => {CatalogSort.heat, CatalogSort.date},
+  '2048ai' => {CatalogSort.views, CatalogSort.heat},
+  'yeguo' => {CatalogSort.heat, CatalogSort.date},
+  '91dj' || 'relang' => {CatalogSort.heat, CatalogSort.date},
+  'huangguoai' => {CatalogSort.date},
+  'huangdou' => {CatalogSort.heat, CatalogSort.date},
+  'giri' => {
+    CatalogSort.views,
+    CatalogSort.score,
+    CatalogSort.heat,
+    CatalogSort.date,
+  },
+  _ => const {},
+};
+
+CatalogCapabilities catalogCapabilitiesFor(Iterable<String> sourceIds) {
+  final ids = sourceIds.toSet();
+  if (ids.isEmpty) {
+    return const CatalogCapabilities(sorts: {}, release: false, tags: false);
+  }
+  var sorts = _declaredSorts(ids.first);
+  var remoteSorts = _declaredRemoteSorts(ids.first);
+  for (final id in ids.skip(1)) {
+    sorts = sorts.intersection(_declaredSorts(id));
+    remoteSorts = remoteSorts.intersection(_declaredRemoteSorts(id));
+  }
+  return CatalogCapabilities(
+    sorts: sorts,
+    release: ids.every(_releaseSources.contains),
+    tags: ids.length == 1 && _tagSources.contains(ids.first),
+    year: ids.every(_yearSources.contains),
+    isend: ids.every(_isendSources.contains),
+    remoteSorts: remoteSorts.intersection(sorts),
+  );
+}
+
+bool isRemoteCatalogSort(CatalogCapabilities capabilities, CatalogSort sort) =>
+    sort != CatalogSort.source && capabilities.remoteSorts.contains(sort);
+
+String remoteCatalogSortParam(
+  CatalogCapabilities capabilities,
+  CatalogSort sort,
+) => isRemoteCatalogSort(capabilities, sort) ? sort.name : '';
+
+bool _sortCoverageOk(CatalogSort sort, List<Drama> rows) {
+  if (rows.length < 10) return true;
+  var filled = 0;
+  for (final drama in rows) {
+    final value = switch (sort) {
+      CatalogSort.date =>
+        DateTime.tryParse(drama.onlineDate) == null ? null : 1,
+      CatalogSort.heat => catalogMetric(drama.heat),
+      CatalogSort.views => catalogMetric(drama.views),
+      CatalogSort.score => catalogMetric(drama.score),
+      _ => null,
+    };
+    if (value != null && value > 0) filled++;
+  }
+  return filled >= 3 && filled * 5 >= rows.length;
+}
+
+List<CatalogSort> availableCatalogSorts(
+  CatalogCapabilities capabilities,
+  List<Drama> rows,
+) => [
+  CatalogSort.source,
+  CatalogSort.name,
+  CatalogSort.season,
+  for (final sort in CatalogSort.values)
+    if (capabilities.sorts.contains(sort) &&
+        (capabilities.remoteSorts.contains(sort) ||
+            _sortCoverageOk(sort, rows)))
+      sort,
+];
+
+bool catalogReleaseCoverageOk(List<Drama> rows) {
+  if (rows.length < 10) return true;
+  var filled = 0;
+  for (final drama in rows) {
+    final release = normalizedReleaseStatus(drama);
+    if (release == 'finished' || release == 'ongoing') filled++;
+  }
+  return filled >= 3 && filled * 5 >= rows.length;
+}
+
+bool catalogReleaseEnabled(
+  CatalogCapabilities capabilities,
+  List<Drama> rows,
+) =>
+    (capabilities.release || capabilities.isend) &&
+    (capabilities.isend || catalogReleaseCoverageOk(rows));
+
+CatalogView effectiveCatalogView(
+  CatalogView view,
+  CatalogCapabilities capabilities,
+  List<Drama> rows,
+) {
+  final sorts = availableCatalogSorts(capabilities, rows);
+  return view.copyWith(
+    sort: sorts.contains(view.sort) ? view.sort : CatalogSort.source,
+    release: catalogReleaseEnabled(capabilities, rows) ? view.release : '',
+    year: capabilities.year ? view.year : '',
+    tags: capabilities.tags ? view.tags : const <String>{},
+  );
 }

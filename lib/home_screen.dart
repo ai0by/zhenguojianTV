@@ -188,6 +188,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     Duration(seconds: 90),
   ];
   final _categorySelections = <String, String>{};
+  final _timeSelections = <String, ({String segment, String id})>{};
+  final _seasonSelections = <String, ({String segment, String id})>{};
+  final _giriYearSelections = <String, ({String segment, String id})>{};
+  final _autoContinueCounts = <String, int>{};
   late final CatalogBrowser _browser;
   bool _searchVisible = false;
   bool _categoriesLoading = false;
@@ -346,9 +350,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   String get _category => _categorySelections[_group.id] ?? '';
+  String get _timeSlot => _timeSelections[_group.id]?.segment ?? '';
+  String get _seasonSlot => _seasonSelections[_group.id]?.segment ?? '';
+  String get _giriYearSlot => _giriYearSelections[_group.id]?.segment ?? '';
   List<CatalogCategory> get _categories => _browser.categories(_group);
-  String get _displayCategory =>
-      _showRecommendations ? _recommendationCategory : _category;
+  String get _displayCategory {
+    if (_showRecommendations) return _recommendationCategory;
+    if (_category.isNotEmpty) return _category;
+    return _timeSelections[_group.id]?.id ??
+        _seasonSelections[_group.id]?.id ??
+        _giriYearSelections[_group.id]?.id ??
+        '';
+  }
   List<CatalogCategory> get _displayCategories => [
     CatalogCategory.all,
     if (_group.id == 'hongguo')
@@ -390,6 +403,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _categoriesLoading = false;
       _categoriesError = error;
     });
+    for (final selections in [
+      _timeSelections,
+      _seasonSelections,
+      _giriYearSelections,
+    ]) {
+      final selected = selections[group.id];
+      if (selected != null &&
+          !_categories.any((entry) => entry.id == selected.id)) {
+        selections.remove(group.id);
+      }
+    }
     if (!_showRecommendations &&
         _category.isNotEmpty &&
         (!_hasCategoryChoice ||
@@ -421,6 +445,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _submittedQuery.isEmpty &&
       _search.text.trim().isEmpty &&
       _category.isEmpty &&
+      _timeSlot.isEmpty &&
+      _seasonSlot.isEmpty &&
+      _giriYearSlot.isEmpty &&
       // 0.9.2：单分类站源没有分类模块，但轮播仍要展示；多分类站源沿用
       // 旧口径（分类卡没建起来就不亮舞台，避免只有轮播的半成品）。0.9.4
       // 的兜底是让「剧库够一屏但每类凑不满 4 部」时也建出分类卡（见
@@ -1109,7 +1136,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         multiSources: multi,
         allSources: false,
       );
-      await _resetCatalogTags();
+      await _resetCatalogViewFor(picked.isNotEmpty ? picked : [single.id]);
     });
     if (!mounted || widget.store.sourceScope != scope) return;
     _adoptScope(single, multi);
@@ -1120,7 +1147,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// 把首页收敛到新作用域并重载，避免页面还停在黑洞那批站源上。
   Future<void> _eggLocked() async {
     if (!mounted) return;
-    await _resetCatalogTags();
+    await _resetCatalogViewFor([_sourceOfScope().id]);
     if (!mounted || widget.store.sourceScope != SourceScope.normal) return;
     _adoptScope(_sourceOfScope(), widget.store.multiSources);
   }
@@ -1203,7 +1230,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _selectedDramas.clear();
     });
     await widget.store.setMultiSources(available);
-    await _resetCatalogTags();
+    await _resetCatalogViewFor();
     if (!mounted) return;
     if (_scroll.hasClients) _scroll.jumpTo(0);
     _load(useCache: true);
@@ -1229,7 +1256,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _changeCategory(String category) {
-    // 先落成一个当前有效的 id，再走后面的比较与加载（见 `_resolveCategory`）。
     category = _resolveCategory(category);
     if (category == _recommendationCategory && _group.id == 'hongguo') {
       if (_showRecommendations) return;
@@ -1245,6 +1271,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       });
       return;
     }
+    final segment = _browser.categorySegment(_group, category);
+    if (segment != null && segment.segment.isNotEmpty) {
+      final selections = switch (segment.kind) {
+        'h' => _timeSelections,
+        's' => _seasonSelections,
+        _ => _giriYearSelections,
+      };
+      if (!_showRecommendations &&
+          selections[_group.id]?.segment == segment.segment) {
+        return;
+      }
+      _debounce?.cancel();
+      setState(() {
+        _showRecommendations = false;
+        _selectionMode = false;
+        _catalogPanelOpen = false;
+        _selectedDramas.clear();
+        selections[_group.id] = (segment: segment.segment, id: category);
+        if (segment.kind == 'h') _seasonSelections.remove(_group.id);
+        if (segment.kind == 's') _timeSelections.remove(_group.id);
+        _items = [];
+        _hasMore = true;
+      });
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+      _load(useCache: true);
+      return;
+    }
     if (_category == category && !_showRecommendations) return;
     _debounce?.cancel();
     setState(() {
@@ -1253,10 +1306,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _catalogPanelOpen = false;
       _selectedDramas.clear();
       _categorySelections[_group.id] = category;
-      if (_onlineSearch) {
-        _search.clear();
-        _submittedQuery = '';
-      }
       _items = [];
       _hasMore = true;
     });
@@ -1555,21 +1604,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } else {
       _loading = false;
     }
-    // 0.9.2：老存档里可能留着别的站源的标签筛选（0.9.0 只在红果启用），
-    // 当前站源不支持标签时清掉，否则列表会被旧标签筛成空。
-    if (!_tagFilterEnabled) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _tagFilterEnabled) return;
-        final view = widget.store.catalogView;
-        if (view.tags.isEmpty) return;
-        unawaited(
-          saveUserChange(
-            context,
-            () => widget.store.setCatalogView(view.copyWith(tags: const {})),
-          ),
-        );
-      });
-    }
+    // 老存档里可能留着别的站源的筛选条件（标签/完结/指标排序），
+    // 当前站源不支持时清掉，否则列表会被旧条件筛成空。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_resetCatalogViewFor());
+    });
     _scheduleTabWarmup();
   }
 
@@ -1731,8 +1771,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _pinyinPool = pinyinQuery.isEmpty
         ? const []
         : _browser.cachedLibrary(group.sources.map((site) => site.id));
+    final filter = _filterQuery(query);
+    final remoteSort = remoteCatalogSortParam(_capabilities, filter.sort);
     setState(() {
-      if (query.isNotEmpty) _categorySelections[group.id] = '';
       if (more) {
         _loadingMore = true;
       } else {
@@ -1787,8 +1828,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final result = await _browser.load(
         group,
-        category: _category,
+        category: filter.compositeCategory,
         query: query,
+        sort: remoteSort,
         more: more,
         useCache: useCache,
         force: force,
@@ -1796,6 +1838,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         onCached: (result) => accept(result, cached: true),
       );
       accept(result, cached: cacheOnly);
+      if (!cacheOnly && generation == _generation) _maybeAutoContinue();
     } catch (error) {
       if (!mounted || generation != _generation) return;
       // 0.8.38：加载失败**不再往发现页抛任何错误 UI**（用户明确要求"让用户
@@ -1871,7 +1914,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       saveUserChange(context, () async {
         await widget.store.setMultiSources(const []);
         await widget.store.setCatalogSource(source.id, allSources: allSources);
-        await _resetCatalogTags();
+        await _resetCatalogViewFor();
       }),
     );
     if (_scroll.hasClients) {
@@ -1921,7 +1964,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _submitSearch(String query) {
     if (_showRecommendations) {
       _showRecommendations = false;
-      _categorySelections[_group.id] = '';
     }
     _selectionMode = false;
     _selectedDramas.clear();
@@ -1952,30 +1994,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  /// 是否给「排序与筛选」面板提供标签（0.9.0；0.9.2 扩到六个站源）。
-  ///
-  /// 标签来自各站源目录 / 详情里的标签字段（野果 `tags`、黄果AI `tags`、
-  /// 黄果旧版 `tagNames`、51 卡片 `.hg-tag`、黄剧分类 / 地区 / 年份、红果
-  /// 详情 `category_list`）。只在**单选**这些站源时启用；多选聚合没有统一的
-  /// 标签口径，不提供。
-  static const _tagSources = {
-    'hongguo',
-    'yeguo',
-    'huangguoai',
-    'cloudfront',
-    '51duanju',
-    'huangju',
-  };
+  /// 当前站源组在「排序与筛选」面板真有数据的维度（能力声明，多选取交集）。
+  CatalogCapabilities get _capabilities =>
+      catalogCapabilitiesFor(_group.sources.map((source) => source.id));
 
-  bool get _tagFilterEnabled =>
-      _group.sources.length == 1 &&
-      _tagSources.contains(_group.sources.first.id);
+  bool get _tagFilterEnabled => _capabilities.tags;
+
+  /// 已选条件收敛到当前源支持范围后的生效视图：不支持的排序回落
+  /// 默认、不支持的状态/标签清掉，列表不会被旧条件筛空。
+  CatalogView get _effectiveView =>
+      effectiveCatalogView(widget.store.catalogView, _capabilities, _items);
 
   /// 行内「排序与筛选」面板（0.9.2）：点选即生效，不再弹底部弹窗。
   ///
   /// 手机放在筛选条下方、列表上方；各端都限高并可上下滚动。
   Widget _catalogViewPanel({bool scrollable = true}) => CatalogViewPanel(
-    view: widget.store.catalogView,
+    view: _effectiveView,
+    sorts: availableCatalogSorts(_capabilities, _items),
+    releaseEnabled: catalogReleaseEnabled(_capabilities, _items),
+    yearEnabled: _capabilities.year,
+    remoteSorts: _capabilities.remoteSorts,
+    loadedCount: _items.length,
     tagCounts: _tagFilterEnabled
         ? catalogTagCounts(_tagPool).take(36).toList()
         : const [],
@@ -1984,9 +2023,87 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     onClose: () => setState(() => _catalogPanelOpen = false),
   );
 
+  FilterQuery _filterQuery(String query) {
+    final view = _effectiveView;
+    final capabilities = _capabilities;
+    return FilterQuery(
+      category: _category,
+      time: _timeSlot.isNotEmpty ? _timeSlot : _seasonSlot,
+      year: capabilities.year
+          ? view.year
+          : _giriYearSlot.startsWith('y:')
+          ? _giriYearSlot.substring(2)
+          : '',
+      isend: capabilities.isend
+          ? switch (view.release) {
+              'finished' => true,
+              'ongoing' => false,
+              _ => null,
+            }
+          : null,
+      sort: view.sort,
+      query: query,
+      tags: view.tags,
+    );
+  }
+
+  bool get _remoteRelease =>
+      _capabilities.isend &&
+      (_effectiveView.release == 'finished' ||
+          _effectiveView.release == 'ongoing');
+
+  bool get _localFilterActive {
+    final view = _effectiveView;
+    return view.tags.isNotEmpty ||
+        (view.release.isNotEmpty && !_remoteRelease) ||
+        _category.startsWith('local:') ||
+        (!_onlineSearch && _search.text.trim().isNotEmpty) ||
+        _pinyinQuery.isNotEmpty;
+  }
+
+  void _maybeAutoContinue() {
+    if (!mounted ||
+        _showRecommendations ||
+        _loading ||
+        _loadingMore ||
+        !_hasMore ||
+        _items.isEmpty ||
+        !_localFilterActive ||
+        _visible.isNotEmpty) {
+      return;
+    }
+    final signature =
+        '${_group.id}|${_filterQuery(_search.text.trim()).signature}'
+        '|${_effectiveView.release}';
+    final count = _autoContinueCounts[signature] ?? 0;
+    if (count >= 5) return;
+    if (_autoContinueCounts.length > 20) _autoContinueCounts.clear();
+    _autoContinueCounts[signature] = count + 1;
+    unawaited(_load(more: true));
+  }
+
   Future<void> _setCatalogView(CatalogView next) async {
+    final previous = _effectiveView;
     await saveUserChange(context, () => widget.store.setCatalogView(next));
-    if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
+    if (!mounted) return;
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    final capabilities = _capabilities;
+    final effective = effectiveCatalogView(next, capabilities, _items);
+    final reload =
+        effective.year != previous.year ||
+        (capabilities.isend && effective.release != previous.release) ||
+        remoteCatalogSortParam(capabilities, effective.sort) !=
+            remoteCatalogSortParam(capabilities, previous.sort);
+    if (_showRecommendations) return;
+    if (reload) {
+      setState(() {
+        _items = [];
+        _hasMore = true;
+      });
+      unawaited(_load(useCache: true));
+    } else {
+      _maybeAutoContinue();
+    }
   }
 
   /// 统计标签用的池子（0.9.0）：当前站源已加载的剧集。
@@ -1998,14 +2115,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return _items;
   }
 
-  /// 切站源 / 作用域 / 多选时清掉标签筛选（0.9.2）。
+  /// 切站源 / 作用域 / 多选时，把筛选条件收敛到目标源支持的范围。
   ///
-  /// 标签词表是各站源自己的，换源后旧标签可能一条都匹配不上，列表直接空。
-  /// 排序与剧集状态保留，只清标签。
-  Future<void> _resetCatalogTags() async {
+  /// 标签词表、完结状态、指标排序都是各站源自己的数据，换源后旧条件
+  /// 可能一条都匹配不上、列表直接空。不支持的维度清掉/回落默认，
+  /// 支持的保留。选切源清理而不是按源存一份：多选组合无穷，
+  /// 按源存要改存档结构，清理更简单可预测。
+  Future<void> _resetCatalogViewFor([List<String>? sourceIds]) async {
     final view = widget.store.catalogView;
-    if (view.tags.isEmpty) return;
-    await widget.store.setCatalogView(view.copyWith(tags: const <String>{}));
+    final capabilities = catalogCapabilitiesFor(
+      sourceIds ?? _group.sources.map((source) => source.id),
+    );
+    // 切源时新源条目还没加载，只按能力声明收敛，不看覆盖率。
+    final next = effectiveCatalogView(view, capabilities, const []);
+    if (next.sort == view.sort &&
+        next.release == view.release &&
+        next.year == view.year &&
+        next.tags.length == view.tags.length) {
+      return;
+    }
+    await widget.store.setCatalogView(next);
   }
 
   void _openDrama(Drama drama, {bool resume = false, bool download = false}) {
@@ -2248,7 +2377,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Drama> get _visible {
     // 签名覆盖全部输入：剧库本体、搜索词、拼音候选池、分类、VIP 开关、站源
     // 权限（profileEpoch）、排序方式。少算一个都会导致界面显示旧结果。
-    final view = widget.store.catalogView;
+    final view = _effectiveView;
     final key = [
       identityHashCode(_items).toString(),
       _search.text,
@@ -2260,6 +2389,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       widget.store.profileEpoch.toString(),
       view.sort.name,
       view.release,
+      view.year,
+      _timeSlot,
+      _seasonSlot,
+      _giriYearSlot,
+      remoteCatalogSortParam(_capabilities, view.sort),
+      _remoteRelease.toString(),
       view.allSources.toString(),
       // 0.9.0：标签筛选也参与签名。漏掉这一项，勾选/取消标签后 `_visible`
       // 会命中旧缓存，列表不刷新（看起来像筛选没生效）。
@@ -2313,7 +2448,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
         merged.putIfAbsent('${drama.source}/${drama.id}', () => drama);
       }
-      return sortCatalog(merged.values, widget.store.catalogView);
+      return sortCatalog(
+        merged.values,
+        _effectiveView,
+        remoteSorted:
+            remoteCatalogSortParam(_capabilities, _effectiveView.sort)
+                .isNotEmpty,
+        remoteRelease: _remoteRelease,
+      );
     }
 
     // 有在线搜索能力的站源：关键词已经由站源在线筛选，这里只做本地视图
@@ -2326,7 +2468,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (_onlineSearch) return true;
         return matchesDramaQuery(drama, query);
       }),
-      widget.store.catalogView,
+      _effectiveView,
+      remoteSorted:
+          remoteCatalogSortParam(_capabilities, _effectiveView.sort)
+              .isNotEmpty,
+      remoteRelease: _remoteRelease,
     );
   }
 
@@ -2932,7 +3078,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   /// 当前筛选是否生效（剧集状态或标签任一非空）。
   bool _catalogViewFiltered(CatalogView view) =>
-      view.release.isNotEmpty || view.tags.isNotEmpty;
+      view.release.isNotEmpty || view.year.isNotEmpty || view.tags.isNotEmpty;
 
   /// 排序与筛选入口（0.8.41：从顶栏 / 溢出菜单搬到「全部剧集」旁边）。
   ///
@@ -2942,7 +3088,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// 标签筛选，只勾标签时外面还显示排序名，看不出列表被筛过。
   Widget _catalogViewChip() {
     final scheme = Theme.of(context).colorScheme;
-    final view = widget.store.catalogView;
+    final view = _effectiveView;
     final filtered = _catalogViewFiltered(view);
     final active = view.sort != CatalogSort.source || filtered;
     final dense = _denseCatalogHeader;
@@ -3095,7 +3241,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget _catalog({required bool selectionInBody, required bool active}) {
     final items = _visible;
     final television = AppLayout.isTelevision(context);
-    final viewFiltered = _catalogViewFiltered(widget.store.catalogView);
+    final viewFiltered = _catalogViewFiltered(_effectiveView);
+    final canLoadMore =
+        _hasMore &&
+        !_loadingMore &&
+        (!_onlineSearch ||
+            _search.text.isEmpty ||
+            _group.sources.any((source) => source.pagedSearch));
+    void clearFilter() => unawaited(
+      _setCatalogView(
+        CatalogView(allSources: widget.store.catalogView.allSources),
+      ),
+    );
     return Column(
       children: [
         // 0.8.38：桌面原来那块 Jellyfin 式单张主推横幅已经撤掉——热榜轮播
@@ -3187,7 +3344,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   key: const ValueKey('tv-catalog-sort'),
                   label: _catalogPanelOpen
                       ? '收起'
-                      : _catalogViewFiltered(widget.store.catalogView)
+                      : _catalogViewFiltered(_effectiveView)
                       ? '已筛选'
                       : '筛选',
                   icon: Icons.sort_rounded,
@@ -3250,47 +3407,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               child: _loading && _items.isEmpty
                   ? const DramaGridSkeleton()
                   : items.isEmpty
-                  ? (viewFiltered && _submittedQuery.isEmpty
-                        ? StatusPanel(
-                            // 筛选后一部都不剩时给条出路：标题行不在空态里，
-                            // 没有这个按钮用户只能去别处绕回来清筛选。
-                            title: '没有符合筛选的短剧',
-                            message: '清空筛选条件，或换个排序再看看。',
-                            onRetry: () => unawaited(
-                              _setCatalogView(
-                                CatalogView(
-                                  allSources:
-                                      widget.store.catalogView.allSources,
-                                ),
-                              ),
-                            ),
-                            action: '清除筛选',
-                          )
-                        : StatusPanel(
-                            // 搜索无结果和"加载失败"共用这一个中性空态：用户看到的
-                            // 只是"没有内容"，不会看到任何站源报错。
-                            title: _submittedQuery.isNotEmpty
-                                ? '没有找到匹配的短剧'
-                                : '暂时没有内容',
-                            message: _hideVip
-                                ? '可以换个搜索词，或显示 VIP 内容。'
-                                : widget.store.sources.length > 1
-                                ? '可以换个搜索词或切换站源。'
-                                : _submittedQuery.isNotEmpty
-                                ? '可以换个搜索词，或下拉刷新。'
-                                : '下拉刷新看看，或稍后再来。',
-                            onRetry:
-                                _hasMore &&
-                                    !_loadingMore &&
-                                    (!_onlineSearch ||
-                                        _search.text.isEmpty ||
-                                        _group.sources.any(
-                                          (source) => source.pagedSearch,
-                                        ))
-                                ? () => _load(more: true)
-                                : null,
-                            action: '加载更多',
-                          ))
+                  ? StatusPanel(
+                      title: viewFiltered
+                          ? '没有符合筛选的短剧'
+                          : _submittedQuery.isNotEmpty
+                          ? '没有找到匹配的短剧'
+                          : '暂时没有内容',
+                      message: viewFiltered
+                          ? canLoadMore
+                                ? '已加载的 ${_items.length} 条中没有符合的，可以继续加载更多，或清除筛选。'
+                                : '清空筛选条件，或换个排序再看看。'
+                          : _hideVip
+                          ? '可以换个搜索词，或显示 VIP 内容。'
+                          : widget.store.sources.length > 1
+                          ? '可以换个搜索词或切换站源。'
+                          : _submittedQuery.isNotEmpty
+                          ? '可以换个搜索词，或下拉刷新。'
+                          : '下拉刷新看看，或稍后再来。',
+                      onRetry: canLoadMore
+                          ? () => _load(more: true)
+                          : viewFiltered
+                          ? clearFilter
+                          : null,
+                      action: canLoadMore ? '加载更多' : '清除筛选',
+                      secondaryAction: viewFiltered && canLoadMore
+                          ? TextButton(
+                              onPressed: clearFilter,
+                              child: const Text('清除筛选'),
+                            )
+                          : null,
+                    )
                   : LayoutBuilder(
                       builder: (context, constraints) {
                         if (television) {

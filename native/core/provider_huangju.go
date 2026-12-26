@@ -18,6 +18,56 @@ import (
 
 const huangjuNewestCategory = "@new"
 
+// huangjuBoundaryWords 是成人边界词：分类 slug/名称命中即排除，
+// 分类表生成、validNativeCategory、目录/详情行级三处共用同一谓词，
+// 避免未成年/非自愿/偷拍/流出类分类从任一路径漏进来。
+var huangjuBoundaryWords = []string{
+	"未成年", "幼女", "萝莉", "学生", "校园", "校服",
+	"强奸", "迷奸", "下药", "非自愿", "偷拍", "偷窥",
+	"流出", "黑料", "换脸", "乱伦", "母子", "父女",
+	"探花", "网曝", "网爆",
+}
+
+// huangjuBoundarySlugTokens 按 slug 分段精确匹配的英文边界词，
+// 避免子串误伤（如 latest 含 test 类问题）。
+var huangjuBoundarySlugTokens = map[string]bool{
+	"loli": true, "lolita": true, "student": true, "schoolgirl": true,
+	"underage": true, "minor": true, "teen": true, "jk": true,
+	"rape": true, "forced": true, "voyeur": true, "leak": true,
+	"leaked": true, "deepfake": true, "incest": true, "tanhua": true,
+}
+
+func huangjuCategoryExcluded(slug, name string) bool {
+	for _, text := range []string{slug, name} {
+		lower := strings.ToLower(text)
+		for _, word := range huangjuBoundaryWords {
+			if strings.Contains(lower, word) {
+				return true
+			}
+		}
+		if strings.Contains(lower, "jk") && text == name {
+			return true
+		}
+	}
+	for _, token := range strings.FieldsFunc(strings.ToLower(slug), func(r rune) bool {
+		return r == '-' || r == '_' || r == ' '
+	}) {
+		if huangjuBoundarySlugTokens[token] {
+			return true
+		}
+	}
+	return false
+}
+
+func huangjuRowExcluded(row map[string]any) bool {
+	for _, name := range huangjuCategoryNames(row) {
+		if huangjuCategoryExcluded("", name) {
+			return true
+		}
+	}
+	return false
+}
+
 func validHuangjuID(value string) bool {
 	return value != "" && len(value) <= 450 && strings.TrimSpace(value) == value && value != "." && value != ".." &&
 		!strings.ContainsAny(value, "/\\:?#%|\"<>") && strings.IndexFunc(value, unicode.IsControl) < 0
@@ -147,6 +197,9 @@ func (d *Downloader) fetchHuangjuCategories(ctx context.Context) ([]nativeCatego
 		if id == "hot" || id == "" || name == "" || len([]rune(name)) > 48 || seen[id] {
 			continue
 		}
+		if huangjuCategoryExcluded(id, name) {
+			continue
+		}
 		if !validNativeCategory(sourceHuangju, id) {
 			continue
 		}
@@ -157,22 +210,45 @@ func (d *Downloader) fetchHuangjuCategories(ctx context.Context) ([]nativeCatego
 }
 
 func (d *Downloader) fetchHuangjuCatalogPage(ctx context.Context, page int, category, query string) ([]Drama, bool, error) {
+	return d.fetchHuangjuCatalogPageSort(ctx, page, category, query, "")
+}
+
+// fetchHuangjuCatalogPageSortBy 把 CatalogSort 映射到黄剧 sort：
+// heat->hot、date->new，其余回落默认（@new/空分类默认 new）。
+func (d *Downloader) fetchHuangjuCatalogPageSortBy(ctx context.Context, page int, category, query, sort string) ([]Drama, bool, error) {
+	override := ""
+	switch normalizeCatalogSort(sort) {
+	case "heat":
+		override = "hot"
+	case "date":
+		override = "new"
+	}
+	return d.fetchHuangjuCatalogPageSort(ctx, page, category, query, override)
+}
+
+// fetchHuangjuCatalogPageSort 允许榜单显式指定 sort（hot/new）；
+// sortOverride 为空时保持目录默认序（new）。0.8.36 目录默认改 new 后
+// 榜单热播榜曾连带变成最新榜，这里把两条路径分开。
+func (d *Downloader) fetchHuangjuCatalogPageSort(ctx context.Context, page int, category, query, sortOverride string) ([]Drama, bool, error) {
 	if page < 1 || page > 1000000 || len(query) > 1024 || !validNativeCategory(sourceHuangju, category) {
 		return nil, false, errors.New("黄剧目录查询参数无效")
 	}
+	// category / q / sort 独立拼参可叠加（筛选 P0）：显式 sort 优先；
+	// 无显式时 @new/空分类默认 new（0.8.36 默认目录按时间从新到旧，
+	// 以前的 sort=hot 让黄剧一进来就是热门老剧），分类内/搜索保持
+	// 站方默认序不带 sort。
 	values := url.Values{"page": {strconv.Itoa(page)}}
-	switch {
-	case query != "":
+	if query != "" {
 		values.Set("q", query)
-	case category == huangjuNewestCategory:
-		values.Set("sort", "new")
-	case category == "":
-		// 0.8.36：默认目录按时间从新到旧。以前的 `sort=hot` 让黄剧
-		// 一进来就是热门老剧，用户反馈"不是按时间排序"。想看热播
-		// 仍可走榜单页的「黄剧热播榜」，默认流改成最新。
-		values.Set("sort", "new")
-	default:
+	}
+	if category != "" && category != huangjuNewestCategory {
 		values.Set("category", category)
+	}
+	switch {
+	case sortOverride == "hot" || sortOverride == "new":
+		values.Set("sort", sortOverride)
+	case query == "" && (category == huangjuNewestCategory || category == ""):
+		values.Set("sort", "new")
 	}
 	response, err := d.huangjuClient().get(ctx, "/dramas", values, 4<<20)
 	if err != nil {
@@ -223,6 +299,9 @@ func (d *Downloader) fetchHuangjuCatalogPage(ctx context.Context, page int, cate
 	seen := map[string]bool{}
 	for _, entry := range rows {
 		value, _ := entry.(map[string]any)
+		if huangjuRowExcluded(value) {
+			continue
+		}
 		drama, err := huangjuDramaFromMap(value, d.providerBaseURL(sourceHuangju), "")
 		if err != nil {
 			return nil, false, err
@@ -245,6 +324,9 @@ func (d *Downloader) fetchHuangjuDetail(ctx context.Context, sourceID string) (D
 		return Drama{}, nil, err
 	}
 	row, _ := huangjuPayload(response.value).(map[string]any)
+	if huangjuRowExcluded(row) {
+		return Drama{}, nil, errContentExcluded
+	}
 	drama, err := huangjuDramaFromMap(row, d.providerBaseURL(sourceHuangju), sourceID)
 	if err != nil {
 		return Drama{}, nil, err

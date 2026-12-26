@@ -27,6 +27,8 @@ class _ManyDramasRepository extends FixtureRepository {
             source: 'hongguo',
             title: '合成剧集 $index',
             episodes: 2,
+            heat: '${index + 1}万',
+            releaseStatus: index.isEven ? 'ongoing' : 'finished',
           ),
       ],
       page: 1,
@@ -43,6 +45,7 @@ class _ManyDramasRepository extends FixtureRepository {
     int page = 1,
     String query = '',
     String category = '',
+    String sort = '',
     bool force = false,
   }) async => cachedPages[source] ?? CatalogPage([]);
 }

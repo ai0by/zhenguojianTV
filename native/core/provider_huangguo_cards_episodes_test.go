@@ -42,10 +42,10 @@ func TestParseHuangguoVideoCardsFillsEpisodeCount(t *testing.T) {
 	if items[1].EpisodeCount != "12" {
 		t.Fatalf("全12集 应写入集数 12，实际 %+v", items[1])
 	}
-	if items[1].ReleaseStatus != "完结" {
-		t.Fatalf("「全N集」应标记完结，实际 %q", items[1].ReleaseStatus)
+	if items[1].ReleaseStatus != "finished" {
+		t.Fatalf("「全N集」应标记 finished，实际 %q", items[1].ReleaseStatus)
 	}
-	if items[0].ReleaseStatus != "" {
-		t.Fatalf("「更新至N集」不应标记完结，实际 %q", items[0].ReleaseStatus)
+	if items[0].ReleaseStatus != "ongoing" {
+		t.Fatalf("「更新至N集」应标记 ongoing，实际 %q", items[0].ReleaseStatus)
 	}
 }

@@ -53,6 +53,22 @@ func huangdouOrderCategories() []string {
 	return []string{"", "new", "hot"}
 }
 
+// huangdouOrderFor 解析目录 order：显式 CatalogSort 优先
+// （heat->hot、date->new），否则沿用 `order:<v>` category 编码
+// （catalogdump 采集兼容），都没有返回空（不带 order 参数）。
+func huangdouOrderFor(category, sort string) string {
+	switch normalizeCatalogSort(sort) {
+	case "heat":
+		return "hot"
+	case "date":
+		return "new"
+	}
+	if strings.HasPrefix(category, huangdouOrderCategoryPrefix) {
+		return strings.TrimPrefix(category, huangdouOrderCategoryPrefix)
+	}
+	return ""
+}
+
 type huangdouAPIClient struct {
 	d         *Downloader
 	host      string

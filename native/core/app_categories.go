@@ -24,12 +24,60 @@ var nativeAICategories = []nativeCategory{
 	{ID: "ai-mogai", Name: "AI 魔改"},
 }
 
-func nativeCatalogKey(source, category string) string {
-	source = canonicalProviderSource(source)
-	if category = strings.TrimSpace(category); category != "" {
-		return source + "|" + category
+// normalizeCatalogSort 归一 Dart CatalogSort 名（source/name/season/
+// date/heat/views/score）。source 即站源默认序，与空等价；非法值回落
+// 默认不报错。name/season 是本地排序，远程不下发，保留原值由
+// effectiveCatalogSort 按站源支持表决定是否分桶。
+func normalizeCatalogSort(sort string) string {
+	switch strings.TrimSpace(sort) {
+	case "name", "season", "date", "heat", "views", "score":
+		return strings.TrimSpace(sort)
 	}
-	return source
+	return ""
+}
+
+// effectiveCatalogSort 返回真正走远程排序、需要独立缓存桶的 sort：
+// 站源不支持该排序时回落默认（空），与旧缓存桶共用，不重复存一份
+// 同序数据。搜索分支的排序（如 2048 heat）不进目录桶，不在此表。
+func effectiveCatalogSort(source, sort string) string {
+	sort = normalizeCatalogSort(sort)
+	if sort == "" {
+		return ""
+	}
+	supported := false
+	switch canonicalProviderSource(source) {
+	case sourceHongguo:
+		supported = sort == "heat" || sort == "views" || sort == "date"
+	case sourceHuangju, sourceYeguo, source91DJ, sourceRelang, sourceHuangdou:
+		supported = sort == "heat" || sort == "date"
+	case sourceAI2048:
+		supported = sort == "views"
+	case sourceHuangguoAI:
+		// heat 即默认 hot，同序不分桶；只有 date 改变远程序。
+		supported = sort == "date"
+	case sourceGiri:
+		supported = sort == "views" || sort == "score" || sort == "heat" || sort == "date"
+	}
+	if supported {
+		return sort
+	}
+	return ""
+}
+
+// nativeCatalogKey 目录缓存桶 key。sort 为空（或该站源不支持该远程
+// 排序）时与旧 key 逐字一致（旧缓存兼容）；显式远程排序追加
+// `|sort:<名>` 独立分桶，category 不含 `|`（validNativeCategory
+// 已拦），无歧义。
+func nativeCatalogKey(source, category, sort string) string {
+	source = canonicalProviderSource(source)
+	key := source
+	if category = strings.TrimSpace(category); category != "" {
+		key = source + "|" + category
+	}
+	if sort = effectiveCatalogSort(source, sort); sort != "" {
+		key += "|sort:" + sort
+	}
+	return key
 }
 
 func validNativeCategory(source, category string) bool {
@@ -58,7 +106,8 @@ func validNativeCategory(source, category string) bool {
 	case sourceCloudFront:
 		return strings.TrimSpace(category) == category
 	case sourceHuangju:
-		return category == huangjuNewestCategory || validHuangjuID(category) && !strings.HasPrefix(category, "@")
+		return category == huangjuNewestCategory ||
+			validHuangjuID(category) && !strings.HasPrefix(category, "@") && !huangjuCategoryExcluded(category, "")
 	case sourceDuanju51:
 		return validDuanju51Category(category)
 	case sourceAI2048:
@@ -71,8 +120,9 @@ func validNativeCategory(source, category string) bool {
 		return validHemaCategory(category)
 	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua:
 		profile, found := maccmsAPIProfileFor(source)
-		typeID, _, valid := parseSenlinCategory(category)
-		return found && valid && (typeID == "" || profile.allowedCategory(mustAtoi(typeID)))
+		filter, valid := parseSenlinCategory(category)
+		return found && valid && profile.filterAllowed(filter) &&
+			(filter.typeID == "" || profile.allowedCategory(mustAtoi(filter.typeID)))
 	case sourceHuangdou:
 		// 黄豆 UI 没有分类，但目录抓取用 `order:<v>` 切换排序维度
 		// （单排序被站点卡在 3000 部，三种排序并集才是 5000）。
@@ -162,6 +212,17 @@ func (engine *nativeEngine) nativeCategoriesFull(ctx context.Context, source str
 	engine.mu.Unlock()
 	// 全量模式不能吃缓存：缓存里存的是 UI 那 40 项，用它抓目录会漏分类。
 	if len(cached) > 1 && !force && !allCategories {
+		if source == sourceHuangju {
+			// 存量缓存可能含后来被边界规则排除的分类，返回前再过滤。
+			filtered := cached[:0]
+			for _, entry := range cached {
+				if entry.ID == "" || entry.ID == huangjuNewestCategory ||
+					!huangjuCategoryExcluded(entry.ID, entry.Name) {
+					filtered = append(filtered, entry)
+				}
+			}
+			cached = filtered
+		}
 		return cached, nil
 	}
 	d := engine.downloader
@@ -244,6 +305,16 @@ func parseHuangguoVideoCategories(body string) []nativeCategory {
 }
 
 func (d *Downloader) fetchHuangguoAICatalogPage(ctx context.Context, page int, category string) ([]Drama, bool, error) {
+	return d.fetchHuangguoAICatalogPageSort(ctx, page, category, "")
+}
+
+// fetchHuangguoAICatalogPageSort：目录接口 sort 只认 hot/new，
+// date 映射 new，其余（含空/heat）保持默认 hot。
+func (d *Downloader) fetchHuangguoAICatalogPageSort(ctx context.Context, page int, category, sort string) ([]Drama, bool, error) {
+	sortValue := "hot"
+	if normalizeCatalogSort(sort) == "date" {
+		sortValue = "new"
+	}
 	categories := nativeAICategories
 	if category != "" {
 		for _, entry := range categories {
@@ -271,7 +342,7 @@ func (d *Downloader) fetchHuangguoAICatalogPage(ctx context.Context, page int, c
 				results[index].err = ctx.Err()
 				return
 			}
-			address := fmt.Sprintf("%s/api/videos/category/%s?sort=hot&page=%d&size=24", d.providerBaseURL(sourceHuangguoAI), url.PathEscape(entry.ID), page)
+			address := fmt.Sprintf("%s/api/videos/category/%s?sort=%s&page=%d&size=24", d.providerBaseURL(sourceHuangguoAI), url.PathEscape(entry.ID), sortValue, page)
 			body, err := d.fetchProviderText(ctx, address, d.providerBaseURL(sourceHuangguoAI)+"/"+entry.ID+"/")
 			if err == nil {
 				results[index].items = parseHuangguoAIJSONCards([]byte(body), address, entry.Name)

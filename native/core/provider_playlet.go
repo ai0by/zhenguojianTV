@@ -338,6 +338,12 @@ func playletDramaFromRow(source string, row playletRow) Drama {
 }
 
 func (d *Downloader) fetchPlayletCatalogPage(ctx context.Context, source string, page int, category, query string) ([]Drama, bool, error) {
+	return d.fetchPlayletCatalogPageSort(ctx, source, page, category, query, "")
+}
+
+// fetchPlayletCatalogPageSort：目录 heat->recommend=2、date->1，
+// 空 sort 不带参保持站方默认；搜索不带排序参数。
+func (d *Downloader) fetchPlayletCatalogPageSort(ctx context.Context, source string, page int, category, query, sort string) ([]Drama, bool, error) {
 	if page < 1 || page > 10000 {
 		return nil, false, errors.New("站源目录页码无效")
 	}
@@ -353,6 +359,13 @@ func (d *Downloader) fetchPlayletCatalogPage(ctx context.Context, source string,
 	if query != "" {
 		route = "/api/search/result"
 		values.Set("keyword", query)
+	} else {
+		switch normalizeCatalogSort(sort) {
+		case "heat":
+			values.Set("recommend", "2")
+		case "date":
+			values.Set("recommend", "1")
+		}
 	}
 	data, err := d.playletRequest(ctx, source, route, values)
 	if err != nil {

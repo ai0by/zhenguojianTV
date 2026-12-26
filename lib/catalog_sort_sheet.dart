@@ -16,6 +16,12 @@ class CatalogViewPanel extends StatelessWidget {
     required this.onClose,
     this.tagCounts = const [],
     this.scrollable = true,
+    this.sorts = CatalogSort.values,
+    this.releaseEnabled = true,
+    this.yearEnabled = false,
+    this.remoteSorts = const {},
+    this.currentYear,
+    this.loadedCount = 0,
   });
 
   /// 当前生效的排序与筛选条件。
@@ -33,7 +39,20 @@ class CatalogViewPanel extends StatelessWidget {
   /// 面板限高并可上下滚动，避免标签多时把海报挤出屏幕或内容超屏够不着。
   final bool scrollable;
 
-  bool get _filtered => view.release.isNotEmpty || view.tags.isNotEmpty;
+  /// 当前站源真有数据的排序项（能力声明 ∩ 字段覆盖率）。
+  final List<CatalogSort> sorts;
+
+  /// 当前站源是否有完结状态数据；没有则整组隐藏。
+  final bool releaseEnabled;
+  final bool yearEnabled;
+  final Set<CatalogSort> remoteSorts;
+  final int? currentYear;
+
+  /// 已加载条目数，面板明示本地排序作用域。
+  final int loadedCount;
+
+  bool get _filtered =>
+      view.release.isNotEmpty || view.year.isNotEmpty || view.tags.isNotEmpty;
 
   @override
   Widget build(BuildContext context) {
@@ -91,7 +110,7 @@ class CatalogViewPanel extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              for (final sort in CatalogSort.values)
+              for (final sort in sorts)
                 _choice(
                   context,
                   key: ValueKey('catalog-sort-${sort.name}'),
@@ -101,36 +120,66 @@ class CatalogViewPanel extends StatelessWidget {
                 ),
             ],
           ),
-          const SizedBox(height: 16),
-          _sectionTitle(context, '剧集状态'),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final entry in const {
-                '': '全部',
-                'ongoing': '连载中',
-                'finished': '已完结',
-                'unknown': '状态未知',
-              }.entries)
+          if (releaseEnabled) ...[
+            const SizedBox(height: 16),
+            _sectionTitle(context, '剧集状态'),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final entry in const {
+                  '': '全部',
+                  'ongoing': '连载中',
+                  'finished': '已完结',
+                  'unknown': '状态未知',
+                }.entries)
+                  _choice(
+                    context,
+                    key: ValueKey(
+                      'catalog-release-${entry.key.isEmpty ? 'all' : entry.key}',
+                    ),
+                    label: entry.value,
+                    selected: view.release == entry.key,
+                    onTap: () => onChanged(view.copyWith(release: entry.key)),
+                  ),
+              ],
+            ),
+          ],
+          if (yearEnabled) ...[
+            const SizedBox(height: 16),
+            _sectionTitle(context, '年份'),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
                 _choice(
                   context,
-                  key: ValueKey('catalog-release-${entry.key.isEmpty ? 'all' : entry.key}'),
-                  label: entry.value,
-                  selected: view.release == entry.key,
-                  onTap: () => onChanged(view.copyWith(release: entry.key)),
+                  key: const ValueKey('catalog-year-all'),
+                  label: '全部',
+                  selected: view.year.isEmpty,
+                  onTap: () => onChanged(view.copyWith(year: '')),
                 ),
-            ],
-          ),
-          if (tagCounts.isNotEmpty) ...[
+                for (final year in _years)
+                  _choice(
+                    context,
+                    key: ValueKey('catalog-year-$year'),
+                    label: year,
+                    selected: view.year == year,
+                    onTap: () => onChanged(view.copyWith(year: year)),
+                  ),
+              ],
+            ),
+          ],
+          if (_tagChips.isNotEmpty) ...[
             const SizedBox(height: 16),
             Row(
               children: [
                 _sectionTitle(context, '标签'),
                 const SizedBox(width: 6),
                 Text(
-                  '${tagCounts.length}',
+                  '${_tagChips.length}',
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w600,
@@ -161,16 +210,13 @@ class CatalogViewPanel extends StatelessWidget {
               spacing: 8,
               runSpacing: 8,
               children: [
-                for (final entry in tagCounts)
-                  _tagChip(context, entry),
+                for (final entry in _tagChips) _tagChip(context, entry),
               ],
             ),
           ],
           const SizedBox(height: 12),
           Text(
-            tagCounts.isEmpty
-                ? '排序和筛选作用于已加载的剧集；缺少排序资料的条目排在最后。'
-                : '标签筛选作用于已缓存的剧集，可多选（同时满足）；点选即生效。',
+            _scopeNote,
             style: TextStyle(
               fontSize: 11.5,
               height: 1.4,
@@ -203,6 +249,31 @@ class CatalogViewPanel extends StatelessWidget {
         child: card,
       ),
     );
+  }
+
+  List<({String tag, int count})> get _tagChips =>
+      catalogTagChips(tagCounts, view.tags);
+
+  List<String> get _years {
+    final current = currentYear ?? DateTime.now().year;
+    final years = [
+      for (var year = current; year > current - 10; year--) '$year',
+    ];
+    if (view.year.isNotEmpty && !years.contains(view.year)) {
+      years.insert(0, view.year);
+    }
+    return years;
+  }
+
+  String get _scopeNote {
+    final loaded = loadedCount > 0 ? '已加载的 $loadedCount 条' : '已加载的剧集';
+    if (remoteSorts.contains(view.sort)) {
+      return '「${view.sort.label}」为站源排序，向站源重新拉取；其余筛选只作用于$loaded。';
+    }
+    if (view.sort != CatalogSort.source) {
+      return '「${view.sort.label}」排序只作用于$loaded；缺少排序资料的条目排在最后。';
+    }
+    return '排序和筛选只作用于$loaded；缺少排序资料的条目排在最后。';
   }
 
   Widget _sectionTitle(BuildContext context, String text) => Text(
@@ -292,17 +363,18 @@ class CatalogViewPanel extends StatelessWidget {
                   color: selected ? scheme.primary : scheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(width: 4),
-              Text(
-                '${entry.count}',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: selected
-                      ? scheme.primary.withValues(alpha: .8)
-                      : scheme.onSurfaceVariant.withValues(alpha: .6),
+              if (entry.count > 0) const SizedBox(width: 4),
+              if (entry.count > 0)
+                Text(
+                  '${entry.count}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: selected
+                        ? scheme.primary.withValues(alpha: .8)
+                        : scheme.onSurfaceVariant.withValues(alpha: .6),
+                  ),
                 ),
-              ),
             ],
           ),
         ),

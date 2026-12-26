@@ -40,6 +40,8 @@ type Config struct {
 
 type Downloader struct {
 	rankings              rankingCache
+	computedRankings      computedRankingCache
+	rankingLibrary        func(source string) []nativeDrama
 	cfg                   Config
 	client                *http.Client
 	huangdouDetails       map[string]huangdouDetailEntry
@@ -94,6 +96,8 @@ type nativeDrama struct {
 	VIP            *bool    `json:"vip"`
 	Heat           string   `json:"heat,omitempty"`
 	Views          string   `json:"views,omitempty"`
+	Score          string   `json:"score,omitempty"`
+	Remark         string   `json:"remark,omitempty"`
 	OnlineDate     string   `json:"onlineDate,omitempty"`
 	Tags           []string `json:"tags,omitempty"`
 	ReleaseStatus  string   `json:"releaseStatus,omitempty"`
@@ -115,21 +119,25 @@ type nativeInput struct {
 	// LeaseHeld（0.8.47）只由 finalizeDownload 带上：调用方已经持有 `media`
 	// 本地任务租约（正在做 HLS→MP4 重封装），此时允许它自己收尾，不受
 	// mediaBusy 拦截；其他情况下 mediaBusy 仍保护正在被 FFmpeg 读取的分片。
-	LeaseHeld bool        `json:"leaseHeld"`
-	Command   string      `json:"command"`
-	Action    string      `json:"action"`
-	Directory string      `json:"directory"`
-	Source    string      `json:"source"`
-	Page      int         `json:"page"`
-	Query     string      `json:"query"`
-	Category  string      `json:"category"`
-	Drama     nativeDrama `json:"drama"`
-	Chapter   Chapter     `json:"chapter"`
-	Index     int         `json:"index"`
-	Quality   int         `json:"quality"`
-	Session   string      `json:"session"`
-	Sequence  int64       `json:"sequence"`
-	Force     bool        `json:"force"`
+	LeaseHeld bool   `json:"leaseHeld"`
+	Command   string `json:"command"`
+	Action    string `json:"action"`
+	Directory string `json:"directory"`
+	Source    string `json:"source"`
+	Page      int    `json:"page"`
+	Query     string `json:"query"`
+	Category  string `json:"category"`
+	// Sort 是 Dart CatalogSort 名（source/name/season/date/heat/
+	// views/score），空=默认。非法/站源不支持回落默认不报错，
+	// 见 normalizeCatalogSort / effectiveCatalogSort。
+	Sort     string      `json:"sort"`
+	Drama    nativeDrama `json:"drama"`
+	Chapter  Chapter     `json:"chapter"`
+	Index    int         `json:"index"`
+	Quality  int         `json:"quality"`
+	Session  string      `json:"session"`
+	Sequence int64       `json:"sequence"`
+	Force    bool        `json:"force"`
 	// BypassCache（0.8.30）只由播放失败重试的 `resolveFresh` 带上：把这一集
 	// 在进程内的红果片源短缓存作废，强制重新问上游。与 Force 分开 ——
 	// Force 是 resolveOnline / 目录刷新的「别用已下载本地文件 / 别用目录缓存」，
@@ -295,8 +303,9 @@ func nativeNormalize(drama Drama) nativeDrama {
 	return nativeDrama{MetadataSchema: 1, ID: drama.ID, Source: source, SourceID: sourceID, Title: drama.DisplayTitle(),
 		Description: firstNonEmpty(drama.Desc, drama.Intro), Cover: cover, Episodes: episodes,
 		Category: nativeDramaCategory(drama), VIP: drama.VIP,
-		Heat: drama.Heat, Views: drama.Views, OnlineDate: providerReleaseDate(drama.OnlineDate),
-		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, PlayURL: drama.PlayURL}
+		Heat: drama.Heat, Views: drama.Views, Score: drama.Score, Remark: drama.Remark,
+		OnlineDate: providerReleaseDate(drama.OnlineDate),
+		Tags:       append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, PlayURL: drama.PlayURL}
 }
 
 // nativeEpisodeCount 从"集数"候选字段里取集数（0.8.10 第三批）。
@@ -384,6 +393,11 @@ func newNativeEngine(directory string) (*nativeEngine, error) {
 			return nil
 		}}
 	engine := &nativeEngine{downloader: d, directory: directory, catalogs: map[string][]nativeDrama{}, catalogStates: map[string]nativeCatalogState{}}
+	d.rankingLibrary = func(source string) []nativeDrama {
+		engine.mu.Lock()
+		defer engine.mu.Unlock()
+		return append([]nativeDrama{}, engine.catalogs[source]...)
+	}
 	engine.loadResourceSettings()
 	d.loadRankingCache()
 	engine.loadCatalogCache()
@@ -633,7 +647,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 		if !validNativeCategory(canonicalProviderSource(input.Source), input.Category) {
 			return nil, errors.New("内容分类无效")
 		}
-		return engine.nativeCached(nativeCatalogKey(input.Source, input.Category)), nil
+		return engine.nativeCached(nativeCatalogKey(input.Source, input.Category, input.Sort)), nil
 	case "categories":
 		items, err := engine.nativeCategoriesFull(ctx, input.Source, input.Force, input.AllCategories)
 		return map[string]any{"items": items}, err
@@ -720,7 +734,8 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 	if !validNativeCategory(source, category) {
 		return nativeCatalogResult{}, errors.New("内容分类无效")
 	}
-	cacheKey := nativeCatalogKey(source, category)
+	sort := normalizeCatalogSort(input.Sort)
+	cacheKey := nativeCatalogKey(source, category, sort)
 	if err := ctx.Err(); err != nil {
 		return nativeCatalogResult{}, err
 	}
@@ -764,7 +779,7 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		return result, nil
 	}
 	if query != "" && source == sourceHuangju {
-		items, more, err := d.fetchHuangjuCatalogPage(ctx, page, "", query)
+		items, more, err := d.fetchHuangjuCatalogPageSortBy(ctx, page, category, query, sort)
 		if err != nil {
 			return result, err
 		}
@@ -820,7 +835,7 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 	}
 	// Giri动漫（2026-12）：搜索与分类参数可叠加，一起透传。
 	if query != "" && source == sourceGiri {
-		items, more, err := d.fetchGiriCatalogPage(ctx, page, category, query)
+		items, more, err := d.fetchGiriCatalogPageSort(ctx, page, category, query, sort)
 		if err != nil {
 			return result, err
 		}
@@ -881,7 +896,7 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 	// 2048AI（2026-12）：搜索走 /search?contentType=drama，与目录同一套 JSON。
 	// 搜索一律在线：失败直接报错，不再回退本地缓存冒充搜索结果。
 	if query != "" && source == sourceAI2048 {
-		items, more, err := d.fetchAI2048CatalogPage(ctx, page, category, query)
+		items, more, err := d.fetchAI2048CatalogPageSort(ctx, page, category, query, sort)
 		if err != nil {
 			return result, err
 		}
@@ -974,12 +989,12 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		if page > 1 {
 			ctx = context.WithValue(ctx, libraryMoreKey{}, true)
 		}
-		items, err = d.fetchHongguoAppCatalogCategory(ctx, category)
+		items, err = d.fetchHongguoAppCatalogCategory(ctx, category, sort)
 		state := d.hongguoCatalogSnapshot()
 		result.hongguo = state
 		result.HasMore = hongguoCatalogHasMore(state)
 		if category != "" && state != nil {
-			result.HasMore = !state.Feeds["category:"+category].Exhausted
+			result.HasMore = !state.Feeds[hongguoFeedKey(category, category, sort)].Exhausted
 		}
 		if len(items) == 0 && err != nil && ctx.Err() == nil && (category == "" || category == "short_play") {
 			var totalPages int
@@ -996,10 +1011,7 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		//
 		// 所以用 `order:` 前缀把排序编码进 category，让 catalogdump 能像
 		// 分类那样遍历多个排序取并集（它与分类走同一条 `source|category` 路径）。
-		order := ""
-		if strings.HasPrefix(category, huangdouOrderCategoryPrefix) {
-			order = strings.TrimPrefix(category, huangdouOrderCategoryPrefix)
-		}
+		order := huangdouOrderFor(category, sort)
 		params := map[string]any{"page": strconv.Itoa(page), "page_size": "30"}
 		if order != "" {
 			params["order"] = order
@@ -1016,13 +1028,13 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 			result.HasMore = len(rows) >= 30
 		}
 	case sourceHuangguoAI:
-		items, result.HasMore, err = d.fetchHuangguoAICatalogPage(ctx, page, category)
+		items, result.HasMore, err = d.fetchHuangguoAICatalogPageSort(ctx, page, category, sort)
 	case sourceHuangju:
-		items, result.HasMore, err = d.fetchHuangjuCatalogPage(ctx, page, category, "")
+		items, result.HasMore, err = d.fetchHuangjuCatalogPageSortBy(ctx, page, category, "", sort)
 	case sourceDuanju51:
 		items, result.HasMore, err = d.fetchDuanju51CatalogPage(ctx, page, category, "")
 	case sourceYeguo:
-		items, result.HasMore, err = d.fetchYeguoCatalogPage(ctx, page, "")
+		items, result.HasMore, err = d.fetchYeguoCatalogPageSort(ctx, page, "", sort)
 	case sourceXiangjiao:
 		items, result.HasMore, err = d.fetchXiangjiaoCatalogPage(ctx, page, "")
 	case sourceEZDMW:
@@ -1030,15 +1042,15 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 	case sourceSorani:
 		items, result.HasMore, err = d.fetchSoraniCatalogPage(ctx, page, category, "")
 	case sourceGiri:
-		items, result.HasMore, err = d.fetchGiriCatalogPage(ctx, page, category, "")
+		items, result.HasMore, err = d.fetchGiriCatalogPageSort(ctx, page, category, "", sort)
 	case sourceHema:
 		items, result.HasMore, err = d.fetchHemaCatalogPage(ctx, page, category, "")
 	case sourceJinguo:
 		items, result.HasMore, err = d.fetchJinguoCatalogPage(ctx, page, category, "")
 	case sourceAI2048:
-		items, result.HasMore, err = d.fetchAI2048CatalogPage(ctx, page, category, "")
+		items, result.HasMore, err = d.fetchAI2048CatalogPageSort(ctx, page, category, "", sort)
 	case source91DJ, sourceRelang:
-		items, result.HasMore, err = d.fetchPlayletCatalogPage(ctx, source, page, category, "")
+		items, result.HasMore, err = d.fetchPlayletCatalogPageSort(ctx, source, page, category, "", sort)
 	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua:
 		items, result.HasMore, err = d.fetchMaccmsAPICatalogPage(ctx, source, page, category, "")
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
@@ -1059,7 +1071,7 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		items, result.HasMore, err = d.fetchLegacyCatalogCategoryPage(ctx, page, category)
 	}
 	if err != nil && len(items) == 0 {
-		if cached, found := engine.localCachedFallback(source, category, "", page); found {
+		if cached, found := engine.localCachedFallback(source, category, sort, "", page); found {
 			return cached, nil
 		}
 		return result, err

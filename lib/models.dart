@@ -433,6 +433,8 @@ class Drama {
     bool? vip,
     this.heat = '',
     this.views = '',
+    this.score = '',
+    this.remark = '',
     this.onlineDate = '',
     this.tags = const [],
     this.releaseStatus = '',
@@ -449,14 +451,28 @@ class Drama {
   bool get vip => vipStatus == true;
   final String heat;
   final String views;
+  final String score;
+  final String remark;
   final String onlineDate;
   final List<String> tags;
   final String releaseStatus;
   String get releaseLabel => switch (releaseStatus) {
-    'finished' || 'completed' => '已完结',
-    'ongoing' => '连载中',
+    'finished' || 'completed' || '完结' || '已完结' => '已完结',
+    'ongoing' || '连载' || '连载中' => '连载中',
     _ => '状态未知',
   };
+
+  /// 卡片角标：只认集数状态形态的 remark（更新至X集 / 全X集 / 已完结），
+  /// 热度、清晰度之类 remark 不上卡片，免得角标和集数打架。
+  String get episodeBadge {
+    final text = remark.trim();
+    if (text.isEmpty || text.length > 12) return '';
+    return RegExp(
+          r'^(更新至|更新到|全\s*\d+\s*集|共\s*\d+\s*集|\d+\s*集全|全集|已完结|完结|连载中?|大结局)',
+        ).hasMatch(text)
+        ? text
+        : '';
+  }
 
   factory Drama.fromJson(Map<String, dynamic> json) => Drama(
     id: json['id'] as String? ?? '',
@@ -476,6 +492,8 @@ class Drama {
         : null,
     heat: json['heat']?.toString() ?? '',
     views: json['views']?.toString() ?? '',
+    score: json['score']?.toString() ?? '',
+    remark: json['remark']?.toString() ?? '',
     onlineDate: json['onlineDate'] as String? ?? '',
     tags: (json['tags'] as List? ?? const []).whereType<String>().toList(),
     releaseStatus: json['releaseStatus'] as String? ?? '',
@@ -493,6 +511,8 @@ class Drama {
     'vip': vipStatus,
     'heat': heat,
     'views': views,
+    'score': score,
+    'remark': remark,
     'onlineDate': onlineDate,
     'tags': tags,
     'releaseStatus': releaseStatus,
@@ -529,6 +549,8 @@ class Drama {
       vip: fresh.vipStatus ?? vipStatus,
       heat: fresh.heat.isEmpty ? heat : fresh.heat,
       views: fresh.views.isEmpty ? views : fresh.views,
+      score: fresh.score.isEmpty ? score : fresh.score,
+      remark: fresh.remark.isEmpty ? remark : fresh.remark,
       onlineDate: fresh.onlineDate.isEmpty ? onlineDate : fresh.onlineDate,
       tags: fresh.tags.isEmpty ? tags : fresh.tags,
       releaseStatus:

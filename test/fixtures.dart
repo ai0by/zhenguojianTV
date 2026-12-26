@@ -25,7 +25,11 @@ class FixtureRepository extends AppRepository {
   @override
   Future<void> initialize() async {}
   @override
-  Future<CatalogPage> cached(String source, {String category = ''}) async =>
+  Future<CatalogPage> cached(
+    String source, {
+    String category = '',
+    String sort = '',
+  }) async =>
       cachedPages[source] ?? CatalogPage([]);
   @override
   Future<String> cover(Drama drama, {bool force = false}) async =>
@@ -45,6 +49,7 @@ class FixtureRepository extends AppRepository {
     int page = 1,
     String query = '',
     String category = '',
+    String sort = '',
     bool force = false,
   }) async {
     requests.add(source);

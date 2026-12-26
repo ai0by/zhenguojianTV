@@ -51,7 +51,14 @@ List<DownloadCollection> downloadCollections(
     if (filter == 'archived' ? !job.archived : job.archived) continue;
     if (release.isNotEmpty &&
         job.drama.releaseStatus != release &&
-        !(release == 'finished' && job.drama.releaseStatus == 'completed')) {
+        !(release == 'finished' &&
+            const {
+              'completed',
+              '完结',
+              '已完结',
+            }.contains(job.drama.releaseStatus)) &&
+        !(release == 'ongoing' &&
+            const {'连载', '连载中'}.contains(job.drama.releaseStatus))) {
       continue;
     }
     final text =

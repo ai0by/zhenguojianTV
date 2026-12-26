@@ -59,6 +59,11 @@ type maccmsAPIProfile struct {
 	searchNoType bool
 	// timeFilter：h 参数实测有效才给时间筛选菜单（森林/155/奶香香）。
 	timeFilter bool
+	// yearFilter / isendFilter：year（年份）/ isend（1 完结 0 连载）
+	// 参数实测有效的站才开。档位不进分类菜单，由 Dart 筛选面板按
+	// 能力声明构造复合编码，native 只按 flag 门控并下发参数。
+	yearFilter  bool
+	isendFilter bool
 	// mergeAllCategories：「全部」不带 t 会混入未收录大类（魔都全站含
 	// 电影/连续剧/伦理/里番），改为逐个允许分类同页查询后按更新时间合并。
 	mergeAllCategories bool
@@ -568,7 +573,8 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 			"https://slapibf.com",
 			"https://beiyong.slapibf.com",
 		},
-		categories: senlinCategories, timeFilter: true, titleDeny: adultTitleDeny,
+		categories: senlinCategories, timeFilter: true, yearFilter: true,
+		searchNoType: true, titleDeny: adultTitleDeny,
 	},
 	source155: {
 		source: source155, name: "155资源", siteBase: "https://155zy.com",
@@ -589,7 +595,7 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		},
 		categories:   zy155Categories,
 		titleDeny:    adultTitleDeny,
-		searchNoType: true, timeFilter: true,
+		searchNoType: true, timeFilter: true, yearFilter: true,
 	},
 	sourceNaixx: {
 		source: sourceNaixx, name: "奶香香", siteBase: "https://naixxzy.com",
@@ -614,7 +620,7 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 			"https://naixxzy30.com",
 		},
 		categories: naixxCategories, detailCatalog: true,
-		titleDeny: adultTitleDeny, searchSuggest: true, timeFilter: true,
+		titleDeny: adultTitleDeny, searchSuggest: true, timeFilter: true, yearFilter: true,
 	},
 	sourceChangzhang: {
 		source: sourceChangzhang, name: "厂长资源", siteBase: "https://www.changzhang.tv",
@@ -629,6 +635,7 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 			"https://www.changzhang.one", "https://changzhang.one",
 		},
 		categories: changzhangCategories, detailCatalog: true,
+		timeFilter: true, yearFilter: true, isendFilter: true,
 	},
 	sourceHeitao: {
 		source:   sourceHeitao,
@@ -652,6 +659,7 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 目录走 ac=detail 才能拿到 vod_play_url 进快照（ac=list 不带）；
 		// 分集地址随快照下发，详情不依赖接口域名可达。
 		detailCatalog: true, storeEpisodeURLs: true, titleDeny: adultTitleDeny,
+		timeFilter: true,
 	},
 	sourceModu: {
 		source: sourceModu, name: "魔都动漫", siteBase: "https://www.mdzyapi.com",
@@ -661,7 +669,8 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 只接普通动漫五类，里番 t=6 与伦理 t=39 等全站大类靠
 		// 白名单在目录/搜索/详情全挡，「全部」逐类合并避免混入。
 		builtins: moduBuiltins, categories: moduCategories,
-		detailCatalog: true, timeFilter: true, mergeAllCategories: true,
+		detailCatalog: true, timeFilter: true, yearFilter: true, isendFilter: true,
+		mergeAllCategories: true,
 		// 进远端快照采集：目录行带全部分集地址，详情在线失败时本地兜底。
 		// 长番分集多，encodeMaccmsAPIPlayURL 对长列表做紧凑编码防快照超限。
 		storeEpisodeURLs: true,
@@ -672,8 +681,9 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 与魔都动漫同接口，只接里番 t=6，黑洞默认隐藏；
 		// 「全部」钉死 t=6，标题边界词照成人源口径过滤。
 		builtins: moduBuiltins, categories: moduR18Categories,
-		detailCatalog: true, timeFilter: true, defaultTypeID: "6",
-		titleDeny: adultTitleDeny, storeEpisodeURLs: true,
+		detailCatalog: true, timeFilter: true, yearFilter: true, isendFilter: true,
+		defaultTypeID: "6",
+		titleDeny:     adultTitleDeny, storeEpisodeURLs: true,
 	},
 	sourceTaohua: {
 		source: sourceTaohua, name: "桃花资源", siteBase: "https://thzy.me",
@@ -697,7 +707,7 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 			"http://thjpg26.cyou", "http://thjpg16.vip", "http://thzy1.me",
 		},
 		categories: taohuaCategories, detailCatalog: true,
-		timeFilter: true, mergeAllCategories: true,
+		timeFilter: true, yearFilter: true, isendFilter: true, mergeAllCategories: true,
 		titleDeny: adultTitleDeny, storeEpisodeURLs: true,
 	},
 }
@@ -743,37 +753,85 @@ type maccmsAPIRow struct {
 	Time     string        `json:"vod_time"`
 	Year     string        `json:"vod_year"`
 	Score    string        `json:"vod_score"`
+	Hits     maccmsFlexInt `json:"vod_hits"`
 	Class    string        `json:"vod_class"`
 }
 
-// parseSenlinCategory 解析在线筛选编码：`<分类id>`、`<分类id>+h:<小时>`、
-// `h:<小时>`（全部 + 近 N 小时）。筛选一律走接口参数 t/h 向站方查询，
-// 不在本地缓存里过滤冒充在线结果。小时数只允许固定档位。
-func parseSenlinCategory(category string) (typeID, hours string, ok bool) {
+// maccmsCategoryFilter 是 MacCMS 复合筛选编码的解析结果：
+// `<typeID>+h:<24|168|720>+y:<4位年份>+e:<1完结|0连载>`，段序固定、
+// 各段可选、重复维度拒绝。筛选一律走接口参数 t/h/year/isend 向站方
+// 查询，不在本地缓存里过滤冒充在线结果（suggest 年份后过滤除外）。
+type maccmsCategoryFilter struct {
+	typeID string
+	hours  string
+	year   string
+	isend  string
+}
+
+func parseSenlinCategory(category string) (maccmsCategoryFilter, bool) {
+	var filter maccmsCategoryFilter
 	category = strings.TrimSpace(category)
 	if category == "" {
-		return "", "", true
+		return filter, true
 	}
 	parts := strings.Split(category, "+")
-	if len(parts) > 2 {
-		return "", "", false
+	if len(parts) > 4 {
+		return filter, false
 	}
+	rank := -1
 	for _, part := range parts {
-		if strings.HasPrefix(part, "h:") {
-			hours = strings.TrimPrefix(part, "h:")
-			switch hours {
+		var segmentRank int
+		switch {
+		case strings.HasPrefix(part, "h:"):
+			segmentRank = 1
+			filter.hours = strings.TrimPrefix(part, "h:")
+			switch filter.hours {
 			case "24", "168", "720":
 			default:
-				return "", "", false
+				return filter, false
 			}
-			continue
+		case strings.HasPrefix(part, "y:"):
+			segmentRank = 2
+			filter.year = strings.TrimPrefix(part, "y:")
+			if len(filter.year) != 4 || strings.IndexFunc(filter.year, func(r rune) bool {
+				return r < '0' || r > '9'
+			}) >= 0 {
+				return filter, false
+			}
+		case strings.HasPrefix(part, "e:"):
+			segmentRank = 3
+			filter.isend = strings.TrimPrefix(part, "e:")
+			if filter.isend != "1" && filter.isend != "0" {
+				return filter, false
+			}
+		default:
+			segmentRank = 0
+			if !ai2048NumericID(part) {
+				return filter, false
+			}
+			filter.typeID = part
 		}
-		if typeID != "" || !ai2048NumericID(part) {
-			return "", "", false
+		if segmentRank <= rank {
+			return filter, false
 		}
-		typeID = part
+		rank = segmentRank
 	}
-	return typeID, hours, true
+	return filter, true
+}
+
+// filterAllowed 按 profile flag 门控 h/y/e 段：站方参数未实测有效的
+// 维度不放行，避免 Dart 面板构造出假筛选（参数被站方忽略、结果不变）。
+func (p maccmsAPIProfile) filterAllowed(filter maccmsCategoryFilter) bool {
+	if filter.hours != "" && !p.timeFilter {
+		return false
+	}
+	if filter.year != "" && !p.yearFilter {
+		return false
+	}
+	if filter.isend != "" && !p.isendFilter {
+		return false
+	}
+	return true
 }
 
 var senlinTimeCategories = []nativeCategory{
@@ -1012,19 +1070,22 @@ func (p maccmsAPIProfile) dramaFromRow(row maccmsAPIRow) Drama {
 		}
 	}
 	return Drama{
-		PlayURL:      playURL,
-		ID:           p.source + ":" + id,
-		Source:       p.source,
-		SourceID:     id,
-		Title:        strings.TrimSpace(row.Name),
-		Desc:         strings.TrimSpace(row.Content),
-		Cover:        rewriteMaccmsAPICoverHost(p.source, providerCoverAddress(row.Pic, p.siteBase+"/"), firstPlay),
-		EpisodeCount: episodeCount,
-		Category:     strings.TrimSpace(row.TypeName),
-		Tags:         tags,
-		Heat:         strings.TrimSpace(row.Score),
-		OnlineDate:   online,
-		ChannelName:  p.name,
+		PlayURL:       playURL,
+		ID:            p.source + ":" + id,
+		Source:        p.source,
+		SourceID:      id,
+		Title:         strings.TrimSpace(row.Name),
+		Desc:          strings.TrimSpace(row.Content),
+		Cover:         rewriteMaccmsAPICoverHost(p.source, providerCoverAddress(row.Pic, p.siteBase+"/"), firstPlay),
+		EpisodeCount:  episodeCount,
+		Category:      strings.TrimSpace(row.TypeName),
+		Tags:          tags,
+		Remark:        strings.TrimSpace(row.Remarks),
+		ReleaseStatus: knownReleaseStatus(row.Remarks),
+		Score:         normalizedVodScore(row.Score),
+		Views:         vodHitsText(row.Hits),
+		OnlineDate:    online,
+		ChannelName:   p.name,
 	}
 }
 
@@ -1040,18 +1101,20 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 	if len([]rune(query)) > maccmsAPIMaxQuery {
 		return nil, false, errors.New(profile.name + "搜索关键词过长")
 	}
-	typeID, hours, valid := parseSenlinCategory(category)
-	if !valid || (typeID != "" && !profile.allowedCategory(mustAtoi(typeID))) {
+	filter, valid := parseSenlinCategory(category)
+	if !valid || !profile.filterAllowed(filter) ||
+		(filter.typeID != "" && !profile.allowedCategory(mustAtoi(filter.typeID))) {
 		return nil, false, errors.New(profile.name + "分类无效")
 	}
 	if query != "" && profile.searchSuggest {
-		return d.fetchMaccmsAPISuggest(ctx, profile, query)
+		return d.fetchMaccmsAPISuggest(ctx, profile, query, filter)
 	}
+	typeID := filter.typeID
 	if typeID == "" && profile.defaultTypeID != "" {
 		typeID = profile.defaultTypeID
 	}
 	if typeID == "" && query == "" && profile.mergeAllCategories {
-		return d.fetchMaccmsAPIMergedAllPage(ctx, profile, page, hours)
+		return d.fetchMaccmsAPIMergedAllPage(ctx, profile, page, filter)
 	}
 	// 「全部」与搜索会混入被排除分类，过滤后可能整页为空；
 	// 向后多翻几页补齐，避免用户看到空列表误以为没数据。
@@ -1075,8 +1138,14 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 		if typeID != "" && !(query != "" && profile.searchNoType) {
 			values.Set("t", typeID)
 		}
-		if hours != "" {
-			values.Set("h", hours)
+		if filter.hours != "" {
+			values.Set("h", filter.hours)
+		}
+		if filter.year != "" {
+			values.Set("year", filter.year)
+		}
+		if filter.isend != "" {
+			values.Set("isend", filter.isend)
 		}
 		if query != "" {
 			values.Set("wd", query)
@@ -1096,8 +1165,8 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 			if !profile.allowedCategory(int(row.TypeID)) || !profile.titleAllowed(row.Name) {
 				continue
 			}
-			if query != "" && profile.searchNoType && category != "" && hours == "" &&
-				strconv.Itoa(int(row.TypeID)) != strings.Split(category, "+")[0] {
+			if query != "" && profile.searchNoType && filter.typeID != "" &&
+				strconv.Itoa(int(row.TypeID)) != filter.typeID {
 				continue
 			}
 			seen[row.ID] = true
@@ -1115,7 +1184,7 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 
 // fetchMaccmsAPIMergedAllPage 魔都「全部」：逐个允许分类同页并行查询，
 // 合并去重后按 vod_time 倒序。任一分类失败不拖垮整页，全部失败才报错。
-func (d *Downloader) fetchMaccmsAPIMergedAllPage(ctx context.Context, profile maccmsAPIProfile, page int, hours string) ([]Drama, bool, error) {
+func (d *Downloader) fetchMaccmsAPIMergedAllPage(ctx context.Context, profile maccmsAPIProfile, page int, filter maccmsCategoryFilter) ([]Drama, bool, error) {
 	type outcome struct {
 		payload maccmsAPIPage
 		err     error
@@ -1124,8 +1193,14 @@ func (d *Downloader) fetchMaccmsAPIMergedAllPage(ctx context.Context, profile ma
 	for _, category := range profile.categories {
 		go func(typeID string) {
 			values := url.Values{"ac": {"detail"}, "pg": {strconv.Itoa(page)}, "t": {typeID}}
-			if hours != "" {
-				values.Set("h", hours)
+			if filter.hours != "" {
+				values.Set("h", filter.hours)
+			}
+			if filter.year != "" {
+				values.Set("year", filter.year)
+			}
+			if filter.isend != "" {
+				values.Set("isend", filter.isend)
 			}
 			payload, err := d.maccmsAPIRequest(ctx, profile, values)
 			results <- outcome{payload: payload, err: err}
@@ -1321,7 +1396,7 @@ func (d *Downloader) maccmsSuggestOnce(ctx context.Context, profile maccmsAPIPro
 // 标题词过滤。多线对冲竞速（含反代模板）：首线 2 秒没回并行顶下一线、
 // 一线明确失败/空结果立刻顶下一线，最多 4 路并发、只试池首 8 条；
 // 全部空结果才返回空，全部失败才报错。
-func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAPIProfile, query string) ([]Drama, bool, error) {
+func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAPIProfile, query string, filter maccmsCategoryFilter) ([]Drama, bool, error) {
 	bases := maccmsAPICandidateBases(d, ctx, profile)
 	if len(bases) > maccmsSuggestMaxBases {
 		bases = bases[:maccmsSuggestMaxBases]
@@ -1404,9 +1479,16 @@ func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAP
 	}
 	var items []Drama
 	for _, row := range detail.List {
-		if profile.allowedCategory(int(row.TypeID)) && profile.titleAllowed(row.Name) {
-			items = append(items, profile.dramaFromRow(row))
+		if !profile.allowedCategory(int(row.TypeID)) || !profile.titleAllowed(row.Name) {
+			continue
 		}
+		// suggest 接口不认 year/isend 参数：年份按详情行 vod_year
+		// 本地后过滤；isend 未开（profile.isendFilter=false，编码层
+		// 已拒绝 e 段），这里不处理。
+		if filter.year != "" && strings.TrimSpace(row.Year) != filter.year {
+			continue
+		}
+		items = append(items, profile.dramaFromRow(row))
 	}
 	return items, false, nil
 }

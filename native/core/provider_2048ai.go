@@ -351,6 +351,15 @@ func ai2048HasMore(payload ai2048Page, page int) bool {
 }
 
 func (d *Downloader) fetchAI2048CatalogPage(ctx context.Context, page int, category, query string) ([]Drama, bool, error) {
+	return d.fetchAI2048CatalogPageSort(ctx, page, category, query, "")
+}
+
+// fetchAI2048CatalogPageSort：目录 views 映射 sortBy=views
+// （short-dramas 与 videos 两分支都认），搜索 heat 映射
+// sortBy=heat；无显式 sort 保持现兼容（drama 热门/latest、
+// 搜索 relevance、全部按发布时间合并）。
+func (d *Downloader) fetchAI2048CatalogPageSort(ctx context.Context, page int, category, query, sort string) ([]Drama, bool, error) {
+	sort = normalizeCatalogSort(sort)
 	if page < 1 || page > 10000 {
 		return nil, false, errors.New("2048AI 目录页码无效")
 	}
@@ -362,7 +371,11 @@ func (d *Downloader) fetchAI2048CatalogPage(ctx context.Context, page int, categ
 		values := ai2048PageValues(page)
 		values.Set("q", query)
 		values.Set("contentType", "all")
-		values.Set("sortBy", "relevance")
+		if sort == "heat" {
+			values.Set("sortBy", "heat")
+		} else {
+			values.Set("sortBy", "relevance")
+		}
 		// 分类内搜索走接口参数（实测 categoryId/contentType 生效），
 		// 不在本地缓存结果里过滤。
 		switch {
@@ -407,9 +420,12 @@ func (d *Downloader) fetchAI2048CatalogPage(ctx context.Context, page int, categ
 	}
 	if category == "drama" || category == "drama:latest" {
 		values := ai2048PageValues(page)
-		if category == "drama:latest" {
+		switch {
+		case sort == "views":
+			values.Set("sortBy", "views")
+		case category == "drama:latest":
 			values.Set("sortBy", "latest")
-		} else {
+		default:
 			values.Set("sortBy", "heat")
 		}
 		payload, err := d.ai2048FetchPage(ctx, "/short-dramas", values)
@@ -425,6 +441,9 @@ func (d *Downloader) fetchAI2048CatalogPage(ctx context.Context, page int, categ
 		}
 		values := ai2048PageValues(page)
 		values.Set("categoryId", categoryID)
+		if sort == "views" {
+			values.Set("sortBy", "views")
+		}
 		payload, err := d.ai2048FetchPage(ctx, "/videos", values)
 		if err != nil {
 			return nil, false, err
@@ -434,9 +453,15 @@ func (d *Downloader) fetchAI2048CatalogPage(ctx context.Context, page int, categ
 	if category != "" {
 		return nil, false, errors.New("2048AI 分类无效")
 	}
-	videoPayload, videoErr := d.ai2048FetchPage(ctx, "/videos", ai2048PageValues(page))
+	videoValues := ai2048PageValues(page)
 	dramaValues := ai2048PageValues(page)
-	dramaValues.Set("sortBy", "latest")
+	if sort == "views" {
+		videoValues.Set("sortBy", "views")
+		dramaValues.Set("sortBy", "views")
+	} else {
+		dramaValues.Set("sortBy", "latest")
+	}
+	videoPayload, videoErr := d.ai2048FetchPage(ctx, "/videos", videoValues)
 	dramaPayload, dramaErr := d.ai2048FetchPage(ctx, "/short-dramas", dramaValues)
 	if videoErr != nil && dramaErr != nil {
 		return nil, false, videoErr
@@ -458,9 +483,12 @@ func (d *Downloader) fetchAI2048CatalogPage(ctx context.Context, page int, categ
 		}
 		merged = append(merged, datedDrama{ai2048DramaFromRow(row, "d"), row.PublishedAt})
 	}
-	for i := 1; i < len(merged); i++ {
-		for j := i; j > 0 && merged[j].publishedAt > merged[j-1].publishedAt; j-- {
-			merged[j], merged[j-1] = merged[j-1], merged[j]
+	// 显式 views 时两路都已按播放量返回，不再按发布时间重排。
+	if sort != "views" {
+		for i := 1; i < len(merged); i++ {
+			for j := i; j > 0 && merged[j].publishedAt > merged[j-1].publishedAt; j-- {
+				merged[j], merged[j-1] = merged[j-1], merged[j]
+			}
 		}
 	}
 	items := make([]Drama, 0, len(merged))

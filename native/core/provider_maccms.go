@@ -509,14 +509,7 @@ func maccmsCardRemark(card *html.Node, title string) string {
 }
 
 func maccmsReleaseStatus(remark string) string {
-	switch {
-	case strings.Contains(remark, "完结"), strings.Contains(remark, "全集"), strings.Contains(remark, "全"):
-		return "finished"
-	case strings.Contains(remark, "更新"), strings.Contains(remark, "连载"):
-		return "ongoing"
-	default:
-		return ""
-	}
+	return knownReleaseStatus(remark)
 }
 
 func maccmsCards(body string, profile maccmsProfile, base string) []Drama {
@@ -683,10 +676,10 @@ func maccmsDetailDrama(body string, profile maccmsProfile, sourceID, detailURL s
 	// 连载状态只按页面自己写的来，不猜：苹果CMS 模板里"已完结 / 更新至"都是
 	// 正文里明确标出来的，猜错会让卡片上的角标和实际集数互相打脸。
 	switch {
-	case strings.Contains(body, "已完结"), strings.Contains(body, "完结"):
-		drama.ReleaseStatus = "finished"
 	case strings.Contains(body, "更新至"), strings.Contains(body, "连载"):
 		drama.ReleaseStatus = "ongoing"
+	case strings.Contains(body, "已完结"):
+		drama.ReleaseStatus = "finished"
 	}
 	return drama
 }

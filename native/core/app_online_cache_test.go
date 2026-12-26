@@ -15,17 +15,34 @@ func TestSenlinOnlineFilterParams(t *testing.T) {
 		queries = append(queries, request.URL.RawQuery)
 		return sourceFixtureResponse(request, http.StatusOK, senlinPageFixture), nil
 	})
-	if _, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceSenlin, 1, "22+h:168", "示例"); err != nil {
+	// 森林 wd+t 返回空（searchNoType）：搜索不带 t，靠本地按分类
+	// 后过滤；h/wd 仍下发。目录带 t+h 在线筛选。
+	searchItems, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceSenlin, 1, "22+h:168", "示例")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(searchItems) != 1 || searchItems[0].ID != "senlin:101" {
+		t.Fatalf("森林分类内搜索后过滤错误: %+v", searchItems)
+	}
+	searchQueries := strings.Join(queries, "&")
+	if strings.Contains(searchQueries, "t=22") {
+		t.Errorf("森林搜索不应带 t: %s", searchQueries)
+	}
+	queries = nil
+	if _, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceSenlin, 1, "22+h:168", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceSenlin, 1, "h:24", ""); err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(queries, "&")
-	for _, want := range []string{"ac=list", "t=22", "h=168", "wd=", "h=24"} {
+	for _, want := range []string{"ac=list", "t=22", "h=168", "h=24"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("在线筛选参数缺 %s: %s", want, joined)
 		}
+	}
+	if !strings.Contains(searchQueries, "h=168") || !strings.Contains(searchQueries, "wd=") {
+		t.Errorf("森林搜索参数缺 h/wd: %s", searchQueries)
 	}
 	for _, bad := range []string{"29", "29+h:24", "h:1", "22+23", "abc"} {
 		if validNativeCategory(sourceSenlin, bad) {
@@ -72,11 +89,11 @@ func TestAI2048LocalCatalogCachePruneAndFallback(t *testing.T) {
 	if _, found := engine.catalogs["2048ai|v:0"]; found {
 		t.Fatal("最旧桶应先淘汰")
 	}
-	cached, found := engine.localCachedFallback(sourceAI2048, ai2048Categories[3].ID, "", 1)
+	cached, found := engine.localCachedFallback(sourceAI2048, ai2048Categories[3].ID, "", "", 1)
 	if !found || len(cached.Items) == 0 || cached.Warning == "" {
 		t.Fatalf("离线目录兜底失败 %+v", cached)
 	}
-	search, found := engine.localCachedFallback(sourceAI2048, ai2048Categories[3].ID, "示例", 1)
+	search, found := engine.localCachedFallback(sourceAI2048, ai2048Categories[3].ID, "", "示例", 1)
 	if found || len(search.Items) != 0 {
 		t.Fatal("搜索不再回退本地缓存")
 	}
@@ -160,11 +177,11 @@ func TestSenlinBoundedLocalCatalogCacheLRUAndFallback(t *testing.T) {
 		t.Fatal("读缓存应刷新 LRU 访问时间")
 	}
 	// 在线失败离线回退：只有目录页给缓存并带提示；搜索不再离线兜底。
-	cached, found := engine.localCachedFallback(sourceSenlin, "47", "", 1)
+	cached, found := engine.localCachedFallback(sourceSenlin, "47", "", "", 1)
 	if !found || len(cached.Items) == 0 || cached.Warning == "" {
 		t.Fatalf("森林离线目录兜底失败 %+v", cached)
 	}
-	search, found := engine.localCachedFallback(sourceSenlin, "47", "示例", 1)
+	search, found := engine.localCachedFallback(sourceSenlin, "47", "", "示例", 1)
 	if found || len(search.Items) != 0 {
 		t.Fatal("森林搜索不再回退本地缓存")
 	}

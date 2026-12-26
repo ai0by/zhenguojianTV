@@ -1181,10 +1181,7 @@ func parseHuangguoVideoCards(rawHTML, pageURL string) []Drama {
 		// 于是黄果剧场整站 2481 条在快照里 `episodes=0`，列表一个集数都不显示。
 		remark := firstNonEmpty(extractByClassText(block, "bg-black/55"), extractByClassText(block, "text-gold-dim"))
 		episodes := huangguoCardEpisodes(remark)
-		release := ""
-		if episodes != "" && strings.HasPrefix(strings.TrimSpace(remark), "全") {
-			release = "完结"
-		}
+		release := knownReleaseStatus(remark)
 		out = append(out, Drama{ID: providerDramaID(sourceHuangguoVideo, sourceID), Source: sourceHuangguoVideo, SourceID: sourceID, Title: title, Name: title, Desc: desc, Intro: desc, Cover: cover, CoverURL: cover, TotalEpisode: episodes, EpisodeCount: episodes, CategoryName: category, ChannelName: "黄果剧场", Remark: remark, ReleaseStatus: release})
 	}
 	return out

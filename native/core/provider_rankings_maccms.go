@@ -41,23 +41,24 @@ func buildMaccmsRanking(items []Drama, board rankingBoard) (rankingPage, error) 
 // buildHuangjuRanking / buildDuanju51Ranking：这两个站点的目录接口
 // （黄剧 /dramas、51 的 /ranks/ 榜单页）已经产出 Drama 列表，只补名次。
 // 51 改版后是单页榜，HasMore / TotalPages 由调用方强制收敛成 false / 1。
-func buildHuangjuRanking(items []Drama, board rankingBoard, page int) (rankingPage, error) {
+// buildHuangjuRanking 的 hasMore 来自目录接口的 total 真分页；
+// TotalPages 接口不下发可信总页数时留 0（omitempty 不展示），不编造 page+1。
+func buildHuangjuRanking(items []Drama, board rankingBoard, page int, hasMore bool) (rankingPage, error) {
 	if len(items) == 0 {
 		return rankingPage{}, errors.New("黄剧榜单未返回内容，站点可能暂不可用")
 	}
 	pageSize := 20
 	result := rankingPage{
-		Items:      make([]rankingItem, 0, len(items)),
-		HasMore:    len(items) >= pageSize,
-		TotalPages: page + 1,
+		Items:   make([]rankingItem, 0, len(items)),
+		HasMore: hasMore && page < 25,
 	}
 	seen := map[string]bool{}
-	for index, item := range items {
+	for _, item := range items {
 		if seen[item.ID] {
 			continue
 		}
 		seen[item.ID] = true
-		rank := (page-1)*pageSize + index + 1
+		rank := (page-1)*pageSize + len(result.Items) + 1
 		metric := ""
 		if item.Heat != "" {
 			metric = item.Heat + " 热度"
@@ -74,19 +75,19 @@ func buildDuanju51Ranking(items []Drama, board rankingBoard, page int) (rankingP
 	if len(items) == 0 {
 		return rankingPage{}, fmt.Errorf("51短剧%s未返回内容，站点可能暂不可用", board.Name)
 	}
-	pageSize := 20
+	// 51 是单页 TOP20 榜：HasMore/TotalPages 如实写 false/1。
 	result := rankingPage{
 		Items:      make([]rankingItem, 0, len(items)),
-		HasMore:    len(items) >= pageSize,
-		TotalPages: page + 1,
+		HasMore:    false,
+		TotalPages: 1,
 	}
 	seen := map[string]bool{}
-	for index, item := range items {
+	for _, item := range items {
 		if seen[item.ID] {
 			continue
 		}
 		seen[item.ID] = true
-		rank := (page-1)*pageSize + index + 1
+		rank := len(result.Items) + 1
 		result.Items = append(result.Items, rankingItem{Rank: rank, Drama: item})
 	}
 	if len(result.Items) == 0 {

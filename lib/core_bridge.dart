@@ -359,9 +359,14 @@ abstract class AppRepository {
     int page = 1,
     String query = '',
     String category = '',
+    String sort = '',
     bool force = false,
   });
-  Future<CatalogPage> cached(String source, {String category = ''});
+  Future<CatalogPage> cached(
+    String source, {
+    String category = '',
+    String sort = '',
+  });
   Future<String> cover(Drama drama, {bool force = false});
   Future<DramaDetail> detail(Drama drama);
   Future<PlaybackPlan> resolve(Drama drama, Episode episode, {int quality = 0});
@@ -1092,6 +1097,7 @@ class NativeRepository extends AppRepository {
     int page = 1,
     String query = '',
     String category = '',
+    String sort = '',
     bool force = false,
   }) async => CatalogPage.fromJson(
     await _read('catalog-$source', {
@@ -1100,18 +1106,23 @@ class NativeRepository extends AppRepository {
       'page': page,
       'query': query,
       'category': category,
+      'sort': sort,
       'force': force,
     }),
   );
   @override
-  Future<CatalogPage> cached(String source, {String category = ''}) async =>
-      CatalogPage.fromJson(
-        await _call({
-          'action': 'cached',
-          'source': source,
-          'category': category,
-        }),
-      );
+  Future<CatalogPage> cached(
+    String source, {
+    String category = '',
+    String sort = '',
+  }) async => CatalogPage.fromJson(
+    await _call({
+      'action': 'cached',
+      'source': source,
+      'category': category,
+      'sort': sort,
+    }),
+  );
 
   @override
   Future<CatalogSnapshotSyncResult> syncCatalogSnapshot({

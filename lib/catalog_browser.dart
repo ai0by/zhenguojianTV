@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'catalog_sort.dart';
 import 'core_bridge.dart';
 import 'models.dart';
 
@@ -231,6 +232,27 @@ class CatalogBrowser {
     group,
   ).where((choice) => choice.category.id == category).firstOrNull;
 
+  ({String kind, String segment})? categorySegment(
+    SourceGroup group,
+    String category,
+  ) {
+    final choice = _choice(group, category);
+    if (choice == null || choice.category.local) return null;
+    final raw = choice.requests.values.toSet();
+    if (raw.isEmpty) return null;
+    String? kind;
+    for (final value in raw) {
+      final match = RegExp(r'^([hsy]):\d+$').firstMatch(value);
+      if (match == null) return null;
+      if (kind != null && kind != match[1]) return null;
+      kind = match[1];
+    }
+    return (
+      kind: kind!,
+      segment: raw.length == 1 ? raw.first : '',
+    );
+  }
+
   /// 发现页舞台用：从**已缓存的剧库**里挑某个分类的一批剧目（0.8.38）。
   ///
   /// 刻意**不联网**。分类入口只是首页上的一张卡，为它多打几条目录请求，在
@@ -277,6 +299,7 @@ class CatalogBrowser {
     SourceGroup group, {
     String category = '',
     String query = '',
+    String sort = '',
     bool more = false,
     bool force = false,
     bool useCache = false,
@@ -292,14 +315,19 @@ class CatalogBrowser {
     }
     await repository.cancelCatalog();
     if (request != _generation) throw AppFailure('已取消加载');
-    // 搜索叠加分类：分类请求参数与关键词一起发给站方在线筛选。
-    final choice = _choice(group, category);
+    final filter = parseFilterCategory(category);
+    final choice = _choice(group, filter.category);
     final requests = choice != null && !choice.category.local
-        ? choice.requests
-        : {for (final source in group.sources) source.id: ''};
+        ? {
+            for (final entry in choice.requests.entries)
+              entry.key: composeNativeCategory(entry.value, filter),
+          }
+        : {
+            for (final source in group.sources)
+              source.id: composeNativeCategory('', filter),
+          };
     final key =
-        '${group.sources.map((s) => s.id).join(',')}|'
-        '${choice?.category.local == false ? category : ''}|$query';
+        '${group.sources.map((s) => s.id).join(',')}|$category|$sort|$query';
     final session = _sessions.putIfAbsent(key, _CatalogSession.new);
     final generation = ++session.generation;
     final failures = <String, String>{};
@@ -324,7 +352,11 @@ class CatalogBrowser {
       // 条目，用户看到的就是"搜索用的是离线数据"）。分类浏览（query 为空）
       // 仍保留 2048 等站源的本地条目补充；没有在线搜索能力的站源（黄豆 /
       // 网果 / 黄果剧场 / 黄果旧版）保留离线搜索，本地条目照关键词匹配。
-      if (choice != null) {
+      if (choice != null &&
+          sort.isEmpty &&
+          filter.time.isEmpty &&
+          filter.year.isEmpty &&
+          filter.isend == null) {
         for (final source in group.sources) {
           if (onlineFilterSources.contains(source.id)) continue;
           final offline = !SourceSite.byId(source.id).onlineSearch;
@@ -357,6 +389,7 @@ class CatalogBrowser {
           final cached = await repository.cached(
             source,
             category: requests[source]!,
+            sort: sort,
           );
           if (generation != session.generation || cached.items.isEmpty) return;
           final entry = session.entries[source]!;
@@ -390,6 +423,7 @@ class CatalogBrowser {
           source,
           category: requests[source]!,
           query: query,
+          sort: sort,
           page: page,
           // 首页（非续页、非 cacheOnly）一律强制走在线：缓存只负责首屏
           // 秒开，不再用 fresh 标记跳过网络请求（用户要求刚进入站源就

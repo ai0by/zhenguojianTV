@@ -407,17 +407,22 @@ class _LocalFileRepository extends AppRepository {
     int page = 1,
     String query = '',
     String category = '',
+    String sort = '',
     bool force = false,
   }) => parent.catalog(
     source,
     page: page,
     query: query,
     category: category,
+    sort: sort,
     force: force,
   );
   @override
-  Future<CatalogPage> cached(String source, {String category = ''}) =>
-      parent.cached(source, category: category);
+  Future<CatalogPage> cached(
+    String source, {
+    String category = '',
+    String sort = '',
+  }) => parent.cached(source, category: category, sort: sort);
   @override
   Future<List<CatalogCategory>> categories(
     String source, {

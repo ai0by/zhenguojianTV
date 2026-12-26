@@ -19,13 +19,18 @@ import 'player_fixtures.dart';
 
 class CategoryRepository extends FixtureRepository {
   final categoryRequests = <String>[];
+  final sortRequests = <String>[];
   Completer<CatalogPage>? pendingComic;
   bool failLegacy = false;
   bool paginate = false;
   final rankRequests = <String>[];
 
   @override
-  Future<CatalogPage> cached(String source, {String category = ''}) async =>
+  Future<CatalogPage> cached(
+    String source, {
+    String category = '',
+    String sort = '',
+  }) async =>
       category.isEmpty
       ? cachedPages[source] ?? CatalogPage([])
       : CatalogPage([]);
@@ -60,6 +65,11 @@ class CategoryRepository extends FixtureRepository {
       CatalogCategory('h:24', '近24小时'),
       CatalogCategory('47', '示例分类'),
     ],
+    'giri' => const [
+      CatalogCategory.all,
+      CatalogCategory('s:1', '冬季番'),
+      CatalogCategory('y:2024', '2024年'),
+    ],
     _ => const [CatalogCategory.all],
   };
 
@@ -69,9 +79,11 @@ class CategoryRepository extends FixtureRepository {
     int page = 1,
     String query = '',
     String category = '',
+    String sort = '',
     bool force = false,
   }) async {
     categoryRequests.add('$source|$category|$page|$query');
+    sortRequests.add('$source|$category|$sort|$query');
     if (source == 'cloudfront' && failLegacy) throw AppFailure('合成入口失败');
     if (category == 'ai-manju' && pendingComic != null) {
       return pendingComic!.future;
@@ -86,7 +98,10 @@ class CategoryRepository extends FixtureRepository {
         ),
       ],
       page: page,
-      hasMore: paginate && source == 'huangguo-video' && page == 1,
+      hasMore:
+          paginate &&
+          (source == 'huangguo-video' || source == 'senlin') &&
+          page == 1,
     );
   }
 
@@ -127,6 +142,7 @@ class _SingleCategoryRepository extends CategoryRepository {
     int page = 1,
     String query = '',
     String category = '',
+    String sort = '',
     bool force = false,
   }) async {
     categoryRequests.add('$source|$category|$page');
@@ -431,6 +447,61 @@ void main() {
       query: '不存在的词',
     );
     expect(miss.items.map((drama) => drama.id), isNot(contains('2048ai:old1')));
+  });
+
+  test('composite category and remote sort reach repository', () async {
+    final repository = CategoryRepository()..paginate = true;
+    final browser = CatalogBrowser(repository);
+    const senlin = SourceGroup('senlin', '森林资源', [SourceSite.senlin]);
+    await browser.loadCategories(senlin);
+    final segment = browser.categorySegment(senlin, 'category:近24小时');
+    expect(segment?.kind, 'h');
+    expect(segment?.segment, 'h:24');
+    await browser.load(
+      senlin,
+      category: 'category:示例分类+h:24+y:2024+e:1',
+      query: '示例',
+      sort: 'views',
+    );
+    expect(
+      repository.categoryRequests,
+      contains('senlin|47+h:24+y:2024+e:1|1|示例'),
+    );
+    expect(
+      repository.sortRequests,
+      contains('senlin|47+h:24+y:2024+e:1|views|示例'),
+    );
+    await browser.load(
+      senlin,
+      category: 'category:示例分类+h:24+y:2024+e:1',
+      query: '示例',
+      sort: 'views',
+      more: true,
+    );
+    expect(
+      repository.categoryRequests,
+      contains('senlin|47+h:24+y:2024+e:1|2|示例'),
+    );
+    await browser.load(
+      senlin,
+      category: 'category:示例分类+h:24+y:2024+e:1',
+      query: '示例',
+      sort: 'heat',
+      more: true,
+    );
+    expect(
+      repository.categoryRequests
+          .where((request) => request == 'senlin|47+h:24+y:2024+e:1|1|示例')
+          .length,
+      2,
+    );
+    const giri = SourceGroup('giri', 'Giri动漫', [SourceSite.giri]);
+    await browser.loadCategories(giri);
+    expect(browser.categorySegment(giri, 'category:冬季番')?.segment, 's:1');
+    expect(browser.categorySegment(giri, 'category:2024年')?.kind, 'y');
+    await browser.load(giri, category: 's:1+y:2024', sort: 'score');
+    expect(repository.categoryRequests, contains('giri|s:1+y:2024|1|'));
+    expect(repository.sortRequests, contains('giri|s:1+y:2024|score|'));
   });
 
   test('sources without online search keep offline search', () async {

@@ -164,10 +164,7 @@ func (downloader *Downloader) restoreHongguoCatalog(state *hongguoCatalogState) 
 	}
 	cloned := cloneHongguoCatalogState(state)
 	for name, cursor := range cloned.Feeds {
-		known := false
-		for _, genre := range hongguoAppGenres {
-			known = known || name == genre.key || name == "category:"+genre.key
-		}
+		known := hongguoFeedKeyKnown(name)
 		if !known || !cursor.Initialized || cursor.Offset < 0 || cursor.Offset > 1_000_000 || len(cursor.SessionID) > 4096 || len(cursor.LastID) > 256 || len(cursor.PageSignature) > 64 {
 			delete(cloned.Feeds, name)
 		}
