@@ -1115,8 +1115,24 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	var raw Drama
 	var chapters []Chapter
 	var err error
-	// 分片缓存条目详情本地起播，在线详情后台更新简介/分集。
-	if isShardCacheSource(source) && drama.PlayURL != "" && maccmsFallbackAllowed(source, drama) {
+	if drama.PlayURL == "" {
+		engine.mu.Lock()
+		for _, item := range engine.catalogs[source] {
+			if item.ID == drama.ID && item.PlayURL != "" {
+				drama.PlayURL = item.PlayURL
+				if drama.Description == "" {
+					drama.Description = item.Description
+				}
+				if drama.Category == "" {
+					drama.Category = item.Category
+				}
+				break
+			}
+		}
+		engine.mu.Unlock()
+	}
+	profile, isMaccmsAPI := maccmsAPIProfileFor(source)
+	if isMaccmsAPI && profile.storeEpisodeURLs && drama.PlayURL != "" && maccmsFallbackAllowed(source, drama) {
 		if parsed := parseMaccmsAPIPlayURL(drama.PlayURL); len(parsed) > 0 {
 			chapters = parsed
 		} else if isProviderHTTPMediaURL(drama.PlayURL) {
@@ -1131,6 +1147,9 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 				chapters[index].VideoURL = rewriteMaccmsAPIMediaHost(source, chapters[index].VideoURL)
 			}
 			go func() {
+				if engine.downloader == nil {
+					return
+				}
 				bgCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 				defer cancel()
 				if fresh, freshChapters, ferr := engine.downloader.fetchMaccmsAPIDetail(bgCtx, source, sourceID); ferr == nil && fresh.ID == drama.ID {

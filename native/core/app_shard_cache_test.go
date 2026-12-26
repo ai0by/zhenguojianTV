@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"testing"
 )
@@ -105,5 +106,26 @@ func TestSenlinExcludedCategoryShardBlocked(t *testing.T) {
 	local, ok := engine.localShardCatalog(sourceSenlin, "", "示例", "", 1)
 	if !ok || len(local.Items) != 1 || local.Items[0].ID != "senlin:2" {
 		t.Fatalf("本地目录/搜索应挡掉91探花: %+v ok=%v", local, ok)
+	}
+}
+
+func TestNativeDetail91MDLocalFromSnapshotBucket(t *testing.T) {
+	engine := &nativeEngine{catalogs: map[string][]nativeDrama{
+		source91MD: {{ID: "91md:44168", Source: source91MD, Title: "示例", Category: "麻豆视频",
+			Description: "简介", PlayURL: "https://cdn.example.com/a/index.m3u8"}},
+	}}
+	result, err := engine.nativeDetail(context.Background(), nativeDrama{
+		ID: "91md:44168", Source: source91MD, Title: "示例", Category: "麻豆视频",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail := result.(map[string]any)
+	chapters := detail["chapters"].([]Chapter)
+	if len(chapters) != 1 || chapters[0].VideoURL != "https://cdn.example.com/a/index.m3u8" {
+		t.Fatalf("应本地起播: %+v", chapters)
+	}
+	if detail["drama"].(nativeDrama).Description != "简介" {
+		t.Fatalf("应回填本地简介: %+v", detail["drama"])
 	}
 }
