@@ -1,7 +1,7 @@
 {
   "algorithm": "aes-256-gcm",
-  "digest": "7abca4c323abb5237fa717296162394492cf4a6bdc0d23ce23c6729ae1c97b20",
-  "generatedAt": "2026-12-26T12:14:31Z",
+  "digest": "53eb16e17101b84c060e7b4224a1bedd86207cfd623d1b41f5a513a8d4a96554",
+  "generatedAt": "2026-12-26T13:57:42Z",
   "sources": {
     "2048ai": {
       "count": 20974,
@@ -13,13 +13,13 @@
       "count": 1470,
       "file": "sources/51duanju.json.enc",
       "sha256": "d014d4b829db6c83533e0e3ec10bd002ac870240429c546326a87a2af5ed7f59",
-      "shard": "catalog-s4"
+      "shard": "catalog-s5"
     },
     "91dj": {
       "count": 1243,
       "file": "sources/91dj.json.enc",
       "sha256": "60cc8d7d8ab17424e9179da24c567a2deb7ec5d6c30aa3c2617603e452e20f17",
-      "shard": "catalog-s4"
+      "shard": "catalog-s5"
     },
     "91md": {
       "count": 18975,
@@ -31,31 +31,31 @@
       "count": 631,
       "file": "sources/cloudfront.json.enc",
       "sha256": "c30044603ca684880c7c5ed58e38c817815d8a1bf4bf39ba8a530c6e787f9799",
-      "shard": "catalog-s4"
+      "shard": "catalog-s5"
     },
     "ezdmw": {
       "count": 1385,
       "file": "sources/ezdmw.json.enc",
       "sha256": "de5f58ae3585ea233db474f363078fdd7ae99a0a2c0c42b18340b89f36f0d92b",
-      "shard": "catalog-s4"
+      "shard": "catalog-s5"
     },
     "faguo": {
       "count": 42,
       "file": "sources/faguo.json.enc",
       "sha256": "d2239e4f7a01a5a735b6fe266290758dd7021477242ce7fd7e49a6b0ee59950e",
-      "shard": "catalog-s4"
+      "shard": "catalog-s5"
     },
     "giri": {
       "count": 3807,
       "file": "sources/giri.json.enc",
       "sha256": "3904abcb3d03878e40c11f5df7d6bb3f8d009bf84447aebcc2a060dcd3e51ee8",
-      "shard": "catalog-s3"
+      "shard": "catalog-s4"
     },
     "heitao": {
       "count": 1459,
       "file": "sources/heitao.json.enc",
       "sha256": "25530d0d71e87e2a488bbd018450f90924834a55f807a3291145c2d18359571c",
-      "shard": "catalog-s4"
+      "shard": "catalog-s5"
     },
     "hema": {
       "count": 18350,
@@ -67,7 +67,7 @@
       "count": 1365,
       "file": "sources/hongguo.json.enc",
       "sha256": "f5fce691ba48797f58279dabec4ff10874b2b5994641b303dde20d36816e7044",
-      "shard": "catalog-s4"
+      "shard": "catalog-s5"
     },
     "huaguo": {
       "count": 54197,
@@ -86,7 +86,7 @@
       "count": 3003,
       "file": "sources/huangguo-video.json.enc",
       "sha256": "648e361181adb398f06b8f5e861b9b9d57c8027da3778aae892aab990bdbd3e0",
-      "shard": "catalog-s4"
+      "shard": "catalog-s5"
     },
     "huangguoai": {
       "count": 3372,
@@ -98,19 +98,19 @@
       "count": 4822,
       "file": "sources/huangju.json.enc",
       "sha256": "19acec20b27f4510e5428e07a6d7e38326fa493568edb1c9b66642c10d729c14",
-      "shard": "catalog-s4"
+      "shard": "catalog-s5"
     },
     "jcydm": {
       "count": 54,
       "file": "sources/jcydm.json.enc",
       "sha256": "dd0c276e62fff833f3a09b062c02e97eb355ae4b91c8222f3738b240b81f9d2d",
-      "shard": "catalog-s4"
+      "shard": "catalog-s5"
     },
     "jinguo": {
       "count": 703,
       "file": "sources/jinguo.json.enc",
       "sha256": "2e6d1b9aa7409ab3622e5f3b718bc0e2b4b473f87e5fdb9dd32a7a189ecc29e5",
-      "shard": "catalog-s4"
+      "shard": "catalog-s5"
     },
     "modu": {
       "count": 9984,
@@ -122,7 +122,7 @@
       "count": 1675,
       "file": "sources/modu-r18.json.enc",
       "sha256": "bc3864c0de7700898101e0a3d31d628f8e8404488e4e665e23df6dd941321fe0",
-      "shard": "catalog-s4"
+      "shard": "catalog-s5"
     },
     "mxdm": {
       "count": 8951,
@@ -134,7 +134,7 @@
       "count": 965,
       "file": "sources/relang.json.enc",
       "sha256": "3e15c7f79323cd4be9d223684675dfa365abfc5b384d9d27fbc83131fd899498",
-      "shard": "catalog-s4"
+      "shard": "catalog-s5"
     },
     "senlin": {
       "count": 83365,
@@ -148,7 +148,7 @@
           "id": "p001",
           "label": "亚洲有码",
           "sha256": "31f9aa6cda8b1cd6bc2bf03c5f0d9ee73d5d68752de9122bcfc05cfad773c52a",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 11505
         },
         {
@@ -158,7 +158,7 @@
           "id": "p002",
           "label": "巨乳美乳",
           "sha256": "75de2f50def2b96bbf4b347bc98892bd9a84fe6dd9bb6575324cd22e459558de",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 11691
         },
         {
@@ -168,7 +168,7 @@
           "id": "p003",
           "label": "制服丝袜",
           "sha256": "e38c536795be7121b4837ee87ea9ff7b13c43b34e44f17f42a45055c4feed843",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 11954
         },
         {
@@ -178,7 +178,7 @@
           "id": "p004",
           "label": "人妻熟女",
           "sha256": "a72ad2871044745c5e2c1fbd9b815996545315e0dcf87b807d490694942724f0",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 12038
         },
         {
@@ -188,7 +188,7 @@
           "id": "p005",
           "label": "91探花",
           "sha256": "460f9e8b0f8cfa3b8e51043df966b1dd515bf989bc6e9547429438aa12a44305",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 6677
         },
         {
@@ -198,7 +198,7 @@
           "id": "p006",
           "label": "剧情介绍",
           "sha256": "879587429ec182e5afc5a1db5d4350cec930d119379f4cc1c30acd9784d38892",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 9002
         },
         {
@@ -208,7 +208,7 @@
           "id": "p007",
           "label": "素人自拍",
           "sha256": "49c28f75dc64ad213c6bd616ea32752c678bbacab25affe312d3e3849c97315f",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 7808
         },
         {
@@ -218,7 +218,7 @@
           "id": "p008",
           "label": "女同性恋",
           "sha256": "fddd2453eaf02b5f26e81a9b65f824435d30f2b24fa514b5c52564aee05ba224",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 10078
         },
         {
@@ -228,7 +228,7 @@
           "id": "p009",
           "label": "古装扮演",
           "sha256": "757f1bc8100901860ba562dc9c289687519d175c0871d2b60ee575939f69a4f2",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 10299
         },
         {
@@ -238,7 +238,7 @@
           "id": "p010",
           "label": "野外露出",
           "sha256": "a2973e0288cb8f9b59eae239184951d6983ae8c0afde1572efaa9112fdd19a02",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 9132
         },
         {
@@ -248,7 +248,7 @@
           "id": "p011",
           "label": "国产色情",
           "sha256": "9c44b4294d07c7cc30040e1ba2770eef31062ff5c599bc993e4cd037224e7096",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 7929
         },
         {
@@ -258,7 +258,7 @@
           "id": "p012",
           "label": "主播直播",
           "sha256": "aeeef9cf82de813216f936e5d2c04070bcdcce2d2673f05b87f8d0290d8be48d",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 8153
         },
         {
@@ -268,7 +268,7 @@
           "id": "p013",
           "label": "成人动漫",
           "sha256": "d7a16f34e21469d647ee005980f5f29a94b13ff88274dae7e998663ff78a3475",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 7404
         },
         {
@@ -278,7 +278,7 @@
           "id": "p014",
           "label": "男同性恋",
           "sha256": "d069fe9f19885c1cc6f65acf3b02fbaf565f859b8b82d1d2303a24201093e4e6",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 8206
         },
         {
@@ -288,7 +288,7 @@
           "id": "p015",
           "label": "欧美精品",
           "sha256": "b827cd00dc6ee4abcb761849ae7dc83bdb1c6f5e9e000b4bbcec2c7932c54c47",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 9978
         },
         {
@@ -298,7 +298,7 @@
           "id": "p016",
           "label": "亚洲无码",
           "sha256": "6fe8877339613aba056bab196a57f0ef25973df0ffb5f5f03d1a6abdfecbc0d2",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 697746
         },
         {
@@ -308,7 +308,7 @@
           "id": "p017",
           "label": "精品推荐",
           "sha256": "e9cf342cf7ced07d016d8aab1216ecedc7e9174f48ac77a4644ae56fb70aeea6",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 660113
         },
         {
@@ -318,7 +318,7 @@
           "id": "p018",
           "label": "中文字幕",
           "sha256": "309ba692a8e2354ad748dd758b8a9ef7964ffdd0d0eb396ea2429b214417f1d8",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 984418
         },
         {
@@ -328,7 +328,7 @@
           "id": "p019",
           "label": "伦理三级",
           "sha256": "ef8e86afa0a9e110e99387c9f04468130229e0642aca419c51d3bbff9f63b428",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 231939
         },
         {
@@ -338,7 +338,7 @@
           "id": "p020",
           "label": "口交颜射",
           "sha256": "6c0f29a6aa15afc331514dd7def02520698a53f7a78b15582f6f14e4782fb9db",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 799330
         },
         {
@@ -348,7 +348,7 @@
           "id": "p021",
           "label": "日本精品",
           "sha256": "5a2a79f2a88a832f68853044aa3b1f5fc72d7308d693e2ac0715da2e70974597",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 1032695
         },
         {
@@ -358,7 +358,7 @@
           "id": "p022",
           "label": "Cosplay",
           "sha256": "c2c72a350480d4927ff6363a32b33a99d770bd820e4e0d106f0e5814b943b95a",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 451485
         },
         {
@@ -368,7 +368,7 @@
           "id": "p023",
           "label": "台湾辣妹",
           "sha256": "e6b2b4115f288ecd7ac1186adfe84e6c2ae7618c328efe900d3dbcfa2338cfbc",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 228761
         },
         {
@@ -378,7 +378,7 @@
           "id": "p024",
           "label": "韩国御姐",
           "sha256": "81a5e644ae18b43281323e17a4328274547b42ec77ed3d03a87e5782541bee0d",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 257272
         },
         {
@@ -388,7 +388,7 @@
           "id": "p025",
           "label": "唯美港姐",
           "sha256": "b5d4d0d50f1e17d17013fe1e819649b5729659abdca86f18a9f9082ee476e07d",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 233005
         },
         {
@@ -398,7 +398,7 @@
           "id": "p026",
           "label": "东南亚AV",
           "sha256": "d569c914e7a3eb54f831dd426f38ead381ca8e18b92c5beaff08e8c4dd07dbb8",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 345425
         },
         {
@@ -408,7 +408,7 @@
           "id": "p027",
           "label": "多人多P",
           "sha256": "097ad02d82e3b0d0a6db6cff4d37278f7704916b922d91495e0e4def894d5153",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 249108
         },
         {
@@ -418,7 +418,7 @@
           "id": "p028",
           "label": "女优系列",
           "sha256": "f121906890e59119e251cf427587b66304282c56e6548f24b82fe16434611cf5",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 720453
         },
         {
@@ -428,7 +428,7 @@
           "id": "p029",
           "label": "风情旗袍",
           "sha256": "87aa7fe0346c708cb93b0e176b02a1797521f1d9deb95facf849429038f6f7b6",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 362030
         },
         {
@@ -438,7 +438,7 @@
           "id": "p030",
           "label": "兽耳系列",
           "sha256": "9eb33dfdfe16640746b1fa87652075fdb3530a7f64d528b09770287d1577b7e8",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 176827
         },
         {
@@ -448,7 +448,7 @@
           "id": "p031",
           "label": "瑜伽裤",
           "sha256": "3b0360a1880e607a88cf4998f3e150e61f8bd22fabf71340501209ebfe9fbc85",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 162150
         },
         {
@@ -458,7 +458,7 @@
           "id": "p032",
           "label": "闷骚护士",
           "sha256": "fe87ce2f45eb46ed56aa138c5b4d830d48a047d55274845bea073014864b178e",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 299041
         },
         {
@@ -468,7 +468,7 @@
           "id": "p033",
           "label": "过膝袜",
           "sha256": "f0441512b4e52d7a8b7ae97dd7cb3e5ffec6ea3adafa1ba3d5640fbae17470e2",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 6814
         },
         {
@@ -478,7 +478,7 @@
           "id": "p034",
           "label": "传媒出品",
           "sha256": "24540b466754ddfac9a478fb3ae91e21a43f0cd361708980a2ba7353bcf80dc7",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 150010
         },
         {
@@ -488,18 +488,197 @@
           "id": "p035",
           "label": "恋腿狂魔",
           "sha256": "f3d8f2f0116de2971a474bf420233c71663f933d2b6f20e07d0ee74302d797cc",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 483635
         }
       ],
       "sha256": "6a3d7aa19235944d7edeca65a32fac54949819664c27b420d6544f058c5bb00b",
       "size": 8674111
     },
+    "shayu": {
+      "count": 266137,
+      "encoding": "gzip",
+      "file": "",
+      "parts": [
+        {
+          "count": 19800,
+          "encoding": "gzip",
+          "file": "sources/shayu/p001.json.enc",
+          "id": "p001",
+          "label": "成人动漫",
+          "sha256": "8b706c9e529108272f8dfe1d056b1365ea8a0aa5170767122b75a82311872251",
+          "shard": "catalog-s5",
+          "size": 1768893
+        },
+        {
+          "count": 12831,
+          "encoding": "gzip",
+          "file": "sources/shayu/p002.json.enc",
+          "id": "p002",
+          "label": "长腿丝袜",
+          "sha256": "2263c75ad9d951ac42c8fe218382baa109a98ffb822f5a2c86a7655a2cc0e96a",
+          "shard": "catalog-s4",
+          "size": 2147084
+        },
+        {
+          "count": 16159,
+          "encoding": "gzip",
+          "file": "sources/shayu/p003.json.enc",
+          "id": "p003",
+          "label": "AV明星",
+          "sha256": "ed9a649f2e11930aaf4d663de7877bcfacc37556f4ee0a703b01dbebd75bfe19",
+          "shard": "catalog-s4",
+          "size": 2123227
+        },
+        {
+          "count": 42563,
+          "encoding": "gzip",
+          "file": "sources/shayu/p004.json.enc",
+          "id": "p004",
+          "label": "日本无码",
+          "sha256": "f9209a12868405b5cf75abdc4f2bec1bfa59a44601f42185c6975a01538a814b",
+          "shard": "catalog-s3",
+          "size": 8758967
+        },
+        {
+          "count": 24419,
+          "encoding": "gzip",
+          "file": "sources/shayu/p005.json.enc",
+          "id": "p005",
+          "label": "日本无码",
+          "sha256": "6954b1eea7ae62aeb133eb7f7b7411f5a0456013b6a47a2a02bbdfa131951da9",
+          "shard": "catalog-s4",
+          "size": 2129434
+        },
+        {
+          "count": 18020,
+          "encoding": "gzip",
+          "file": "sources/shayu/p006.json.enc",
+          "id": "p006",
+          "label": "邻家人妻",
+          "sha256": "8206beae8211ac08c5d5a5386e44ac9ed07ea84f4bec4c09b2ae5263e449dbf1",
+          "shard": "catalog-s4",
+          "size": 2145156
+        },
+        {
+          "count": 12843,
+          "encoding": "gzip",
+          "file": "sources/shayu/p007.json.enc",
+          "id": "p007",
+          "label": "中文字幕",
+          "sha256": "960c33839b7b046a71e6847ce356e1cb443560e55c5acc98081b9245df646195",
+          "shard": "catalog-s5",
+          "size": 1707304
+        },
+        {
+          "count": 3513,
+          "encoding": "gzip",
+          "file": "sources/shayu/p008.json.enc",
+          "id": "p008",
+          "label": "国模私拍",
+          "sha256": "baa8441c082927c0aa7928403dcd7f00f4f309d558c286cd5ef214efc2b0bb45",
+          "shard": "catalog-s5",
+          "size": 590846
+        },
+        {
+          "count": 17158,
+          "encoding": "gzip",
+          "file": "sources/shayu/p009.json.enc",
+          "id": "p009",
+          "label": "欧美情色",
+          "sha256": "13a8900a123bafc36996a58d915debec9b45569de5477648023f2432f47dafd4",
+          "shard": "catalog-s4",
+          "size": 1892291
+        },
+        {
+          "count": 63345,
+          "encoding": "gzip",
+          "file": "sources/shayu/p010.json.enc",
+          "id": "p010",
+          "label": "国产情色",
+          "sha256": "b2e1ab8c3682623907070a87b3a74b161e5b6b479fb21b7dbdfcdf311c2e6b62",
+          "shard": "catalog-s4",
+          "size": 6944611
+        },
+        {
+          "count": 6190,
+          "encoding": "gzip",
+          "file": "sources/shayu/p011.json.enc",
+          "id": "p011",
+          "label": "国产情色",
+          "sha256": "ae1d1f2e9029a6d5ffef9507b6d782057bbd6988137b57dc739e3e9d63b35fd4",
+          "shard": "catalog-s5",
+          "size": 435769
+        },
+        {
+          "count": 14294,
+          "encoding": "gzip",
+          "file": "sources/shayu/p012.json.enc",
+          "id": "p012",
+          "label": "网红主播",
+          "sha256": "7596f148bb5d21d24599955d6de473319c709d082a5b093bfa12ebcc6fd4e18e",
+          "shard": "catalog-s5",
+          "size": 1305553
+        },
+        {
+          "count": 7073,
+          "encoding": "gzip",
+          "file": "sources/shayu/p013.json.enc",
+          "id": "p013",
+          "label": "精品推荐",
+          "sha256": "c49f1c692653d0e382a30194a83ae252cd77fc51c739c003ae9e853d83a2773e",
+          "shard": "catalog-s5",
+          "size": 856126
+        },
+        {
+          "count": 5535,
+          "encoding": "gzip",
+          "file": "sources/shayu/p014.json.enc",
+          "id": "p014",
+          "label": "韩国伦理",
+          "sha256": "b858e5eb035734be9531e4cecabaf6d2da1115889523bcbf69d33a315b5abf76",
+          "shard": "catalog-s5",
+          "size": 621660
+        },
+        {
+          "count": 1945,
+          "encoding": "gzip",
+          "file": "sources/shayu/p015.json.enc",
+          "id": "p015",
+          "label": "香港伦理",
+          "sha256": "15ee3b48c7e0a482dceef526a7a789271838e311db763820f830692dad6a6023",
+          "shard": "catalog-s5",
+          "size": 241962
+        },
+        {
+          "count": 447,
+          "encoding": "gzip",
+          "file": "sources/shayu/p016.json.enc",
+          "id": "p016",
+          "label": "AV明星1",
+          "sha256": "dec860d5ffdd86d7369ef79a877ae4047b4081aab3f1e5c71655934ca8095865",
+          "shard": "catalog-s5",
+          "size": 28818
+        },
+        {
+          "count": 2,
+          "encoding": "gzip",
+          "file": "sources/shayu/p017.json.enc",
+          "id": "p017",
+          "label": "大桥未久",
+          "sha256": "6a87eb6c9d83121eddac8953cccabb53ee987f2737964d3614a81d5e2080b969",
+          "shard": "catalog-s5",
+          "size": 475
+        }
+      ],
+      "sha256": "48a3909de69e6c36854bce4254b20c62efe73f219f9332da8eedb60113bc6c95",
+      "size": 33698176
+    },
     "sorani": {
       "count": 4779,
       "file": "sources/sorani.json.enc",
       "sha256": "9d43c65572a272f4d1dab6ada7bbfe49c902d9b11f0201dfb140051691627a04",
-      "shard": "catalog-s3"
+      "shard": "catalog-s4"
     },
     "taohua": {
       "count": 114424,
@@ -513,7 +692,7 @@
           "id": "p001",
           "label": "AI短剧",
           "sha256": "04eb39a903147c9cd9c34fe21a013d7030750450b45d3575b6ebb4d724074b83",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 1300405
         },
         {
@@ -523,7 +702,7 @@
           "id": "p002",
           "label": "禁漫",
           "sha256": "56e3fd7385196aec4072e1a839c4b01d0116160a30bb631f16ea578b6ba50a51",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 854954
         },
         {
@@ -553,7 +732,7 @@
           "id": "p005",
           "label": "欧美",
           "sha256": "19a890e6bdfd8d62919c54af80fe67aea7e0ca0dcb828adb0e1a2b72e0c63812",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 1121416
         },
         {
@@ -563,7 +742,7 @@
           "id": "p006",
           "label": "国产精品",
           "sha256": "c6908e7c22e4bcd87fa88057076080e493c6165d194178d766c691b21d184275",
-          "shard": "catalog-s3",
+          "shard": "catalog-s4",
           "size": 3096937
         },
         {
@@ -573,7 +752,7 @@
           "id": "p007",
           "label": "华语AV",
           "sha256": "985f68babc13f376419222f5ae8ff7095b5b292afa8ddcb5aedc038221378208",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 625659
         },
         {
@@ -583,7 +762,7 @@
           "id": "p008",
           "label": "主播网红",
           "sha256": "02516334bd2e7e201c183d19074de9b3e53753585eeabd3c2844159474688ade",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 1105454
         },
         {
@@ -593,7 +772,7 @@
           "id": "p009",
           "label": "日本素人",
           "sha256": "faa578aeefc3e78f3fb9e3d7a1a18fb3bcfde3952643f392c97c9e9d57434355",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 426826
         }
       ],
@@ -616,7 +795,7 @@
       "count": 2099,
       "file": "sources/yeguo.json.enc",
       "sha256": "f8731d492692ca92bac2b4dc6bc41d8bbc86abacb2049eb691c86d7a52d59b3d",
-      "shard": "catalog-s4"
+      "shard": "catalog-s5"
     }
   },
   "version": 2
