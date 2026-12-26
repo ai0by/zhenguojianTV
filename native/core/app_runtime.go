@@ -1255,6 +1255,17 @@ func maccmsFallbackAllowed(source string, drama nativeDrama) bool {
 	if !profile.titleAllowed(drama.Title) {
 		return false
 	}
+	// 森林排除类按分类名硬挡：91探花（type_id 47）曾误入纳入表，
+	// 已下载分片/旧缓存里的条目不能借灌库与本地兜底复活；其余
+	// 7 类同理。森林 TypeName 与菜单名可能不完全一致，不做精确
+	// 白名单，只挡明确排除的分类名。
+	if source == sourceSenlin {
+		switch drama.Category {
+		case "91探花", "探花", "强奸乱伦", "萝莉少女", "自拍偷拍",
+			"欺辱凌辱", "网红流出", "可爱学生", "网曝门":
+			return false
+		}
+	}
 	// 分类名精确白名单只对黑桃启用：其菜单名与 TypeName 已实测一致，
 	// 且校园爱情是明确排除类；其他站 TypeName 可能与菜单名不一致，
 	// 精确匹配会误拒正常兜底，只做标题复检。

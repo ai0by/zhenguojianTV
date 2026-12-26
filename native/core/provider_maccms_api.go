@@ -135,7 +135,6 @@ var senlinCategories = []nativeCategory{
 	{ID: "43", Name: "东南亚AV"},
 	{ID: "45", Name: "剧情介绍"},
 	{ID: "46", Name: "多人多P"},
-	{ID: "47", Name: "91探花"},
 	{ID: "49", Name: "野外露出"},
 	{ID: "50", Name: "古装扮演"},
 	{ID: "51", Name: "女优系列"},
@@ -628,7 +627,7 @@ func expandCompactPlayURL(raw string) string {
 // 本地 PlayURL 兜底与缓存回落必须识别它，不能放行。
 var errContentExcluded = errors.New("该内容不在本站源收录范围内")
 
-var adultTitleDeny = []string{"萝莉", "未成年", "幼女", "学生", "校园", "校服", "JK", "强奸", "迷奸", "下药", "偷拍", "偷窥", "流出", "黑料", "换脸", "乱伦", "母子", "父女", "网曝", "网爆"}
+var adultTitleDeny = []string{"萝莉", "未成年", "幼女", "学生", "校园", "校服", "JK", "强奸", "迷奸", "下药", "偷拍", "偷窥", "流出", "黑料", "换脸", "乱伦", "母子", "父女", "网曝", "网爆", "探花"}
 
 var heitaoCategories = []nativeCategory{
 	{ID: "11", Name: "情感爱恋"},

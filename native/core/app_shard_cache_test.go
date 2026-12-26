@@ -59,3 +59,29 @@ func TestApplyCatalogSnapshotPartMergesWithoutClearing(t *testing.T) {
 		t.Fatal("本地无该分类应回落在线")
 	}
 }
+
+func TestSenlinExcludedCategoryShardBlocked(t *testing.T) {
+	engine := &nativeEngine{
+		catalogs:      map[string][]nativeDrama{},
+		catalogStates: map[string]nativeCatalogState{},
+	}
+	payload := catalogSnapshotPayload{Source: sourceSenlin, Part: "p001", Items: []nativeDrama{
+		{ID: "senlin:1", Source: sourceSenlin, Title: "示例甲", Category: "91探花", PlayURL: "https://example.com/a.m3u8"},
+		{ID: "senlin:2", Source: sourceSenlin, Title: "示例乙", Category: "国产色情", PlayURL: "https://example.com/b.m3u8"},
+	}}
+	if err := engine.applyCatalogSnapshotPart(sourceSenlin, payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(engine.catalogs[sourceSenlin]) != 1 || engine.catalogs[sourceSenlin][0].ID != "senlin:2" {
+		t.Fatalf("灌库应挡掉91探花: %+v", engine.catalogs[sourceSenlin])
+	}
+	if maccmsFallbackAllowed(sourceSenlin, payload.Items[0]) {
+		t.Fatal("本地兜底应拒绝91探花")
+	}
+	// 旧缓存残留同样不进本地目录/搜索。
+	engine.catalogs[sourceSenlin] = append(engine.catalogs[sourceSenlin], payload.Items[0])
+	local, ok := engine.localShardCatalog(sourceSenlin, "", "示例", "", 1)
+	if !ok || len(local.Items) != 1 || local.Items[0].ID != "senlin:2" {
+		t.Fatalf("本地目录/搜索应挡掉91探花: %+v ok=%v", local, ok)
+	}
+}

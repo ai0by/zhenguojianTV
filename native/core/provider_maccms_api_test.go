@@ -136,15 +136,15 @@ func TestSenlinRegistration(t *testing.T) {
 		t.Fatal("森林资源应进目录快照")
 	}
 	profile, found := maccmsAPIProfileFor(sourceSenlin)
-	if !found || len(profile.categories) != 35 {
+	if !found || len(profile.categories) != 34 {
 		t.Fatalf("分类注册错误: %d", len(profile.categories))
 	}
-	for _, excluded := range []int{29, 31, 34, 44, 48, 52, 58} {
+	for _, excluded := range []int{29, 31, 34, 44, 47, 48, 52, 58} {
 		if profile.allowedCategory(excluded) {
 			t.Fatalf("分类 %d 应排除", excluded)
 		}
 	}
-	if !validNativeCategory(sourceSenlin, "22") || validNativeCategory(sourceSenlin, "29") {
+	if !validNativeCategory(sourceSenlin, "22") || validNativeCategory(sourceSenlin, "29") || validNativeCategory(sourceSenlin, "47") {
 		t.Fatal("分类校验错误")
 	}
 }

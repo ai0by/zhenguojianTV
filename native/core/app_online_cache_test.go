@@ -49,7 +49,7 @@ func TestSenlinOnlineFilterParams(t *testing.T) {
 			t.Errorf("分类 %q 应无效", bad)
 		}
 	}
-	if !validNativeCategory(sourceSenlin, "h:720") || !validNativeCategory(sourceSenlin, "47+h:24") {
+	if !validNativeCategory(sourceSenlin, "h:720") || !validNativeCategory(sourceSenlin, "22+h:24") {
 		t.Error("时间筛选编码应有效")
 	}
 }
@@ -138,7 +138,7 @@ func TestSenlinBoundedLocalCatalogCacheLRUAndFallback(t *testing.T) {
 		for index := 0; index < 500; index++ {
 			items = append(items, nativeDrama{
 				ID: fmt.Sprintf("senlin:%d", bucket*1000+index), Source: sourceSenlin,
-				Title: "示例", Category: "91探花", Description: long,
+				Title: "示例", Category: "国产色情", Description: long,
 			})
 		}
 		engine.catalogs[key] = items
@@ -177,26 +177,26 @@ func TestSenlinBoundedLocalCatalogCacheLRUAndFallback(t *testing.T) {
 		t.Fatal("读缓存应刷新 LRU 访问时间")
 	}
 	// 在线失败离线回退：只有目录页给缓存并带提示；搜索不再离线兜底。
-	cached, found := engine.localCachedFallback(sourceSenlin, "47", "", "", 1)
+	cached, found := engine.localCachedFallback(sourceSenlin, "22", "", "", 1)
 	if !found || len(cached.Items) == 0 || cached.Warning == "" {
 		t.Fatalf("森林离线目录兜底失败 %+v", cached)
 	}
-	search, found := engine.localCachedFallback(sourceSenlin, "47", "", "示例", 1)
+	search, found := engine.localCachedFallback(sourceSenlin, "22", "", "示例", 1)
 	if found || len(search.Items) != 0 {
 		t.Fatal("森林搜索不再回退本地缓存")
 	}
 	// 在线目录页落盘进有界缓存（合并旧页后仍封顶）。
 	result := nativeCatalogResult{
-		Items: []nativeDrama{{ID: "senlin:999999", Source: sourceSenlin, Title: "在线条目", Category: "91探花"}},
+		Items: []nativeDrama{{ID: "senlin:999999", Source: sourceSenlin, Title: "在线条目", Category: "国产色情"}},
 		Page:  1,
 	}
-	if err := engine.saveCatalogCache("senlin|47", &result); err != nil {
+	if err := engine.saveCatalogCache("senlin|22", &result); err != nil {
 		t.Fatal(err)
 	}
-	if len(engine.catalogs["senlin|47"]) == 0 || len(engine.catalogs["senlin|47"]) > localCatalogBucketCap {
+	if len(engine.catalogs["senlin|22"]) == 0 || len(engine.catalogs["senlin|22"]) > localCatalogBucketCap {
 		t.Fatal("森林目录页应落盘且不超桶上限")
 	}
-	if !isBoundedCatalogSource("senlin|47") || !isBoundedCatalogSource("2048ai|v:13") ||
+	if !isBoundedCatalogSource("senlin|22") || !isBoundedCatalogSource("2048ai|v:13") ||
 		isBoundedCatalogSource(sourceHongguo) {
 		t.Fatal("有界缓存站源判定错误")
 	}
