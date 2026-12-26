@@ -2,28 +2,28 @@
   "version": 1,
   "ttlSeconds": 21600,
   "latest": {
-    "version": "0.9.4-rc.5",
-    "build": 159,
-    "tag": "v0.9.4-rc.5",
+    "version": "0.9.4-rc.6",
+    "build": 160,
+    "tag": "v0.9.4-rc.6",
     "notes": "0.9.4 · TV 界面修复 + Giri 动漫不可用修复",
     "assets": [
       {
         "abi": "all",
-        "name": "zhenguojianTV-0.9.4+159-all.apk",
-        "size": 73998564,
-        "sha256": "c6fa913b81f26d533ca604db06de5633329365e21752e4d075db4217e907cbff"
+        "name": "zhenguojianTV-0.9.4+160-all.apk",
+        "size": 74000377,
+        "sha256": "57477bb4d9f2db5325d0a04f5f415d12cdc8896c1c825a975ef32891b415f33e"
       },
       {
         "abi": "arm64-v8a",
-        "name": "zhenguojianTV-0.9.4+159-arm64-v8a.apk",
-        "size": 33522177,
-        "sha256": "14c231cc6272e3cacf4fdf9baf1415a5b45b71c2179d2ce37b7387b5ea4fc767"
+        "name": "zhenguojianTV-0.9.4+160-arm64-v8a.apk",
+        "size": 33523247,
+        "sha256": "1968b21173d307f683b6784418f4d2b21f52b6dbf61d174d8ffe06653238d796"
       },
       {
         "abi": "armeabi-v7a",
-        "name": "zhenguojianTV-0.9.4+159-armeabi-v7a.apk",
-        "size": 42113726,
-        "sha256": "c1d3b929308834061ea123aaf999a7bc2085c4c40a18319cf2bc6718d4983631"
+        "name": "zhenguojianTV-0.9.4+160-armeabi-v7a.apk",
+        "size": 42114471,
+        "sha256": "973bcacc18a024e04a46f912b59b9615dcc4c47bd3b57392eeab260b5da5da0a"
       }
     ]
   },
