@@ -32,6 +32,7 @@ const (
 	sourceHeitao     = "heitao"
 	sourceModu       = "modu"
 	sourceModuR18    = "modu-r18"
+	sourceTaohua     = "taohua"
 
 	maccmsAPIRequestTTL = 15 * time.Second
 	maccmsAPIMaxRows    = 500
@@ -278,7 +279,39 @@ func isSenlinCoverHost(host string) bool {
 // （含本地缓存/收藏里存的旧地址、目录行已改写的 2604 地址）走
 // 2604→2605→镜像池反代模板回退链；其余站源/地址原样单候选。
 // 反代目标用原始死域名地址（用户大陆实测套反代可看）。
+// taohuaCoverFallbackHosts：桃花封面 thjpg24.cyou 当前在用，站方公告
+// 图片域名已被移动屏蔽轮换至第 24 个；thjpg17-26.cyou 同路径实测
+// 全出图（25/26 预置），按新号优先回退。
+var taohuaCoverFallbackHosts = []string{
+	"thjpg24.cyou", "thjpg25.cyou", "thjpg26.cyou", "thjpg23.cyou",
+	"thjpg22.cyou", "thjpg21.cyou", "thjpg20.cyou", "thjpg19.cyou",
+	"thjpg18.cyou", "thjpg17.cyou",
+}
+
+func isTaohuaCoverHost(host string) bool {
+	host = strings.ToLower(host)
+	if !strings.HasPrefix(host, "thjpg") || !strings.HasSuffix(host, ".cyou") {
+		return false
+	}
+	number := strings.TrimSuffix(strings.TrimPrefix(host, "thjpg"), ".cyou")
+	_, err := strconv.Atoi(number)
+	return err == nil && number != ""
+}
+
 func coverDownloadAddresses(source, raw string) []string {
+	if canonicalProviderSource(source) == sourceTaohua {
+		parsed, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || !isTaohuaCoverHost(parsed.Hostname()) {
+			return []string{raw}
+		}
+		addresses := make([]string, 0, len(taohuaCoverFallbackHosts))
+		for _, host := range taohuaCoverFallbackHosts {
+			candidate := *parsed
+			candidate.Host = host
+			addresses = append(addresses, candidate.String())
+		}
+		return addresses
+	}
 	if canonicalProviderSource(source) != sourceSenlin {
 		return []string{raw}
 	}
@@ -304,6 +337,17 @@ func coverDownloadAddresses(source, raw string) []string {
 // coverCacheKeyAddress：森林封面缓存 key 按原图路径归一，死域名旧地址、
 // 改写后 2604 地址、回退 2605 地址共用同一份缓存，不重复下载。
 func coverCacheKeyAddress(source, raw string) string {
+	if canonicalProviderSource(source) == sourceTaohua {
+		parsed, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || !isTaohuaCoverHost(parsed.Hostname()) {
+			return raw
+		}
+		key := "taohua-cover:" + parsed.EscapedPath()
+		if parsed.RawQuery != "" {
+			key += "?" + parsed.RawQuery
+		}
+		return key
+	}
 	if canonicalProviderSource(source) != sourceSenlin {
 		return raw
 	}
@@ -468,6 +512,23 @@ var heitaoCategories = []nativeCategory{
 	{ID: "65", Name: "耽美"},
 }
 
+// 桃花资源（2026-12-26 实测总量 159326）：除边界排除类外全接。
+// 纳入：国产精品6/华语AV7/欧美9/禁漫10/日本无码25/日本有码26/
+// 主播网红27/日本素人28/AI短剧29，合计约 12.97 万。
+// 排除：黑料吃瓜8（流出/黑料）、学生22（未成年暗示）、乱伦23、
+// 探花24（偷拍性质），目录/搜索/详情/播放兜底全挡+标题过滤。
+var taohuaCategories = []nativeCategory{
+	{ID: "6", Name: "国产精品"},
+	{ID: "27", Name: "主播网红"},
+	{ID: "7", Name: "华语AV"},
+	{ID: "25", Name: "日本无码"},
+	{ID: "26", Name: "日本有码"},
+	{ID: "9", Name: "欧美"},
+	{ID: "10", Name: "禁漫"},
+	{ID: "28", Name: "日本素人"},
+	{ID: "29", Name: "AI短剧"},
+}
+
 var moduCategories = []nativeCategory{
 	{ID: "1", Name: "国产动漫"},
 	{ID: "2", Name: "日韩动漫"},
@@ -480,10 +541,16 @@ var moduR18Categories = []nativeCategory{
 	{ID: "6", Name: "里番动漫"},
 }
 
+// 2026-12-26 用户大陆实测：https 三主机 SNI 连接重置，http 明文
+// www.mdzyapi.com 直连可通、封面/播放直连可通、反代详情可通。
+// http 直连排前、https 其次、反代兜底；与远程池保持一致。
 var moduBuiltins = []string{
-	"https://caiji.moduapi.cc",
+	"http://www.mdzyapi.com",
+	"http://caiji.moduapi.cc",
 	"https://www.mdzyapi.com",
+	"https://caiji.moduapi.cc",
 	"https://mdzyapi.com",
+	"https://pz.v88.qzz.io/?url={url}",
 }
 
 var maccmsAPIProfiles = map[string]maccmsAPIProfile{
@@ -606,6 +673,31 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 「全部」钉死 t=6，标题边界词照成人源口径过滤。
 		builtins: moduBuiltins, categories: moduR18Categories,
 		detailCatalog: true, timeFilter: true, defaultTypeID: "6",
+		titleDeny: adultTitleDeny, storeEpisodeURLs: true,
+	},
+	sourceTaohua: {
+		source: sourceTaohua, name: "桃花资源", siteBase: "https://thzy.me",
+		apiPath: "/api.php/provide/vod/",
+		// 2026-12-26 实测：官网公告只公布 thzy1.me 一个 json 接口，
+		// 但公告列出的图片域名 thjpg17-26.cyou / thjpg13-16.vip
+		// 本身也是站点镜像，逐个验详情 API 全通且同后端
+		// （ac=list total=159326 一致）；thzy2-10/www/api 子域全断，
+		// 无独立地址发布页。池序按大陆机房探针：thzy.me/thjpg25/
+		// thjpg26/thjpg16.vip 探针 5/5 在前，https 直连优先、
+		// http 防 SNI 重置兜底，不默认加反代。
+		// ac=list 不带封面走 ac=detail；h 时间参数实测有效；搜索 wd
+		// 可用但会混入排除类，靠白名单过滤；「全部」逐类合并。
+		builtins: []string{
+			"https://thzy.me", "https://thjpg25.cyou", "https://thjpg26.cyou",
+			"https://thjpg16.vip", "https://thzy1.me", "https://thjpg24.cyou",
+			"https://thjpg17.cyou", "https://thjpg23.cyou", "https://thjpg18.cyou",
+			"https://thjpg19.cyou", "https://thjpg20.cyou", "https://thjpg21.cyou",
+			"https://thjpg22.cyou", "https://thjpg13.vip", "https://thjpg14.vip",
+			"https://thjpg15.vip", "http://thzy.me", "http://thjpg25.cyou",
+			"http://thjpg26.cyou", "http://thjpg16.vip", "http://thzy1.me",
+		},
+		categories: taohuaCategories, detailCatalog: true,
+		timeFilter: true, mergeAllCategories: true,
 		titleDeny: adultTitleDeny, storeEpisodeURLs: true,
 	},
 }

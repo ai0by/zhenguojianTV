@@ -459,6 +459,60 @@ func TestMaccmsAPICandidateBasesKeepProxyTemplate(t *testing.T) {
 	}
 }
 
+func TestModuHTTPDirectLineFullChain(t *testing.T) {
+	// 远程配置解析：http origin 条目保留，http 反代模板仍被跳过，
+	// 其余条目不受影响（旧版逐条跳过非法条目、整份不拒的同款形态）。
+	sources, _ := parseProviderMirrorDocument([]byte(`{"version":1,"ttlSeconds":3600,"sources":{"modu":["http://www.mdzyapi.com","http://proxy.example/?url={url}","https://www.mdzyapi.com","https://pz.v88.qzz.io/?url={url}"]}}`))
+	wantRemote := []string{
+		"http://www.mdzyapi.com",
+		"https://www.mdzyapi.com",
+		"https://pz.v88.qzz.io/?url={url}",
+	}
+	if len(sources[sourceModu]) != len(wantRemote) {
+		t.Fatalf("远程池解析错误: %v", sources[sourceModu])
+	}
+	for i := range wantRemote {
+		if sources[sourceModu][i] != wantRemote[i] {
+			t.Fatalf("远程池第 %d 条错误: %v", i, sources[sourceModu])
+		}
+	}
+	// 候选顺序：远程 http 直连在前，内置池同序补齐不重复。
+	withProviderMirrorCacheForTest(t, map[string][]string{sourceModu: sources[sourceModu]})
+	profile, _ := maccmsAPIProfileFor(sourceModu)
+	d := &Downloader{providerHosts: map[string]string{}}
+	bases := maccmsAPICandidateBases(d, context.Background(), profile)
+	wantBases := []string{
+		"http://www.mdzyapi.com/api.php/provide/vod/",
+		"https://www.mdzyapi.com/api.php/provide/vod/",
+		"https://pz.v88.qzz.io/?url={url}",
+		"http://caiji.moduapi.cc/api.php/provide/vod/",
+		"https://caiji.moduapi.cc/api.php/provide/vod/",
+		"https://mdzyapi.com/api.php/provide/vod/",
+	}
+	if len(bases) != len(wantBases) {
+		t.Fatalf("候选线路错误: %v", bases)
+	}
+	for i := range wantBases {
+		if bases[i] != wantBases[i] {
+			t.Fatalf("候选第 %d 条错误: %v", i, bases)
+		}
+	}
+	// http 线请求地址拼接与反代目标源（首条非模板 = http 直连）。
+	if got := maccmsAPIRequestAddress(bases[0], "", profile.apiPath, url.Values{
+		"ac": {"detail"}, "ids": {"90990"},
+	}); got != "http://www.mdzyapi.com/api.php/provide/vod/?ac=detail&ids=90990" {
+		t.Fatalf("http 线地址拼接错误: %q", got)
+	}
+	if target := maccmsAPITargetOrigin(profile, bases); target != "http://www.mdzyapi.com" {
+		t.Fatalf("反代目标源错误: %q", target)
+	}
+	// 记住成功线：http origin 可登记并排到候选首位。
+	d.rememberProviderHost(sourceModu, "http://caiji.moduapi.cc")
+	if got := d.providerBaseCandidates(context.Background(), sourceModu, profile.builtins); len(got) == 0 || got[0] != "http://caiji.moduapi.cc" {
+		t.Fatalf("记住 http 成功线错误: %v", got)
+	}
+}
+
 func TestModuProfilesWhitelistMergedAllAndR18Split(t *testing.T) {
 	if validNativeCategory(sourceModu, "6") || validNativeCategory(sourceModu, "39") ||
 		!validNativeCategory(sourceModu, "2") || !validNativeCategory(sourceModu, "h:24") {
@@ -809,5 +863,100 @@ func TestNaixxSuggestFallsToNextLine(t *testing.T) {
 	items, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceNaixx, 1, "", "示例")
 	if err != nil || len(items) != 1 || items[0].ID != "naixx:7" {
 		t.Fatalf("奶香香 suggest 首线失败应换下一线: items=%v err=%v", items, err)
+	}
+}
+
+func TestTaohuaProfileWhitelistCoverAndAds(t *testing.T) {
+	// 纳入 9 类，排除黑料8/学生22/乱伦23/探花24。
+	for _, id := range []string{"6", "27", "7", "25", "26", "9", "10", "28", "29", "h:24"} {
+		if !validNativeCategory(sourceTaohua, id) {
+			t.Fatalf("桃花分类 %s 应纳入", id)
+		}
+	}
+	for _, id := range []string{"8", "22", "23", "24"} {
+		if validNativeCategory(sourceTaohua, id) {
+			t.Fatalf("桃花排除类 %s 不应纳入", id)
+		}
+	}
+	if canonicalProviderSource("thzy1.me") != sourceTaohua ||
+		providerSourceForURL("https://thts4.top/a/b.jpg") != sourceTaohua ||
+		providerSourceForURL("https://thjpg24.cyou/a/b.png") != sourceTaohua {
+		t.Fatal("桃花别名/媒体域名未注册")
+	}
+	previousBuild := buildAllSources
+	buildAllSources = "true"
+	defer func() { buildAllSources = previousBuild }()
+	found := false
+	for _, source := range CatalogSnapshotSources() {
+		if source == sourceTaohua {
+			found = true
+		}
+	}
+	profile, _ := maccmsAPIProfileFor(sourceTaohua)
+	if found || !profile.storeEpisodeURLs || !isLongVideoSource(sourceTaohua) ||
+		!isBoundedCatalogSource(sourceTaohua) || snapshotBaseBucketExempt(sourceTaohua) {
+		t.Fatal("桃花应在线-only（不进快照/基础桶不豁免）、带分集、走长视频与有界缓存")
+	}
+	// 封面回退链：24→25→26→23…，旧缓存地址同样生效，key 按路径归一。
+	addresses := coverDownloadAddresses(sourceTaohua, "https://thjpg24.cyou/upload/vod/x.png")
+	if len(addresses) != len(taohuaCoverFallbackHosts) ||
+		!strings.HasPrefix(addresses[0], "https://thjpg24.cyou/") ||
+		!strings.HasPrefix(addresses[1], "https://thjpg25.cyou/") ||
+		!strings.HasPrefix(addresses[3], "https://thjpg23.cyou/") {
+		t.Fatalf("桃花封面回退链错误: %v", addresses)
+	}
+	if coverCacheKeyAddress(sourceTaohua, "https://thjpg24.cyou/upload/vod/x.png") !=
+		coverCacheKeyAddress(sourceTaohua, "https://thjpg25.cyou/upload/vod/x.png") {
+		t.Fatal("桃花封面缓存 key 应按路径归一")
+	}
+	if got := coverDownloadAddresses(sourceSenlin, "https://thjpg24.cyou/x.png"); len(got) != 1 {
+		t.Fatal("非桃花源不应走桃花封面链")
+	}
+	// 广告剥离：正片 thts4.top 多数段，广告 thm3u8.co 少数段。
+	var builder strings.Builder
+	builder.WriteString("#EXTM3U\n")
+	writeSegs := func(host string, count int) {
+		for i := 0; i < count; i++ {
+			builder.WriteString("#EXTINF:3.0,\nhttps://" + host + "/seg.jpg\n")
+		}
+	}
+	for i := 0; i < 8; i++ {
+		builder.WriteString("#EXTINF:3.0,\n/20261225/adhash/seg.jpg\n")
+	}
+	builder.WriteString("#EXT-X-DISCONTINUITY\n")
+	writeSegs("thts4.top", 100)
+	builder.WriteString("#EXT-X-ENDLIST\n")
+	out := stripSenlinSpliceSegments(builder.String())
+	if strings.Contains(out, "adhash") || strings.Count(out, "thts4.top") != 100 {
+		t.Fatalf("桃花广告段剥离错误:\n%s", out)
+	}
+	// 搜索混入排除类只留纳入类；详情拒绝排除类；兜底复检挡排除分类名。
+	downloader := senlinFixture(t, []string{"https://api.taohua.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
+		query := request.URL.Query()
+		switch {
+		case query.Get("wd") != "":
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":3,"list":[
+			 {"vod_id":"11","vod_name":"示例国产","type_id":"6","type_name":"国产精品","vod_pic":"https://thjpg24.cyou/a.png"},
+			 {"vod_id":"12","vod_name":"示例探花","type_id":"24","type_name":"探花"},
+			 {"vod_id":"13","vod_name":"学生示例","type_id":"27","type_name":"主播网红"}]}`), nil
+		case query.Get("ids") == "12":
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":1,"list":[
+			 {"vod_id":"12","vod_name":"示例探花","type_id":"24","type_name":"探花","vod_play_url":"第1集$https://cdn.test/a.m3u8"}]}`), nil
+		}
+		t.Fatalf("意外请求 %s", request.URL.RawQuery)
+		return nil, errors.New("unexpected")
+	})
+	items, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceTaohua, 1, "", "示例")
+	if err != nil || len(items) != 1 || items[0].ID != "taohua:11" {
+		t.Fatalf("桃花搜索过滤失败: %v %v", items, err)
+	}
+	if _, _, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceTaohua, "12"); !errors.Is(err, errContentExcluded) {
+		t.Fatalf("桃花应拒绝探花详情: %v", err)
+	}
+	if maccmsFallbackAllowed(sourceTaohua, nativeDrama{Title: "示例", Category: "探花"}) {
+		t.Fatal("桃花兜底应拒绝探花分类")
+	}
+	if !maccmsFallbackAllowed(sourceTaohua, nativeDrama{Title: "示例", Category: "国产精品"}) {
+		t.Fatal("桃花兜底应放行国产精品")
 	}
 }

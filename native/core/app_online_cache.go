@@ -33,7 +33,7 @@ const (
 func isBoundedCatalogSource(source string) bool {
 	base, _, _ := strings.Cut(source, "|")
 	switch canonicalProviderSource(base) {
-	case sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceGiri:
+	case sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, sourceGiri:
 		return true
 	}
 	return false
@@ -42,7 +42,7 @@ func isBoundedCatalogSource(source string) bool {
 func catalogFreshTTL(source string) time.Duration {
 	base, _, _ := strings.Cut(source, "|")
 	switch canonicalProviderSource(base) {
-	case sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceGiri:
+	case sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, sourceGiri:
 		return localCatalogTTL
 	}
 	return nativeCatalogTTL
@@ -53,7 +53,7 @@ func catalogFreshTTL(source string) time.Duration {
 // 超总量按 LRU 淘汰最久未访问的分类桶，基础桶最后淘汰）。
 func (engine *nativeEngine) pruneLocalCatalogCacheLocked() bool {
 	changed := false
-	for _, source := range []string{sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceGiri} {
+	for _, source := range []string{sourceSenlin, sourceAI2048, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, sourceGiri} {
 		if engine.pruneBoundedSourceLocked(source) {
 			changed = true
 		}
@@ -166,7 +166,7 @@ func (engine *nativeEngine) localCachedFallback(source, category, query string, 
 
 func boundedItemMatchesCategory(source, category string, item nativeDrama) bool {
 	switch canonicalProviderSource(source) {
-	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua:
 		typeID, _, _ := parseSenlinCategory(category)
 		if typeID == "" {
 			return true

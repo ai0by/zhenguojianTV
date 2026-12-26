@@ -135,7 +135,7 @@ func TestHuangguoAIBaseFallbackAvoidsBlockedOfficialHost(t *testing.T) {
 
 // 0.9.1：黄剧接口走 CloudFront 分发域 + Host 头；51 短剧兜底用 CloudFront
 // 分发域。内置池与 config/source_mirrors.json 必须一致。
-// 0.9.4.1：森林/155/奶香香按大陆实测重排远程池，内置池同步纳入校验。
+// 0.9.4-rc.1：森林/155/奶香香按大陆实测重排远程池，内置池同步纳入校验。
 func TestHuangjuAnd51MirrorsMatchRemoteConfig(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "config", "source_mirrors.json"))
 	if err != nil {
@@ -150,12 +150,18 @@ func TestHuangjuAnd51MirrorsMatchRemoteConfig(t *testing.T) {
 	senlinProfile, _ := maccmsAPIProfileFor(sourceSenlin)
 	zy155Profile, _ := maccmsAPIProfileFor(source155)
 	naixxProfile, _ := maccmsAPIProfileFor(sourceNaixx)
+	moduProfile, _ := maccmsAPIProfileFor(sourceModu)
+	moduR18Profile, _ := maccmsAPIProfileFor(sourceModuR18)
+	taohuaProfile, _ := maccmsAPIProfileFor(sourceTaohua)
 	checks := map[string][]string{
 		"huangju-api": {"https://" + huangjuAPICloudFrontHost, huangjuAPIBaseURL},
 		"51duanju":    duanju51BaseMirrors,
 		sourceSenlin:  senlinProfile.builtins,
 		source155:     zy155Profile.builtins,
 		sourceNaixx:   naixxProfile.builtins,
+		sourceModu:    moduProfile.builtins,
+		sourceModuR18: moduR18Profile.builtins,
+		sourceTaohua:  taohuaProfile.builtins,
 	}
 	for source, builtins := range checks {
 		configured := doc.Sources[source]
@@ -256,13 +262,15 @@ func TestHuangdouMirrorsAvoidDeadDomains(t *testing.T) {
 }
 
 func TestParseProviderMirrorDocument(t *testing.T) {
-	body := []byte(`{"version":1,"ttlSeconds":3600,"sources":{"huangdou":["https://a.example","https://a.example/","http://bad.example","https://b.example/path"]}}`)
+	// http origin 放行（魔都 http 直连），http 反代模板与带路径条目逐条跳过，
+	// 整份文档不因单条非法被拒。
+	body := []byte(`{"version":1,"ttlSeconds":3600,"sources":{"huangdou":["https://a.example","https://a.example/","http://direct.example","http://bad.example/?url={url}","https://b.example/path"]}}`)
 	sources, ttl := parseProviderMirrorDocument(body)
 	if ttl <= 0 {
 		t.Fatal("expected ttl")
 	}
 	got := sources["huangdou"]
-	if len(got) != 1 || got[0] != "https://a.example" {
+	if len(got) != 2 || got[0] != "https://a.example" || got[1] != "http://direct.example" {
 		t.Fatalf("unexpected mirrors: %#v", got)
 	}
 }

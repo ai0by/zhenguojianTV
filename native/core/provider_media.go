@@ -73,7 +73,7 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = ai2048SiteBaseURL
 	case source91DJ, sourceRelang:
 		fallback = playletSiteBases[source]
-	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua:
 		fallback = maccmsAPIProfiles[source].siteBase
 	case sourceGiri:
 		fallback = giriSiteBaseURL
@@ -184,6 +184,9 @@ func providerSourceForURL(raw string) string {
 		host == "www.mdzyapi.com" || strings.HasSuffix(host, ".modujx17.com") ||
 		host == "mdzypic.com" || strings.HasSuffix(host, ".mdzypic.com"):
 		return sourceModu
+	case host == "thzy.me" || host == "thzy1.me" || host == "thm3u8.co" ||
+		host == "thts4.top" || isTaohuaCoverHost(host):
+		return sourceTaohua
 	case strings.HasSuffix(host, ".girigirilove.com") || strings.HasSuffix(host, ".girigirilove.net"):
 		return sourceGiri
 	case host == "relang66.com" || host == "www.relang66.com" ||

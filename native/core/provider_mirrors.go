@@ -124,12 +124,15 @@ func resetProviderMirrorCaches() {
 func validProviderMirrorOrigin(raw string) string {
 	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
+	// http origin 也放行：魔都接口 https 域名大陆 SNI 连接重置，
+	// http 明文同域名实测直连可通（无 SNI 可打）；只放行 origin 形态，
+	// 路径/query/user/fragment 的限制与 https 一致。反代模板仍只收 https。
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
 		return ""
 	}
 	// 反代模板 `https://proxy.example/?url={url}`：允许作为镜像条目登记
 	// （155 接口域名全被阻断，靠公共反代取数据；远程配置可热更新替换）。
-	if parsed.RawQuery == "url={url}" && (parsed.Path == "" || parsed.Path == "/") {
+	if parsed.Scheme == "https" && parsed.RawQuery == "url={url}" && (parsed.Path == "" || parsed.Path == "/") {
 		if len(parsed.Host) > 253 {
 			return ""
 		}

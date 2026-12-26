@@ -1039,7 +1039,7 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		items, result.HasMore, err = d.fetchAI2048CatalogPage(ctx, page, category, "")
 	case source91DJ, sourceRelang:
 		items, result.HasMore, err = d.fetchPlayletCatalogPage(ctx, source, page, category, "")
-	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua:
 		items, result.HasMore, err = d.fetchMaccmsAPICatalogPage(ctx, source, page, category, "")
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
@@ -1121,7 +1121,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchAI2048DetailWithTitle(ctx, sourceID, drama.Title)
 	case source91DJ, sourceRelang:
 		raw, chapters, err = engine.downloader.fetchPlayletDetail(ctx, source, sourceID)
-	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18:
+	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua:
 		raw, chapters, err = engine.downloader.fetchMaccmsAPIDetail(ctx, source, sourceID)
 	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
 		sourceMxdm, sourceJcydm:
@@ -1206,7 +1206,7 @@ func maccmsFallbackAllowed(source string, drama nativeDrama) bool {
 	// 分类名精确白名单只对黑桃启用：其菜单名与 TypeName 已实测一致，
 	// 且校园爱情是明确排除类；其他站 TypeName 可能与菜单名不一致，
 	// 精确匹配会误拒正常兜底，只做标题复检。
-	if source != sourceHeitao && source != sourceModu && source != sourceModuR18 {
+	if source != sourceHeitao && source != sourceModu && source != sourceModuR18 && source != sourceTaohua {
 		return true
 	}
 	if drama.Category == "" || drama.Category == "未分类" || drama.Category == "短剧" {

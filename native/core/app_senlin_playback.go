@@ -32,7 +32,7 @@ import (
 // singleflight 与拼接广告剥离。厂长是逐集短剧，不在此列。
 func isLongVideoSource(source string) bool {
 	return source == sourceSenlin || source == source155 || source == sourceNaixx ||
-		source == sourceModu || source == sourceModuR18 || source == sourceGiri
+		source == sourceModu || source == sourceModuR18 || source == sourceTaohua || source == sourceGiri
 }
 
 const (

@@ -32,7 +32,7 @@ func canRepairCoverSource(drama nativeDrama) bool {
 	switch source {
 	case sourceHongguo, sourceHuangdou, sourceHuangju, sourceCloudFront,
 		sourceHuangguoAI, sourceHuangguoVideo,
-		sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18:
+		sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua:
 		return true
 	}
 	return false

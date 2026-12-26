@@ -329,6 +329,8 @@ func CatalogSnapshotSources() []string {
 		// 普通源快照绝不含里番（采集白名单 + 灌库复检双挡）。
 		sourceModu,
 		sourceModuR18,
+		// 桃花 129,734 条快照估算 100MB+ 超单文件上限，照森林例
+		// 在线目录+有界 LRU，不进快照。
 		sourceGiri,
 	}
 	sources := make([]string, 0, len(candidates))
@@ -1011,7 +1013,7 @@ func (engine *nativeEngine) applyCatalogSnapshotPayload(source string, payload c
 		// 分类名再挡一道——普通源快照混进里番/伦理、里番快照混进普通番
 		// 或标题边界词，都不许灌进桶（本地搜索池与详情兜底都读这个桶，
 		// 串了就等于隔离失效）。分类名为空的旧条目不误杀，靠采集白名单。
-		if (source == sourceModu || source == sourceModuR18) &&
+		if (source == sourceModu || source == sourceModuR18 || source == sourceTaohua) &&
 			!maccmsFallbackAllowed(source, item) {
 			mismatched++
 			continue

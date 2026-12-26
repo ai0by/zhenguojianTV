@@ -52,6 +52,7 @@ const onlineFilterSources = {
   'changzhang',
   'modu',
   'modu-r18',
+  'taohua',
   'giri',
 };
 

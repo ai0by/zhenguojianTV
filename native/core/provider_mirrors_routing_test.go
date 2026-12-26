@@ -29,7 +29,13 @@ func withProviderMirrorCacheForTest(t *testing.T, sources map[string][]string) {
 func TestValidProviderMirrorOriginRejectsUnsafeAddresses(t *testing.T) {
 	cases := map[string]string{
 		"https://mirror.example/":                "https://mirror.example",
-		"http://mirror.example":                  "",
+		"http://mirror.example":                  "http://mirror.example",
+		"http://mirror.example/":                 "http://mirror.example",
+		"http://u:p@mirror.example":              "",
+		"http://mirror.example/path":             "",
+		"http://mirror.example/?q=1":             "",
+		"http://mirror.example/#fragment":        "",
+		"http://proxy.example/?url={url}":        "",
 		"https://u:p@mirror.example":             "",
 		"https://mirror.example/path":            "",
 		"https://mirror.example/?q=1":            "",
