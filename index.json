@@ -1,41 +1,37 @@
 {
   "algorithm": "aes-256-gcm",
-  "digest": "1733b6ad78ac232be7cdb4fc7489d2ea8de86f4ab56806726be623e5ce2295a8",
-  "generatedAt": "2026-12-26T06:30:22Z",
+  "digest": "58599320225bb9de537fca173612abbb469716034e6d942600f3a3aa187801ec",
+  "generatedAt": "2026-12-26T06:34:29Z",
   "sources": {
     "2048ai": {
       "count": 20974,
       "file": "sources/2048ai.json.enc",
-      "sha256": "0b8d37e2317b8f417a422aa45d852f611ecf2cc5c816392802064502b5f2877c",
-      "shard": "catalog-s3",
-      "truncated": false
+      "sha256": "aec7b0736abb8a5bbc14256d7920e01cab455be50a5b3c77115f977856a5d573",
+      "shard": "catalog-s3"
     },
     "51duanju": {
       "count": 1470,
       "file": "sources/51duanju.json.enc",
-      "sha256": "2ed9f5cbdf05b202b0c76766b5a4c199a984aa19ea7cb582d1515749e4c2fc40",
-      "shard": "catalog-s4",
-      "truncated": false
+      "sha256": "d014d4b829db6c83533e0e3ec10bd002ac870240429c546326a87a2af5ed7f59",
+      "shard": "catalog-s4"
     },
     "91dj": {
       "count": 1243,
       "file": "sources/91dj.json.enc",
-      "sha256": "a3bfce602b37945e29485ad27392bbb370553409d2c211bea07792e84dbb5845",
-      "shard": "catalog-s4",
-      "truncated": false
+      "sha256": "60cc8d7d8ab17424e9179da24c567a2deb7ec5d6c30aa3c2617603e452e20f17",
+      "shard": "catalog-s4"
     },
     "91md": {
       "count": 18975,
       "file": "sources/91md.json.enc",
-      "sha256": "dfce13fcf47b1d41d8a92396df9ee704ece778a50f8bcaf3248ffd230b978a2b",
+      "sha256": "cb05f409d81f2f320d551e5ff9dbffb24519accf4843033f499c87b9887c816d",
       "shard": "catalog-s3"
     },
     "cloudfront": {
       "count": 631,
       "file": "sources/cloudfront.json.enc",
       "sha256": "c30044603ca684880c7c5ed58e38c817815d8a1bf4bf39ba8a530c6e787f9799",
-      "shard": "catalog-s4",
-      "truncated": false
+      "shard": "catalog-s4"
     },
     "ezdmw": {
       "count": 1385,
@@ -54,30 +50,26 @@
     "giri": {
       "count": 3807,
       "file": "sources/giri.json.enc",
-      "sha256": "49c881c2abc885f12897d2f8aacc344c031559456522e2135b4ec82ddfa70076",
-      "shard": "catalog-s3",
-      "truncated": false
+      "sha256": "3904abcb3d03878e40c11f5df7d6bb3f8d009bf84447aebcc2a060dcd3e51ee8",
+      "shard": "catalog-s3"
     },
     "heitao": {
       "count": 1459,
       "file": "sources/heitao.json.enc",
-      "sha256": "f9c757b8a94ff548d6c2a8dba73ed82fbf302a1d88a0494c8b72bf07672b463c",
-      "shard": "catalog-s4",
-      "truncated": false
+      "sha256": "25530d0d71e87e2a488bbd018450f90924834a55f807a3291145c2d18359571c",
+      "shard": "catalog-s4"
     },
     "hema": {
-      "count": 18338,
+      "count": 18350,
       "file": "sources/hema.json.enc",
-      "sha256": "cd40124b94a38ff0f0d6073f9a3b19ca42209a3769ff6995d744644012e048c4",
-      "shard": "catalog-s1",
-      "truncated": false
+      "sha256": "72364d56bf1c32b4721ff99c2b7f2f9cd93463b6dbd64d3e45b54b64d26af6f5",
+      "shard": "catalog-s1"
     },
     "hongguo": {
-      "count": 1232,
+      "count": 1365,
       "file": "sources/hongguo.json.enc",
-      "sha256": "dac144b051fc8f4a2a2f40fd0b85c47c1a9008e44f39ffaf86d3b9ba17b8a902",
-      "shard": "catalog-s4",
-      "truncated": false
+      "sha256": "f5fce691ba48797f58279dabec4ff10874b2b5994641b303dde20d36816e7044",
+      "shard": "catalog-s4"
     },
     "huaguo": {
       "count": 54197,
@@ -87,32 +79,28 @@
       "truncated": true
     },
     "huangdou": {
-      "count": 4951,
+      "count": 4953,
       "file": "sources/huangdou.json.enc",
-      "sha256": "bf5465177a488e527eaa2b4663fc6ff1207a6469b2a6b5b4b2a58ee5edc1be6b",
-      "shard": "catalog-s4",
-      "truncated": false
+      "sha256": "4f2819ae64affde8d70364670e172f41479c9ed659f42be8bc4bb79eb221b667",
+      "shard": "catalog-s4"
     },
     "huangguo-video": {
-      "count": 2996,
+      "count": 3003,
       "file": "sources/huangguo-video.json.enc",
-      "sha256": "38590d2a8f2dec5d1bc26a8a01642db3ecd3cb6e3be11c0d0cf0d629236301e0",
-      "shard": "catalog-s4",
-      "truncated": false
+      "sha256": "648e361181adb398f06b8f5e861b9b9d57c8027da3778aae892aab990bdbd3e0",
+      "shard": "catalog-s4"
     },
     "huangguoai": {
       "count": 3372,
       "file": "sources/huangguoai.json.enc",
-      "sha256": "2088f53093bf48d167b18da1fb5e7484d16297f1dd75485ec52a32d16c40c6f4",
-      "shard": "catalog-s4",
-      "truncated": false
+      "sha256": "0160c99f85eaa2454510d0fb13c1f6be9a79a0ce0eff2bb39604bbdab72dc0b8",
+      "shard": "catalog-s4"
     },
     "huangju": {
       "count": 4822,
       "file": "sources/huangju.json.enc",
-      "sha256": "3c6af39e697dd8d25c269f273a05e50cc0f9f5bda572e6d04b1299ebb09178de",
-      "shard": "catalog-s4",
-      "truncated": false
+      "sha256": "19acec20b27f4510e5428e07a6d7e38326fa493568edb1c9b66642c10d729c14",
+      "shard": "catalog-s4"
     },
     "jcydm": {
       "count": 54,
@@ -125,43 +113,37 @@
       "count": 703,
       "file": "sources/jinguo.json.enc",
       "sha256": "2e6d1b9aa7409ab3622e5f3b718bc0e2b4b473f87e5fdb9dd32a7a189ecc29e5",
-      "shard": "catalog-s4",
-      "truncated": false
+      "shard": "catalog-s4"
     },
     "modu": {
       "count": 9984,
       "file": "sources/modu.json.enc",
-      "sha256": "d7230b4842d247e9283b29e872448a0ae7e2211a320daf4e2b9a9a018bebb0a1",
-      "shard": "catalog-s1",
-      "truncated": false
+      "sha256": "f69b342796e9221e0caaf4e01d794e2524e40998464105c73c2d3bb75d7851d1",
+      "shard": "catalog-s1"
     },
     "modu-r18": {
       "count": 1675,
       "file": "sources/modu-r18.json.enc",
-      "sha256": "bc5717202caf4fab753635b192d1636b34e2100456426a67adce778896938266",
-      "shard": "catalog-s4",
-      "truncated": false
+      "sha256": "bc3864c0de7700898101e0a3d31d628f8e8404488e4e665e23df6dd941321fe0",
+      "shard": "catalog-s4"
     },
     "mxdm": {
       "count": 8951,
       "file": "sources/mxdm.json.enc",
-      "sha256": "ff30288583893dcdc9242b0052c811c7f4969ca241245478ffe449addeb176f9",
-      "shard": "catalog-s3",
-      "truncated": false
+      "sha256": "946f534cbeba54eba14567beb978ce54f33d55787f01c0c4e86f389047b234d4",
+      "shard": "catalog-s3"
     },
     "relang": {
       "count": 965,
       "file": "sources/relang.json.enc",
-      "sha256": "82fcd92a04f40ebc3af9a72b549db1105b62547e08108dd10b70a21fc0ac4d53",
-      "shard": "catalog-s4",
-      "truncated": false
+      "sha256": "3e15c7f79323cd4be9d223684675dfa365abfc5b384d9d27fbc83131fd899498",
+      "shard": "catalog-s4"
     },
     "sorani": {
       "count": 4779,
       "file": "sources/sorani.json.enc",
-      "sha256": "b87909977d76158a6806ccd3b91d32b65cacc9f0e8043721ea24625d44496663",
-      "shard": "catalog-s3",
-      "truncated": false
+      "sha256": "9d43c65572a272f4d1dab6ada7bbfe49c902d9b11f0201dfb140051691627a04",
+      "shard": "catalog-s3"
     },
     "wangguo": {
       "count": 50794,
@@ -178,11 +160,10 @@
       "truncated": false
     },
     "yeguo": {
-      "count": 2092,
+      "count": 2099,
       "file": "sources/yeguo.json.enc",
-      "sha256": "0bde368c49cea94a7a6b8b494e3327164bf2bb94d7c73824b83291d12833613f",
-      "shard": "catalog-s4",
-      "truncated": false
+      "sha256": "f8731d492692ca92bac2b4dc6bc41d8bbc86abacb2049eb691c86d7a52d59b3d",
+      "shard": "catalog-s4"
     }
   },
   "version": 1
