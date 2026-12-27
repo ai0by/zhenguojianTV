@@ -159,6 +159,30 @@ bool matchesPinyin(String text, String query) {
       (legacy.contains(needle) || _isSubsequence(legacy, needle));
 }
 
+/// 拼音本地池扫描上限：分片同步后剧库可达几十万条，全量逐条转
+/// 拼音即使在 isolate 里也耗时过长；本地拼音只是补充，在线搜索
+/// 结果才是主路，扫前 6 万条、命中 300 条即停。
+const int pinyinPoolScanCap = 60000;
+const int pinyinPoolMatchCap = 300;
+
+/// isolate 入口（compute 用）：返回命中标题的下标。
+/// 必须在后台 isolate 跑——UI 线程逐条转拼音会把整个 App 卡死
+/// （英文关键词被当拼音扫全库时必现）。
+List<int> pinyinMatchIndices((List<String>, String) args) {
+  final (titles, query) = args;
+  final indices = <int>[];
+  final scan = titles.length > pinyinPoolScanCap
+      ? pinyinPoolScanCap
+      : titles.length;
+  for (var i = 0; i < scan; i++) {
+    if (matchesPinyin(titles[i], query)) {
+      indices.add(i);
+      if (indices.length >= pinyinPoolMatchCap) break;
+    }
+  }
+  return indices;
+}
+
 /// 兼容 0.8.4 已有调用名。
 @Deprecated('Use matchesPinyin instead.')
 bool matchesPinyinInitials(String text, String query) =>

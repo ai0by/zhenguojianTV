@@ -908,12 +908,16 @@ func TestTaohuaProfileWhitelistCoverAndAds(t *testing.T) {
 	}
 	// 封面回退链：25→26→24→23…（公告在用 25），旧缓存地址同样生效，key 按路径归一。
 	addresses := coverDownloadAddresses(sourceTaohua, "https://thjpg24.cyou/upload/vod/x.png")
-	if len(addresses) != len(taohuaCoverFallbackHosts) ||
+	if len(addresses) != len(taohuaCoverFallbackHosts)*2 ||
 		!strings.HasPrefix(addresses[0], "https://thjpg25.cyou/") ||
-		!strings.HasPrefix(addresses[1], "https://thjpg26.cyou/") ||
-		!strings.HasPrefix(addresses[2], "https://thjpg24.cyou/") ||
-		!strings.HasPrefix(addresses[3], "https://thjpg23.cyou/") {
+		!strings.HasPrefix(addresses[1], "http://thjpg25.cyou/") ||
+		!strings.HasPrefix(addresses[2], "https://thjpg26.cyou/") ||
+		!strings.HasPrefix(addresses[4], "https://thjpg24.cyou/") {
 		t.Fatalf("桃花封面回退链错误: %v", addresses)
+	}
+	if got := coverDownloadAddresses(sourceChangzhang, "https://p1.czzyplay.com/images/1/poster"); len(got) != 2 ||
+		got[1] != "http://p1.czzyplay.com/images/1/poster" {
+		t.Fatalf("厂长封面应 https→http 同域名兜底: %v", got)
 	}
 	if coverCacheKeyAddress(sourceTaohua, "https://thjpg24.cyou/upload/vod/x.png") !=
 		coverCacheKeyAddress(sourceTaohua, "https://thjpg25.cyou/upload/vod/x.png") {
@@ -1055,9 +1059,9 @@ func Test91MDAndShayuProfiles(t *testing.T) {
 	}
 	addresses = coverDownloadAddresses(sourceShayu,
 		"https://un.shayu260522.top/upload/vod/x.jpg")
-	if len(addresses) != 2 || !strings.HasPrefix(addresses[0], "http://") ||
-		!strings.HasPrefix(addresses[1], "https://") {
-		t.Fatalf("鲨鱼封面应 http 优先: %v", addresses)
+	if len(addresses) < 2 || !strings.HasPrefix(addresses[0], "http://un.shayu260522.top/") ||
+		!strings.HasPrefix(addresses[len(addresses)-1], "https://un.shayu260522.top/") {
+		t.Fatalf("鲨鱼封面应 http 优先、反代兜底、https 最后: %v", addresses)
 	}
 	if coverCacheKeyAddress(sourceShayu, "http://un.shayu260522.top/a.jpg") !=
 		coverCacheKeyAddress(sourceShayu, "https://sycdn.kd-pic6669.com/a.jpg") {

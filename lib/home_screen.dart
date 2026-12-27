@@ -109,6 +109,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   /// 拼音搜索的候选池 = 浏览过的全部剧目（见 `CatalogBrowser.library`）。
   List<Drama> _pinyinPool = const [];
+
+  /// 拼音池在后台 isolate 算出的命中结果。分片同步后池子可达几十万
+  /// 条，UI 线程逐条转拼音会卡死整个 App（英文搜索必现），所以
+  /// `_computeVisible` 只读这份异步结果，不再同步扫描。
+  List<Drama> _pinyinMatches = const [];
+  int _pinyinGeneration = 0;
+
+  void _computePinyinMatches(List<Drama> pool, String query) {
+    final generation = ++_pinyinGeneration;
+    _pinyinMatches = const [];
+    if (query.isEmpty || pool.isEmpty) return;
+    final titles = [for (final drama in pool) drama.title];
+    unawaited(
+      compute(pinyinMatchIndices, (titles, query)).then((indices) {
+        if (!mounted ||
+            generation != _pinyinGeneration ||
+            query != _pinyinQuery) {
+          return;
+        }
+        setState(() {
+          _pinyinMatches = [for (final i in indices) pool[i]];
+        });
+      }),
+    );
+  }
   bool _loading = true;
   bool _loadingMore = false;
   bool _hasMore = true;
@@ -1808,6 +1833,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _pinyinPool = pinyinQuery.isEmpty
         ? const []
         : _browser.cachedLibrary(group.sources.map((site) => site.id));
+    _computePinyinMatches(_pinyinPool, pinyinQuery);
     final filter = _filterQuery(query);
     final remoteSort = remoteCatalogSortParam(_capabilities, filter.sort);
     setState(() {
@@ -2031,6 +2057,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // 不联网的站源本来就在 `_items` 里筛，这里只是把「搜索态」标出来，
       // 好让电视切到搜索结果页——否则用户看不出搜索到底生效了没有。
       setState(() => _pinyinQuery = _search.text.trim());
+      _pinyinPool = _items;
+      _computePinyinMatches(_pinyinPool, _pinyinQuery);
     } else {
       setState(() {
         _pinyinQuery = '';
@@ -2616,6 +2644,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _search.text,
       _pinyinQuery,
       identityHashCode(_pinyinPool).toString(),
+      identityHashCode(_pinyinMatches).toString(),
       _category,
       _hideVip.toString(),
       _onlineSearch.toString(),
@@ -2674,11 +2703,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           if (allowed(drama)) merged['${drama.source}/${drama.id}'] = drama;
         }
       }
-      final localPool = _onlineSearch ? _pinyinPool : _items;
-      for (final drama in localPool) {
-        if (!allowed(drama) || !matchesPinyin(drama.title, _pinyinQuery)) {
-          continue;
-        }
+      for (final drama in _pinyinMatches) {
+        if (!allowed(drama)) continue;
         merged.putIfAbsent('${drama.source}/${drama.id}', () => drama);
       }
       return sortCatalog(

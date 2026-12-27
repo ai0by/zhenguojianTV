@@ -107,23 +107,24 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('auto retry does not force and queue timeout does not retry', (
-    tester,
-  ) async {
+  testWidgets('auto retry forces past negative cache, queue timeout retries',
+      (tester) async {
     final repository = AutoRetryCoverRepository();
     await tester.pumpWidget(coverWidget(repository));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 1600));
     await tester.pump();
-    expect(repository.attempts, [false, false]);
+    // 失败写入 45s 负缓存，自动重试必须 force，否则被负缓存吞掉。
+    expect(repository.attempts, [false, true]);
 
     final queued = AutoRetryCoverRepository(
       failureCode: 'cover_queue_timeout',
     );
     await tester.pumpWidget(coverWidget(queued));
     await tester.pump();
-    await tester.pump(const Duration(seconds: 10));
-    expect(queued.attempts, [false]);
+    await tester.pump(const Duration(milliseconds: 1600));
+    await tester.pump();
+    expect(queued.attempts, [false, false]);
     expect(tester.takeException(), isNull);
   });
 }

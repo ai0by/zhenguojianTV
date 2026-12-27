@@ -350,7 +350,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     }
   }
 
-  void _scheduleAutoRetry() {
+  void _scheduleAutoRetry({bool force = true}) {
     if (_retrying || _autoRetryTimer != null || _autoRetries >= _maxAutoRetries) {
       return;
     }
@@ -359,7 +359,11 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       _autoRetryTimer = null;
       if (!mounted || !_coverFailed) return;
       _autoRetries++;
-      unawaited(_retry(_failedPath, force: false));
+      // 失败已写入 45s 负缓存，force=false 的重试会被负缓存直接吞掉
+      // 并以 cover_negative 收尾、不再排期（桃花/鲨鱼/厂长「有的封面
+      // 不刷新」）。自动重试必须 force 绕过负缓存；排队超时未写负
+      // 缓存，用普通请求即可，避免整屏同时 force 冲击队列。
+      unawaited(_retry(_failedPath, force: force));
     });
   }
 
@@ -368,8 +372,9 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     _failedPath = path;
     _coverErrorCode = error is AppFailure ? error.code : '';
     if (_retryOnFailure) _queueRetry();
-    if (_coverErrorCode != 'cover_stale' &&
-        _coverErrorCode != 'cover_queue_timeout' &&
+    if (_coverErrorCode == 'cover_queue_timeout') {
+      _scheduleAutoRetry(force: false);
+    } else if (_coverErrorCode != 'cover_stale' &&
         _coverErrorCode != 'cover_negative') {
       _scheduleAutoRetry();
     }

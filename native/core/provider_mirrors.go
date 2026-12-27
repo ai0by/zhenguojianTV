@@ -349,7 +349,7 @@ func (d *Downloader) providerBaseCandidates(ctx context.Context, source string, 
 	// 这里把新域名提到远程配置之前；新域名失效时会继续落到远程配置热更新。
 	if canonicalProviderSource(source) == sourceYeguo {
 		add(yeguoBaseURL)
-		add("https://as.hcyhkokt.cc")
+		add("https://as.nmaebrfd.cc")
 	}
 	// 91/鲨鱼内置首线是用户大陆实测活线、第二条是反代。远程文档被
 	// jsDelivr 旧边缘污染时，旧池死线会把这两条埋到第 10/16 位，

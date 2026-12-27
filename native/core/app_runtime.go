@@ -666,7 +666,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "prepareCover":
 		return engine.prepareCover(ctx, input.Drama)
 	case "detail":
-		return engine.nativeDetail(ctx, input.Drama)
+		return engine.nativeDetail(ctx, input.Drama, input.Force)
 	case "metadata":
 		return engine.nativeMetadata(ctx, input.Drama)
 	case "resolve", "fallback":
@@ -1106,7 +1106,8 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 	return result, nil
 }
 
-func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama) (any, error) {
+func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama, force ...bool) (any, error) {
+	forceRefresh := len(force) > 0 && force[0]
 	source, sourceID, valid := splitProviderDramaID(drama.ID)
 	if !valid {
 		return nil, errors.New("剧集信息无效，请刷新剧库")
@@ -1132,7 +1133,10 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		engine.mu.Unlock()
 	}
 	profile, isMaccmsAPI := maccmsAPIProfileFor(source)
-	if isMaccmsAPI && profile.storeEpisodeURLs && drama.PlayURL != "" && maccmsFallbackAllowed(source, drama) {
+	// forceRefresh（详情页点刷新）：绕过本地快路真问在线接口，
+	// 否则黑桃等快照源刷新永远回本地旧分集，看起来不好使。
+	// 在线失败仍走下方本地兜底，不把可用详情刷没。
+	if !forceRefresh && isMaccmsAPI && profile.storeEpisodeURLs && drama.PlayURL != "" && maccmsFallbackAllowed(source, drama) {
 		if parsed := parseMaccmsAPIPlayURL(drama.PlayURL); len(parsed) > 0 {
 			chapters = parsed
 		} else if isProviderHTTPMediaURL(drama.PlayURL) {
@@ -1200,6 +1204,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	default:
 		title, chapters, err = engine.downloader.GetHuangguoChapters(ctx, source, sourceID)
 	}
+	forceFallback := false
 	if err != nil && !errors.Is(err, errContentExcluded) && drama.PlayURL != "" && maccmsFallbackAllowed(source, drama) {
 		// 接口域名不可达但播放域名可达（奶香香大陆全灭、黑桃主接口
 		// 用户网络不通）：快照/缓存条目带播放地址，详情失败本地兜底。
@@ -1221,6 +1226,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 				chapters[index].VideoURL = rewriteMaccmsAPIMediaHost(source, chapters[index].VideoURL)
 			}
 			err = nil
+			forceFallback = forceRefresh
 		}
 	}
 	if err != nil {
@@ -1258,7 +1264,10 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		drama.Episodes = max(drama.Episodes, nativeNormalize(raw).Episodes)
 	}
 	warning := ""
-	if err := engine.saveDetailMetadata(drama); err != nil {
+	if forceFallback {
+		warning = "在线刷新失败，已显示本地缓存分集"
+	}
+	if err := engine.saveDetailMetadata(drama); err != nil && warning == "" {
 		warning = err.Error()
 	}
 	return map[string]any{"drama": drama, "chapters": chapters, "warning": warning}, nil

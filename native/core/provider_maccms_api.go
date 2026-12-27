@@ -326,10 +326,17 @@ func coverDownloadAddresses(source, raw string) []string {
 			httpCandidate := *parsed
 			httpCandidate.Scheme = "http"
 			httpCandidate.Host = "un.shayu260522.top"
+			addresses := []string{httpCandidate.String()}
+			// http 直连在部分大陆网络被重置时走镜像池反代兜底，
+			// 与森林封面回退链同制；https 该域名无有效 TLS，放最后。
+			if template := proxyTemplateForSource(sourceShayu); template != "" {
+				addresses = append(addresses,
+					strings.ReplaceAll(template, maccmsAPIProxyPlaceholder, url.QueryEscape(httpCandidate.String())))
+			}
 			httpsCandidate := *parsed
 			httpsCandidate.Scheme = "https"
 			httpsCandidate.Host = "un.shayu260522.top"
-			return []string{httpCandidate.String(), httpsCandidate.String()}
+			return append(addresses, httpsCandidate.String())
 		}
 		return []string{raw}
 	}
@@ -369,13 +376,29 @@ func coverDownloadAddresses(source, raw string) []string {
 		if err != nil || !isTaohuaCoverHost(parsed.Hostname()) {
 			return []string{raw}
 		}
-		addresses := make([]string, 0, len(taohuaCoverFallbackHosts))
+		// https/http 交错：移动屏蔽多按 SNI 重置 https，明文同域名
+		// 常可通；交错保证链预算内先试到在用域名的两种协议。
+		addresses := make([]string, 0, len(taohuaCoverFallbackHosts)*2)
 		for _, host := range taohuaCoverFallbackHosts {
-			candidate := *parsed
-			candidate.Host = host
-			addresses = append(addresses, candidate.String())
+			for _, scheme := range []string{"https", "http"} {
+				candidate := *parsed
+				candidate.Scheme = scheme
+				candidate.Host = host
+				addresses = append(addresses, candidate.String())
+			}
 		}
 		return addresses
+	}
+	if canonicalProviderSource(source) == sourceChangzhang {
+		parsed, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || parsed.Host == "" || parsed.Scheme != "https" {
+			return []string{raw}
+		}
+		// 厂长封面 p1.czzyplay.com 单域名无别名，https 被重置时
+		// 明文同域名兜底，避免单候选失败即整张不加载。
+		httpCandidate := *parsed
+		httpCandidate.Scheme = "http"
+		return []string{raw, httpCandidate.String()}
 	}
 	if canonicalProviderSource(source) != sourceSenlin {
 		return []string{raw}

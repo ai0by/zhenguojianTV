@@ -64,7 +64,14 @@ func TestAI2048Catalog(t *testing.T) {
 
 func TestAI2048SearchKeepsDramaAndVideo(t *testing.T) {
 	downloader := ai2048Fixture(t, func(request *http.Request) (*http.Response, error) {
-		if request.URL.Path != "/api/v1/search" {
+		// 真实 /search 行不带 categoryId，视频行靠详情补分类再过滤。
+		switch request.URL.Path {
+		case "/api/v1/videos/202":
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":200,"message":"ok","data":{"id":202,"title":"示例单视频","categoryId":1,"categoryName":"国产自拍"}}`), nil
+		case "/api/v1/videos/203":
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":200,"message":"ok","data":{"id":203,"title":"示例分集视频","categoryId":29,"categoryName":"成人短剧"}}`), nil
+		case "/api/v1/search":
+		default:
 			t.Fatalf("意外请求 %s", request.URL.Path)
 		}
 		query := request.URL.Query()
@@ -73,8 +80,8 @@ func TestAI2048SearchKeepsDramaAndVideo(t *testing.T) {
 		}
 		body := `{"code":200,"message":"ok","data":{"items":[
 		 {"id":201,"contentType":"drama","title":"示例短剧","coverUrl":"https://img.test/c.jpg","episodeCount":5,"viewCount":777},
-		 {"id":202,"contentType":"video","title":"示例单视频","coverUrl":"https://img.test/d.jpg","episodeCount":0,"viewCount":1,"categoryId":1,"categoryName":"示例分类"},
-		 {"id":203,"contentType":"video","title":"示例分集视频","coverUrl":"https://img.test/e.jpg","categoryId":29},
+		 {"id":202,"contentType":"video","title":"示例单视频","coverUrl":"https://img.test/d.jpg","episodeCount":0,"viewCount":1},
+		 {"id":203,"contentType":"video","title":"示例分集视频","coverUrl":"https://img.test/e.jpg"},
 		 {"id":204,"contentType":"post","title":"示例帖子","coverUrl":"https://img.test/f.jpg"}
 		],"total":4,"page":1,"size":24,"totalPages":1}}`
 		return sourceFixtureResponse(request, http.StatusOK, body), nil

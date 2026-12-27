@@ -237,7 +237,9 @@ func canonicalProviderSource(source string) string {
 		return sourceDuanju51
 	case "yeguo", "野果", "野果短剧", "blue.ekzhadks.cc", "api.ekzhadks.cc",
 		"22e8d4.jihhwozu.cc", "as.jihhwozu.cc", "api.jihhwozu.cc",
-		"22e8d4.hcyhkokt.cc", "as.hcyhkokt.cc", "api.hcyhkokt.cc":
+		"22e8d4.hcyhkokt.cc", "as.hcyhkokt.cc", "api.hcyhkokt.cc",
+		"22e8d4.nmaebrfd.cc", "as.nmaebrfd.cc", "blue.nmaebrfd.cc", "www.nmaebrfd.cc", "api.nmaebrfd.cc",
+		"ygdj40.com", "www.ygdj40.com", "yeguodj.com", "www.yeguodj.com":
 		return sourceYeguo
 	case "xiangjiao", "香蕉", "香蕉短剧", "xiangjiaoai.ai", "xiangjiao01.com":
 		return sourceXiangjiao
@@ -733,6 +735,12 @@ var errProviderAllNotFound = errors.New("全部线路均返回 HTTP 404")
 func providerRacePolicy(source string) (timeout time.Duration, waves int) {
 	if canonicalProviderSource(source) == sourceDuanju51 {
 		return 15 * time.Second, 2
+	}
+	if canonicalProviderSource(source) == sourceYeguo {
+		// 野果详情 payload 约 32KB，服务器约 2 秒；用户大陆网络慢时
+		// 5 秒单波会把可用镜像误判超时，详情打不开。放宽到 12 秒 2 波，
+		// 与 fetchYeguoPayload 单次竞速配合仍在 60 秒 dispatch 预算内。
+		return 12 * time.Second, 2
 	}
 	return 5 * time.Second, 3
 }

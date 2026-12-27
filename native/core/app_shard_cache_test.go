@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"net/http"
 	"testing"
 )
 
@@ -127,5 +128,31 @@ func TestNativeDetail91MDLocalFromSnapshotBucket(t *testing.T) {
 	}
 	if detail["drama"].(nativeDrama).Description != "简介" {
 		t.Fatalf("应回填本地简介: %+v", detail["drama"])
+	}
+}
+
+func TestNativeDetailForceBypassesLocalFastPath(t *testing.T) {
+	engine := &nativeEngine{
+		downloader: &Downloader{client: &http.Client{}, providerHosts: map[string]string{},
+			limiter: newRequestLimiter(3, 0)},
+		catalogs: map[string][]nativeDrama{
+			sourceHeitao: {{ID: "heitao:1", Source: sourceHeitao, Title: "示例",
+				PlayURL: "第1集$https://cdn.example.com/a/index.m3u8"}},
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	result, err := engine.nativeDetail(ctx, nativeDrama{
+		ID: "heitao:1", Source: sourceHeitao, Title: "示例",
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail := result.(map[string]any)
+	if detail["warning"] == "" {
+		t.Fatalf("force 应绕过本地快路真问在线，失败回本地并带 warning: %+v", detail)
+	}
+	if chapters := detail["chapters"].([]Chapter); len(chapters) != 1 {
+		t.Fatalf("force 失败应保留本地分集: %+v", chapters)
 	}
 }

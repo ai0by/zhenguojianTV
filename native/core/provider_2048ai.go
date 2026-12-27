@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -350,6 +351,61 @@ func ai2048HasMore(payload ai2048Page, page int) bool {
 	return len(payload.Items) >= ai2048PageSize
 }
 
+// ai2048ResolveSearchRows 补齐搜索行的分类。/search 返回行不带
+// categoryId/categoryName（2026-12-27 实测），而视频行过滤靠
+// CategoryID 白名单，缺字段会被整页丢弃、搜索恒空。分类内搜索
+// 服务端已按 categoryId 过滤，直接用请求分类；全站搜索逐行查
+// /videos/<id> 详情补分类（详情带 categoryId），查不到或分类
+// 不在白名单的行保持 CategoryID=0，后续过滤 fail-closed 丢弃，
+// 排除类不会因为缺字段漏进来。
+func (d *Downloader) ai2048ResolveSearchRows(ctx context.Context, rows []ai2048Drama, category string) {
+	if strings.HasPrefix(category, "v:") {
+		if id, err := strconv.Atoi(strings.TrimPrefix(category, "v:")); err == nil {
+			for index := range rows {
+				if rows[index].ContentType == "video" && rows[index].CategoryID == 0 {
+					rows[index].CategoryID = id
+				}
+			}
+		}
+		return
+	}
+	semaphore := make(chan struct{}, 6)
+	var wait sync.WaitGroup
+	for index := range rows {
+		row := &rows[index]
+		if row.ContentType != "video" || row.CategoryID != 0 || row.ID <= 0 {
+			continue
+		}
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			select {
+			case semaphore <- struct{}{}:
+				defer func() { <-semaphore }()
+			case <-ctx.Done():
+				return
+			}
+			data, err := d.ai2048Request(ctx, "/videos/"+strconv.FormatInt(row.ID, 10), url.Values{"productId": {"1"}})
+			if err != nil {
+				return
+			}
+			var detail ai2048Drama
+			if json.Unmarshal(data, &detail) != nil || detail.ID != row.ID {
+				return
+			}
+			row.CategoryID = detail.CategoryID
+			row.CategoryName = detail.CategoryName
+			if len(row.Tags) == 0 {
+				row.Tags = detail.Tags
+			}
+			if row.Description == "" {
+				row.Description = detail.Description
+			}
+		}()
+	}
+	wait.Wait()
+}
+
 func (d *Downloader) fetchAI2048CatalogPage(ctx context.Context, page int, category, query string) ([]Drama, bool, error) {
 	return d.fetchAI2048CatalogPageSort(ctx, page, category, query, "")
 }
@@ -391,6 +447,7 @@ func (d *Downloader) fetchAI2048CatalogPageSort(ctx context.Context, page int, c
 		if err != nil {
 			return nil, false, err
 		}
+		d.ai2048ResolveSearchRows(ctx, payload.Items, category)
 		items := make([]Drama, 0, len(payload.Items))
 		seen := map[string]bool{}
 		for _, row := range payload.Items {

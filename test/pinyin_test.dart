@@ -1,3 +1,4 @@
+import 'package:duanju_app/catalog_browser.dart';
 import 'package:duanju_app/catalog_sort.dart';
 import 'package:duanju_app/models.dart';
 import 'package:duanju_app/pinyin.dart';
@@ -103,6 +104,21 @@ void main() {
     test('拼音只对标题生效', () {
       final item = drama('黄金大逆转', description: '都市逆袭');
       expect(matchesDramaQuery(item, 'ds'), isFalse);
+    });
+
+    test('isolate 入口返回命中下标且有上限', () {
+      expect(
+        pinyinMatchIndices((['黄金大逆转', '白银时代', '黄金矿工'], 'hj')),
+        [0, 2],
+      );
+      final many = List.filled(pinyinPoolMatchCap + 50, '黄金大逆转');
+      expect(pinyinMatchIndices((many, 'hj')).length, pinyinPoolMatchCap);
+    });
+
+    test('Giri 条目分类名归一到菜单名', () {
+      expect(categoryName('2026年一月'), '一月番');
+      expect(categoryName('2025年十月'), '十月番');
+      expect(categoryName('国产精品'), '国产精品');
     });
 
     test('单字母仍按普通子串搜索', () {

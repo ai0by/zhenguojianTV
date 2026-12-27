@@ -375,6 +375,10 @@ abstract class AppRepository {
   Future<String> cover(Drama drama, {bool force = false});
   void invalidateCovers({Set<String> keepSources = const {}}) {}
   Future<DramaDetail> detail(Drama drama);
+
+  /// 详情页点刷新：绕过详情缓存真问站源。默认实现退回 detail，
+  /// NativeRepository 覆盖为带 force 的请求。
+  Future<DramaDetail> detailForce(Drama drama) => detail(drama);
   Future<PlaybackPlan> resolve(Drama drama, Episode episode, {int quality = 0});
   Future<PlaybackPlan> fallback(PlaybackPlan current);
   Future<void> cancelPlayback();
@@ -405,7 +409,7 @@ class NativeRepository extends AppRepository {
   // 0.9.4：原先 4 路并发会把慢图排到十几秒之后，与原生层 12 个下载槽
   // 配合放宽到 8 路，排队超时从 25s 放宽到 45s，缩短整屏封面的收敛时间。
   static const _coverConcurrency = 8;
-  static const _coverQueueTimeout = Duration(seconds: 20);
+  static const _coverQueueTimeout = Duration(seconds: 45);
   static const _coverNegativeTTL = Duration(seconds: 45);
   static const _coverPathCacheLimitPerSource = 800;
   int _coverActive = 0;
@@ -458,7 +462,9 @@ class NativeRepository extends AppRepository {
 
   void _releaseCoverSlot() {
     while (_coverQueue.isNotEmpty) {
-      final next = _coverQueue.removeLast();
+      // FIFO：LIFO 会让先排队的封面被滚动新图不断插队直至排队超时，
+      // 表现为一屏里总有几张不加载。按入队顺序放行。
+      final next = _coverQueue.removeAt(0);
       if (next.completer.isCompleted) continue;
       if (next.generation != _coverGeneration) {
         next.completer.completeError(
@@ -1296,7 +1302,12 @@ class NativeRepository extends AppRepository {
   }
 
   @override
-  Future<DramaDetail> detail(Drama drama) async {
+  Future<DramaDetail> detail(Drama drama) => _detail(drama, force: false);
+
+  @override
+  Future<DramaDetail> detailForce(Drama drama) => _detail(drama, force: true);
+
+  Future<DramaDetail> _detail(Drama drama, {required bool force}) async {
     // 详情（分集列表）在短时间内极少变化，但每次获取都要抓整页 HTML
     // 并解析（黄果页面很大，含热搜榜等无关区块），非常慢。
     // 缓存分三层，逐层兜底，目标是把"打开详情要等"降到接近无感：
@@ -1306,26 +1317,43 @@ class NativeRepository extends AppRepository {
     final cacheKey = '${drama.source}|${drama.id}';
     final now = DateTime.now();
     final cachedEntry = _detailCache[cacheKey];
-    if (cachedEntry != null &&
+    if (!force &&
+        cachedEntry != null &&
         now.difference(cachedEntry.storedAt) < _detailCacheTtl) {
       return cachedEntry.detail;
     }
     // 内存未命中 → 尝试磁盘缓存（仅首次调用时加载索引）。
+    // force 时仍读磁盘作失败兜底，但不直接返回。
     final diskEntry = await _readDetailFromDisk(cacheKey);
     if (diskEntry != null) {
       _detailCache[cacheKey] = diskEntry;
-      if (now.difference(diskEntry.storedAt) < _detailDiskTtlFor(drama.source)) {
+      if (!force &&
+          now.difference(diskEntry.storedAt) < _detailDiskTtlFor(drama.source)) {
         return diskEntry.detail;
       }
     }
     try {
-      final raw = await _call({'action': 'detail', 'drama': drama.toJson()});
+      final raw = await _call({
+        'action': 'detail',
+        'drama': drama.toJson(),
+        'force': force,
+      });
       final detail = DramaDetail.fromJson(raw);
       _storeDetail(cacheKey, _DetailCacheEntry(detail, raw: raw));
       return detail;
     } catch (error) {
       // 网络失败时，磁盘里哪怕过期也比直接报错强（静默降级）。
-      if (diskEntry != null) return diskEntry.detail;
+      // force 刷新失败要让用户知道没刷成，而不是看起来按钮没反应。
+      if (diskEntry != null) {
+        final cached = diskEntry.detail;
+        return force
+            ? DramaDetail(
+                cached.drama,
+                cached.episodes,
+                warning: '在线刷新失败，已显示本地缓存分集',
+              )
+            : cached;
+      }
       rethrow;
     }
   }

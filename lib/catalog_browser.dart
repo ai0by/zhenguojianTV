@@ -8,6 +8,10 @@ final _whitespace = RegExp(r'\s+');
 
 String categoryName(String name) {
   final compact = name.trim().replaceAll(_whitespace, '');
+  // Giri 条目分类是「2026年一月」，分类菜单是「一月番 / 2026年」，
+  // 两边对不上会让首页舞台计数全零、分类卡建不出来（无首页）。
+  final giri = RegExp(r'^\d{4}年(一月|四月|七月|十月)$').firstMatch(compact);
+  if (giri != null) return '${giri[1]}番';
   return switch (compact) {
     'AI成人短剧' || 'AI短剧' => 'AI 短剧',
     'AI成人漫剧' || 'AI漫剧' => 'AI 漫剧',

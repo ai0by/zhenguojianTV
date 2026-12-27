@@ -27,7 +27,7 @@ const nativeCoverCacheGlobalBytes = 768 << 20
 const nativeCoverTTL = 30 * 24 * time.Hour
 const nativeCoverNegativeTTL = 45 * time.Second
 
-var nativeCoverChainBudget = 8 * time.Second
+var nativeCoverChainBudget = 12 * time.Second
 var nativeCoverChainAttempt = 3 * time.Second
 
 type nativeCoverHTTPError struct{ status int }
@@ -299,7 +299,7 @@ func (cache *nativeCoverCache) orderedCoverAddresses(source, raw string) []strin
 func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, generation int64, key string, drama nativeDrama, referer, fallback string, call *nativeCoverCall) {
 	var data []byte
 	var err error
-	queueCtx, queueCancel := context.WithTimeout(fetchCtx, 20*time.Second)
+	queueCtx, queueCancel := context.WithTimeout(fetchCtx, 45*time.Second)
 	select {
 	case cache.slots <- struct{}{}:
 		queueCancel()
@@ -308,16 +308,33 @@ func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, ge
 		if len(attempts) == 1 {
 			attempts = []string{addresses[0], addresses[0]}
 		}
-		deadline := time.Now().Add(nativeCoverChainBudget)
+		// 单候选两次尝试共享 15s 总预算，避免慢图占槽 24s 把整屏
+		// 队列拖到超时；多候选回退链总预算 12s、单跳 3s，保证能
+		// 走到第 4 个候选。同域名仅协议不同的链（厂长 https→http）
+		// 单跳放宽到 6s，大图慢加载不被误杀。
+		budget := nativeCoverChainBudget
+		if len(addresses) == 1 {
+			budget = 15 * time.Second
+		}
+		attemptTimeout := nativeCoverChainAttempt
+		if len(addresses) == 2 {
+			first, firstErr := url.Parse(addresses[0])
+			second, secondErr := url.Parse(addresses[1])
+			if firstErr == nil && secondErr == nil &&
+				strings.EqualFold(first.Hostname(), second.Hostname()) {
+				attemptTimeout = 6 * time.Second
+			}
+		}
+		deadline := time.Now().Add(budget)
 		for attempt, address := range attempts {
-			timeout := 12 * time.Second
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				err = context.DeadlineExceeded
+				break
+			}
+			timeout := min(12*time.Second, remaining)
 			if len(addresses) > 1 {
-				remaining := time.Until(deadline)
-				if remaining <= 0 {
-					err = context.DeadlineExceeded
-					break
-				}
-				timeout = min(nativeCoverChainAttempt, remaining)
+				timeout = min(attemptTimeout, remaining)
 			}
 			ctx, cancel := context.WithTimeout(fetchCtx, timeout)
 			data, err = cache.download(ctx, address, referer)

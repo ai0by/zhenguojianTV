@@ -25,8 +25,8 @@ import (
 // 而是从当前 Nuxt chunk 动态发现并短时缓存，避免站点重新构建后失效。
 const (
 	sourceYeguo       = "yeguo"
-	yeguoBaseURL      = "https://22e8d4.hcyhkokt.cc"
-	yeguoAPIBaseURL   = "https://api.hcyhkokt.cc"
+	yeguoBaseURL      = "https://22e8d4.nmaebrfd.cc"
+	yeguoAPIBaseURL   = "https://api.nmaebrfd.cc"
 	yeguoPageSize     = 20
 	yeguoCryptoTTL    = 30 * time.Minute
 	yeguoMaxChunkScan = 96
@@ -47,6 +47,7 @@ const (
 // api.hcyhkokt.cc/api/theater/exploreList 国内直连全 200。旧域名留在池尾兜底。
 var yeguoAPIBaseMirrors = []string{
 	yeguoAPIBaseURL,
+	"https://api.hcyhkokt.cc",
 	"https://api.jihhwozu.cc",
 	"https://api.ekzhadks.cc",
 }
@@ -56,13 +57,21 @@ var yeguoAPIBaseMirrors = []string{
 // 0.8.9 记录：更早的 ygdj16.com / hoamqvgal.cc 已不可用——ygdj16.com 返回反爬
 // 挑战页（<meta name="style-origin"> + Base64 脚本），hoamqvgal.cc 已变成「51短剧
 // 入口」SEO 页。不要再加回来。
+// 2026-12-27：野果换新域名族 nmaebrfd.cc（旧 hcyhkokt.cc 用户大陆实测全死，
+// 新族+ygdj40.com/yeguodj.com 全通），内置池同步排前，旧域名降尾兜底。
 var yeguoBaseMirrors = []string{
+	"https://22e8d4.nmaebrfd.cc",
+	"https://as.nmaebrfd.cc",
+	"https://blue.nmaebrfd.cc",
+	"https://www.nmaebrfd.cc",
+	"https://ygdj40.com",
+	"https://www.ygdj40.com",
+	"https://yeguodj.com",
 	"https://22e8d4.hcyhkokt.cc",
 	"https://as.hcyhkokt.cc",
 	"https://22e8d4.jihhwozu.cc",
 	"https://as.jihhwozu.cc",
 	"https://blue.ekzhadks.cc",
-	"https://yeguodj.com",
 }
 
 var (
@@ -130,7 +139,15 @@ func resolveProviderReference(baseURL, reference string) string {
 
 func (d *Downloader) fetchYeguoPayload(ctx context.Context, pagePath string) (any, string, error) {
 	var lastErr error
-	for _, base := range d.providerBaseCandidates(ctx, sourceYeguo, yeguoBaseMirrors) {
+	// fetchProviderText 内部已按 providerBaseCandidates 竞速全部镜像，
+	// 这里再逐 base 串行重复整轮竞速，慢网下 6 个 base ×（payload+页面）
+	// 远超 60 秒 dispatch 预算，详情必然超时打不开。只跑一轮：
+	// 首选 base 拼 URL，竞速覆盖其余镜像；失败再做一次页面发现。
+	bases := d.providerBaseCandidates(ctx, sourceYeguo, yeguoBaseMirrors)
+	if len(bases) > 1 {
+		bases = bases[:1]
+	}
+	for _, base := range bases {
 		pageURL := strings.TrimRight(base, "/") + "/" + strings.TrimLeft(pagePath, "/")
 		payloadURL := yeguoPayloadURL(base, pagePath)
 		body, err := d.fetchProviderText(ctx, payloadURL, pageURL)

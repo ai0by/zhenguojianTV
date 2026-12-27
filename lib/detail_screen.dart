@@ -90,14 +90,16 @@ class _DetailScreenState extends State<DetailScreen> {
     }
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool force = false}) async {
     final generation = ++_generation;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final detail = await widget.repository.detail(widget.drama);
+      final detail = force
+          ? await widget.repository.detailForce(widget.drama)
+          : await widget.repository.detail(widget.drama);
       if (!mounted ||
           generation != _generation ||
           _profileEpoch != widget.store.profileEpoch) {
@@ -204,13 +206,22 @@ class _DetailScreenState extends State<DetailScreen> {
         quality: selection.quality,
       );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      final messenger = ScaffoldMessenger.of(context);
+      final navigator = Navigator.of(context);
+      // Flutter 3.38+ 带 action 的 SnackBar 默认 persist=true 不自动消失，
+      // 且会堵住后续提示队列；显式关闭并清队列，点「查看」先收提示再跳转。
+      messenger.clearSnackBars();
+      messenger.showSnackBar(
         SnackBar(
           content: Text(added == 0 ? '所选集数已在下载列表中' : '已加入 $added 集，已有任务自动跳过'),
+          duration: const Duration(seconds: 6),
+          persist: false,
+          showCloseIcon: true,
           action: SnackBarAction(
             label: '查看',
             onPressed: () {
-              Navigator.of(context).push(
+              messenger.hideCurrentSnackBar();
+              navigator.push(
                 MaterialPageRoute<void>(
                   builder: (_) => DownloadsScreen(
                     repository: widget.repository,
@@ -307,7 +318,7 @@ class _DetailScreenState extends State<DetailScreen> {
             RefreshAction(
               loading: _loading,
               tooltip: '更新剧集信息',
-              onPressed: allowed ? _load : null,
+              onPressed: allowed ? () => _load(force: true) : null,
               onBusyTap: () => ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
                   content: Text('正在向站源请求完整分集，请稍候…'),
@@ -499,7 +510,7 @@ class _DetailScreenState extends State<DetailScreen> {
     return StatusPanel(
       title: _error != null ? '剧集信息暂时不可用' : '暂时没有可播放的集数',
       message: _error ?? '可以更新剧集信息后重试。',
-      onRetry: _load,
+      onRetry: () => _load(force: true),
       secondaryAction: _sourceDiagnostics,
     );
   }
