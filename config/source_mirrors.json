@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "revision": 202612261738,
+  "revision": 202612271748,
   "ttlSeconds": 3600,
   "sources": {
     "huangguoai": [
@@ -55,12 +55,18 @@
       "https://d37n0wjehmw08f.cloudfront.net"
     ],
     "yeguo": [
+      "https://22e8d4.nmaebrfd.cc",
+      "https://as.nmaebrfd.cc",
+      "https://blue.nmaebrfd.cc",
+      "https://www.nmaebrfd.cc",
+      "https://ygdj40.com",
+      "https://www.ygdj40.com",
+      "https://yeguodj.com",
       "https://22e8d4.hcyhkokt.cc",
       "https://as.hcyhkokt.cc",
       "https://22e8d4.jihhwozu.cc",
       "https://as.jihhwozu.cc",
-      "https://blue.ekzhadks.cc",
-      "https://yeguodj.com"
+      "https://blue.ekzhadks.cc"
     ],
     "xiangjiao": [
       "https://xiangjiaoai.ai",
