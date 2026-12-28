@@ -677,8 +677,10 @@ class CatalogPage {
     this.warning = '',
     this.page = 1,
     this.fresh = false,
+    this.total = 0,
   });
   final List<Drama> items;
+  final int total;
   final bool hasMore;
   final String warning;
   final int page;
@@ -692,6 +694,42 @@ class CatalogPage {
     warning: json['warning'] as String? ?? '',
     page: intValue(json['page']) > 0 ? intValue(json['page']) : 1,
     fresh: json['fresh'] == true,
+    total: intValue(json['total']),
+  );
+}
+
+/// 首页舞台聚合（原生一次回计数+每类前4+轮播候选），Dart 不持整库。
+class StageData {
+  const StageData({
+    this.total = 0,
+    this.counts = const {},
+    this.sections = const {},
+    this.billboard = const [],
+    this.label = '推荐',
+  });
+  final int total;
+  final Map<String, int> counts;
+  final Map<String, List<Drama>> sections;
+  final List<Drama> billboard;
+  final String label;
+  factory StageData.fromJson(Map<String, dynamic> json) => StageData(
+    total: intValue(json['total']),
+    counts: {
+      for (final e in (json['counts'] as Map? ?? const {}).entries)
+        '${e.key}': intValue(e.value),
+    },
+    sections: {
+      for (final e in (json['sections'] as Map? ?? const {}).entries)
+        '${e.key}': [
+          for (final row in e.value as List? ?? const [])
+            Drama.fromJson(Map<String, dynamic>.from(row as Map)),
+        ],
+    },
+    billboard: [
+      for (final row in json['billboard'] as List? ?? const [])
+        Drama.fromJson(Map<String, dynamic>.from(row as Map)),
+    ],
+    label: json['label'] as String? ?? '推荐',
   );
 }
 

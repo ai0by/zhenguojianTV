@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -169,6 +171,35 @@ func (engine *nativeEngine) nativeCached(source string) nativeCatalogResult {
 	return result
 }
 
+const catalogPageSize = 100
+
+// pageCatalogResult 只截一页回 UI：整桶（桃花 11 万条）过桥会在
+// Dart 主线程解码建对象，首页卡死。Total 带整桶条数，HasMore 按页算。
+func pageCatalogResult(result nativeCatalogResult, page int) nativeCatalogResult {
+	total := len(result.Items)
+	if result.Total > total {
+		total = result.Total
+	}
+	result.Total = total
+	page = max(1, page)
+	start := (page - 1) * catalogPageSize
+	if start >= len(result.Items) {
+		result.Items = []nativeDrama{}
+	} else {
+		end := min(start+catalogPageSize, len(result.Items))
+		result.Items = result.Items[start:end]
+	}
+	result.Page = page
+	if page*catalogPageSize < total {
+		result.HasMore = true
+	}
+	return result
+}
+
+func (engine *nativeEngine) nativeCachedPage(source string, page int) nativeCatalogResult {
+	return pageCatalogResult(engine.nativeCached(source), page)
+}
+
 func mergeNativeCatalog(first, second []nativeDrama) []nativeDrama {
 	items := make([]nativeDrama, 0, len(first)+len(second))
 	indices := make(map[string]int, len(first)+len(second))
@@ -228,7 +259,8 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 	if fresh.Category == "" || nativeGenericCategory(fresh.Category) && previous.Category != "" && !nativeGenericCategory(previous.Category) {
 		fresh.Category = previous.Category
 	}
-	if fresh.Episodes == 0 {
+	// 轻量行（ac=list）集数未知报 0/1，不能冲掉已知的真实集数。
+	if fresh.Episodes <= 1 && previous.Episodes > 1 {
 		fresh.Episodes = previous.Episodes
 	}
 	if fresh.VIP == nil {
@@ -295,32 +327,43 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 			for _, item := range items {
 				fresh[item.ID] = true
 			}
+			merged := items
 			for _, item := range previous {
 				if !fresh[item.ID] {
-					items = append(items, item)
+					merged = append(merged, item)
 				}
 			}
-			result.Items = items
-			result.Page = max(1, state.Page)
-			if source != sourceHongguo && state.Page > 1 {
+			// 落库用整桶 merged，响应只回本页 items：整桶写回会让
+			// Dart 一次解码 11 万条（桃花首页卡死主因）。
+			items = merged
+			result.Total = len(merged)
+			if state.Page > result.Page {
+				result.Page = state.Page
+			}
+			if len(merged) > catalogPageSize {
+				result.HasMore = true
+			} else if source != sourceHongguo && state.Page > 1 {
 				result.HasMore = state.HasMore
 			}
 		}
 	} else {
 		items = mergeNativeCatalog(previous, result.Items)
-		if result.Page < state.Page {
-			result.Page, result.HasMore = state.Page, state.HasMore
-		}
+		result.Total = len(items)
 	}
 	engine.catalogs[source] = items
+	if result.Total == 0 {
+		result.Total = len(items)
+	}
 	if result.hongguo != nil {
 		engine.hongguoCatalog = cloneHongguoCatalogState(result.hongguo)
 	}
 	if result.Warning != "" {
-		result.Page = max(1, state.Page)
 		result.HasMore = true
 	}
-	state.Page, state.HasMore = result.Page, result.HasMore
+	if result.Page > state.Page {
+		state.Page = result.Page
+	}
+	state.HasMore = result.HasMore
 	state.AccessedAt = time.Now()
 	state.Warning = result.Warning
 	if result.Warning == "" {
@@ -346,33 +389,90 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	return err
 }
 
-func (engine *nativeEngine) writeCatalogDiskLocked() error {
+var catalogWriteMu sync.Mutex
+
+// snapshotCatalogDiskLocked 在 engine.mu 内只做 map/切片拷贝（结构体
+// 浅拷贝），marshal+gzip+fsync 移到锁外：整库几十 MB 在锁内写盘会
+// 堵住封面/详情/目录全部请求。
+func (engine *nativeEngine) snapshotCatalogDiskLocked() nativeCatalogDisk {
 	engine.pruneLocalCatalogCacheLocked()
+	disk := nativeCatalogDisk{
+		Version:         4,
+		Catalogs:        make(map[string][]nativeDrama, len(engine.catalogs)),
+		States:          make(map[string]nativeCatalogState, len(engine.catalogStates)),
+		HongguoApp:      cloneHongguoCatalogState(engine.hongguoCatalog),
+		Recommendations: make(map[string]nativeRecommendationState, len(engine.recommendations)),
+	}
+	for key, items := range engine.catalogs {
+		disk.Catalogs[key] = append([]nativeDrama{}, items...)
+	}
+	for key, state := range engine.catalogStates {
+		disk.States[key] = state
+	}
+	if engine.categoryOptions != nil {
+		disk.Categories = make(map[string][]nativeCategory, len(engine.categoryOptions))
+		for key, items := range engine.categoryOptions {
+			disk.Categories[key] = append([]nativeCategory{}, items...)
+		}
+	}
+	for key, state := range engine.recommendations {
+		disk.Recommendations[key] = state
+	}
+	return disk
+}
+
+func (engine *nativeEngine) writeCatalogDiskSnapshot(disk nativeCatalogDisk) error {
+	catalogWriteMu.Lock()
+	defer catalogWriteMu.Unlock()
 	engine.catalogDiskWrites.Add(1)
-	body, err := json.Marshal(nativeCatalogDisk{Version: 4, Catalogs: engine.catalogs, States: engine.catalogStates, Categories: engine.categoryOptions, HongguoApp: engine.hongguoCatalog, Recommendations: engine.recommendations})
+	body, err := json.Marshal(disk)
 	if err == nil && int64(len(body)) > nativeCatalogMaxBytes {
 		err = &nativeCatalogLimitError{size: int64(len(body))}
 	}
 	if err == nil {
-		// 0.8.45：gzip 落盘。
-		//
-		// 全量快照进来之后剧库明文 JSON 有 60~70 MiB，每次保存都要写这么大一坨，
-		// 冷启动还要把它整个读回来解析 —— 用户那边的体感就是"刚打开 App 卡一下"。
-		// 剧集条目里大量重复的字段名和中文简介压缩率很高（实测能到 1/5 左右），
-		// 写盘和读盘都跟着变快，磁盘占用也小一个量级。
 		if compressed, compressErr := gzipBytes(body); compressErr == nil {
 			err = writeNativeCacheFile(filepath.Join(engine.directory, "catalogs.json"), compressed)
 		} else {
 			err = writeNativeCacheFile(filepath.Join(engine.directory, "catalogs.json"), body)
 		}
 	}
-	engine.catalogSaveError = nativeSaveError("剧库", err)
+	return nativeSaveError("剧库", err)
+}
+
+// writeCatalogDiskLocked 入口/出口都持有 engine.mu，中间放锁写盘。
+func (engine *nativeEngine) writeCatalogDiskLocked() error {
+	disk := engine.snapshotCatalogDiskLocked()
+	engine.mu.Unlock()
+	err := engine.writeCatalogDiskSnapshot(disk)
+	engine.mu.Lock()
+	engine.catalogSaveError = err
 	if err == nil {
 		engine.finishCatalogSaveLocked()
 	} else {
 		engine.markCatalogSavePendingLocked()
 	}
-	return engine.catalogSaveError
+	return err
+}
+
+var catalogWriteTimerMu sync.Mutex
+var catalogWriteTimer *time.Timer
+
+// scheduleCatalogDiskWrite 防抖落盘：封面地址/absorb 这类高频小更新
+// 合并成一次整库写，2 秒内多次调用只写一遍。
+func (engine *nativeEngine) scheduleCatalogDiskWrite() {
+	if catalogDumpNoDiskWrite() {
+		return
+	}
+	catalogWriteTimerMu.Lock()
+	defer catalogWriteTimerMu.Unlock()
+	if catalogWriteTimer != nil {
+		catalogWriteTimer.Stop()
+	}
+	catalogWriteTimer = time.AfterFunc(2*time.Second, func() {
+		engine.mu.Lock()
+		defer engine.mu.Unlock()
+		engine.writeCatalogDiskLocked()
+	})
 }
 
 func writeNativeCacheFile(path string, data []byte) error {
@@ -415,12 +515,11 @@ func (engine *nativeEngine) saveDetailMetadata(drama nativeDrama) error {
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
 	changed := false
-	for _, items := range engine.catalogs {
-		for index := range items {
-			if items[index].ID == drama.ID {
-				items[index] = mergeNativeDrama(items[index], drama)
-				changed = true
-			}
+	for _, ref := range engine.catalogRefsLocked(drama.ID) {
+		items := engine.catalogs[ref.key]
+		if ref.index < len(items) && items[ref.index].ID == drama.ID {
+			items[ref.index] = mergeNativeDrama(items[ref.index], drama)
+			changed = true
 		}
 	}
 	if changed && !catalogDumpNoDiskWrite() {
@@ -516,4 +615,54 @@ func (engine *nativeEngine) cacheHongguoSearch(result *nativeCatalogResult) {
 		return
 	}
 	_, _ = engine.absorbDramas(sourceHongguo, result.Items)
+}
+
+type catalogRef struct {
+	key   string
+	index int
+}
+
+type catalogIndexEntry struct {
+	fingerprint string
+	refs        map[string][]catalogRef
+}
+
+// catalogRefsLocked 按 id 查条目位置（封面/详情更新用），避免每张
+// 封面持锁扫满 11 万桶。索引按源缓存，桶长/首元素变化即重建；
+// 原地字段合并不改变位置，索引继续有效。
+func (engine *nativeEngine) catalogRefsLocked(id string) []catalogRef {
+	source, _, valid := splitProviderDramaID(id)
+	if !valid {
+		source = strings.SplitN(id, ":", 2)[0]
+	}
+	var fingerprint strings.Builder
+	for key, items := range engine.catalogs {
+		base, _, _ := strings.Cut(key, "|")
+		if canonicalProviderSource(base) != source {
+			continue
+		}
+		fingerprint.WriteString(key)
+		fingerprint.WriteByte(':')
+		fingerprint.WriteString(strconv.Itoa(len(items)))
+		fingerprint.WriteByte(';')
+	}
+	fp := fingerprint.String()
+	if engine.catalogIndex == nil {
+		engine.catalogIndex = map[string]catalogIndexEntry{}
+	}
+	entry, found := engine.catalogIndex[source]
+	if !found || entry.fingerprint != fp {
+		entry = catalogIndexEntry{fingerprint: fp, refs: map[string][]catalogRef{}}
+		for key, items := range engine.catalogs {
+			base, _, _ := strings.Cut(key, "|")
+			if canonicalProviderSource(base) != source {
+				continue
+			}
+			for index, item := range items {
+				entry.refs[item.ID] = append(entry.refs[item.ID], catalogRef{key, index})
+			}
+		}
+		engine.catalogIndex[source] = entry
+	}
+	return entry.refs[id]
 }

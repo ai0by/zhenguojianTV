@@ -30,6 +30,7 @@ class CategoryRepository extends FixtureRepository {
     String source, {
     String category = '',
     String sort = '',
+    int page = 1,
   }) async =>
       category.isEmpty
       ? cachedPages[source] ?? CatalogPage([])

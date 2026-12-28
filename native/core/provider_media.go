@@ -102,7 +102,8 @@ func (d *Downloader) providerBaseURL(source string) string {
 	d.providerMu.Lock()
 	preferred := d.providerHosts[source]
 	d.providerMu.Unlock()
-	if origin := validProviderMirrorOrigin(preferred); origin != "" {
+	// 反代模板不是媒体基址，跳过走远程/内置。
+	if origin := validProviderMirrorOrigin(preferred); origin != "" && !isMaccmsAPIProxyTemplate(origin) {
 		return origin
 	}
 	// 远程镜像优先于编译进 APK 的内置地址；这里只读缓存，绝不发起网络请求，
@@ -237,7 +238,9 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 			candidates = append(candidates, candidate)
 		}
 	}
-	add(rehostProviderURL(parsed, preferred))
+	if !isMaccmsAPIProxyTemplate(preferred) {
+		add(rehostProviderURL(parsed, preferred))
+	}
 	configured := d.providerBaseURL(source)
 	add(rehostProviderURL(parsed, configured))
 	var mirrors []string

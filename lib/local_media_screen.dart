@@ -422,7 +422,8 @@ class _LocalFileRepository extends AppRepository {
     String source, {
     String category = '',
     String sort = '',
-  }) => parent.cached(source, category: category, sort: sort);
+    int page = 1,
+  }) => parent.cached(source, category: category, sort: sort, page: page);
   @override
   Future<List<CatalogCategory>> categories(
     String source, {

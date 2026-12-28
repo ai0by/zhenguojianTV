@@ -181,6 +181,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Drama> _featured = const [];
   bool _stageBuilt = false;
 
+  /// 舞台是否用本地分类临时建卡（菜单未回来）。菜单落地后重建换远端 id；
+  /// provisional 期间不固化分类清单，避免薄缓存挑的分类被钉死。
+  bool _stageProvisional = false;
+
   /// 0.9.4：本地剧库（当前站源组、过滤 VIP 后）是否已经攒够一屏舞台的内容。
   /// 只在 `_ensureStage` 里按当次剧库重算；库太薄（< `_minSectionItems` 部）时
   /// 不强行亮舞台，保持紧凑首页布局（首屏海报靠上）。
@@ -418,6 +422,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       group,
       force: force,
       cacheOnly: cacheOnly,
+      onCached: () {
+        if (mounted && generation == _categoryGeneration && group.id == _group.id) {
+          _ensureStage(allowLocal: true);
+        }
+      },
     );
     if (!mounted ||
         generation != _categoryGeneration ||
@@ -439,13 +448,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         selections.remove(group.id);
       }
     }
+    // provisional 阶段用户点了本地分类卡：菜单回来后同名分类 id 换成
+    // category:，静默 remap 不踢回全部（列表已是该分类内容）。
+    if (_category.startsWith('local:')) {
+      final name = _category.substring('local:'.length);
+      final remote = _categories.where(
+        (entry) => entry.id == 'category:$name',
+      );
+      if (remote.isNotEmpty) {
+        _categorySelections[group.id] = remote.first.id;
+      }
+    }
     if (!_showRecommendations &&
         _category.isNotEmpty &&
         (!_hasCategoryChoice ||
             !_categories.any((entry) => entry.id == _category))) {
       _changeCategory('');
     }
-    // 分类菜单落地了，这时才建分栏（`category:` id 才是对的）。
+    // 菜单落地：provisional 本地卡换远端 id 重建；用户未配置分类时
+    // 清掉 provisional 挑的名字，远端菜单下重新挑满。
+    if (_stageProvisional) {
+      _stageBuilt = false;
+      if (widget.store.discoverSections.isEmpty) _stageNames = const [];
+    }
     _ensureStage(allowLocal: true);
   }
 
@@ -492,6 +517,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// 时才退而用本地分类兜底。
   void _ensureStage({bool allowLocal = false}) {
     if (_stageBuilt || !mounted) return;
+    // 舞台聚合先行：原生回计数+每类前4+轮播池，Dart 不持整库全扫。
+    // 聚合为空（测试夹具/未同步）时走原本地逻辑兜底。
+    if (!_multiView && !_browser.stageAttempted(_group)) {
+      final group = _group;
+      unawaited(
+        _browser.loadStage(group).then((_) {
+          if (mounted && group.id == _group.id) {
+            _stageBuilt = false;
+            _ensureStage(allowLocal: true);
+          }
+        }),
+      );
+      return;
+    }
     // 0.9.0：多选站源不建舞台（无轮播、无分类入口），直接清空即可。
     if (_multiView) {
       _stageBuilt = true;
@@ -534,12 +573,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (seenNames.add(entry.name)) available.add(entry);
     }
     _stageBuilt = true;
+    _stageProvisional = remote.isEmpty;
+    final stageTotal = _browser.stageFor(_group)?.total ?? 0;
     _stageReady =
+        stageTotal >= _minSectionItems ||
         _browser
-            .cachedLibrary([for (final source in _group.sources) source.id])
-            .where(_dramaVisible)
-            .length >=
-        _minSectionItems;
+                .cachedLibrary([for (final source in _group.sources) source.id])
+                .where(_dramaVisible)
+                .length >=
+            _minSectionItems;
 
     // 0.9.2：站源只有一个分类时不展示首页分类模块，只留轮播（+ 图文混排）。
     final showShelf = _hasCategoryChoice;
@@ -607,7 +649,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // 用户看到的就是「每次更新后原有首页分类保存丢失」。现在对不上的分类
       // 只是这次不展示，保存的清单原样保留，等菜单 / 站源恢复后自动回来。
       final pinned = widget.store.discoverSections;
-      if (!_stagePinnedOnce && pinned.isEmpty && _stageNames.isNotEmpty) {
+      if (!_stageProvisional &&
+          !_stagePinnedOnce &&
+          pinned.isEmpty &&
+          _stageNames.isNotEmpty) {
         _stagePinnedOnce = true;
         final names = _stageNames;
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -715,6 +760,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// - 没有热度但有 ≥3 部带上线时间 → 按上线时间倒序，角标「新上线」；
   /// - 什么都没有 → 保持剧库原始顺序（快照本身就是新到旧），角标「推荐」。
   ({List<Drama> pool, String label}) _rankedBillboard() {
+    final stage = _browser.stageFor(_group);
+    if (stage != null && stage.billboard.isNotEmpty) {
+      return (
+        pool: stage.billboard.where(_dramaVisible).toList(),
+        label: stage.label,
+      );
+    }
     final library = _browser
         .cachedLibrary([for (final source in _group.sources) source.id])
         .where(_dramaVisible)
@@ -769,6 +821,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // 0.9.4：舞台为空时也要重建。以前这里直接 return，切源后舞台没建出来
     // 的话，刷新 / 自动更新落地都救不回来。
     if (rotate) _billboardOffset += _billboardSize;
+    if (!rotate) _browser.invalidateStage();
     _stageBuilt = false;
     _ensureStage(allowLocal: true);
   }
@@ -1876,10 +1929,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (query.isEmpty && !more) {
         if (_categoryCards.isEmpty) {
           _stageBuilt = false;
-          // 这里刻意不传 allowLocal：分类菜单还没回来时先别建舞台，否则会把
-          // `local:` 钉成最终 id（点分类会退化成整库第一页）。菜单回来（或
-          // 失败收尾）后 `_loadCategories` 会用 `allowLocal: true` 补建。
-          _ensureStage();
+          // 缓存先行：有本地数据立即用本地分类建卡，不等菜单；
+          // 菜单回来后 _loadCategories 重建换远端 id。
+          _ensureStage(allowLocal: true);
         } else if (!cached && result.warning.isEmpty) {
           // 在线刷新落地后重建舞台：轮播 / 分类入口读的是本地剧库，
           // 不重建就会一直停在进站源时那份缓存快照上。

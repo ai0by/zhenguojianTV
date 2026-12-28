@@ -99,3 +99,49 @@ func TestCoverChainBudgetAndCancelExcept(t *testing.T) {
 		t.Fatal("预算测试不应以取消结束")
 	}
 }
+
+func TestCoverPreferredOriginPersistCircuitAndCap(t *testing.T) {
+	dir := t.TempDir()
+	downloader := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		return sourceFixtureResponse(request, http.StatusNotFound, "x"), nil
+	})
+	cache := newNativeCoverCache(dir, downloader)
+	cache.noteCoverOrigin(sourceTaohua, "http://thjpg25.cyou/a.jpg", true)
+	ordered := cache.orderedCoverAddresses(sourceTaohua, "https://thjpg24.cyou/upload/vod/x.png")
+	if len(ordered) != 3 || ordered[0] != "http://thjpg25.cyou/upload/vod/x.png" {
+		t.Fatalf("preferred origin 未排首截断: %v", ordered)
+	}
+	reloaded := newNativeCoverCache(dir, downloader)
+	if got := reloaded.preferred[sourceTaohua].Origin; got != "http://thjpg25.cyou" {
+		t.Fatalf("preferred 未持久化: %q", got)
+	}
+	for i := 0; i < 3; i++ {
+		reloaded.noteCoverOrigin(sourceTaohua, "http://thjpg25.cyou/a.jpg", false)
+	}
+	ordered = reloaded.orderedCoverAddresses(sourceTaohua, "https://thjpg24.cyou/upload/vod/x.png")
+	if ordered[len(ordered)-1] != "http://thjpg25.cyou/upload/vod/x.png" {
+		t.Fatalf("熔断后 preferred 未降尾: %v", ordered)
+	}
+}
+
+func TestCoverSingleCandidateAltSchemeAnd403Referer(t *testing.T) {
+	jpeg := "\xff\xd8\xff\xe0synthetic"
+	var seen []string
+	downloader := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		seen = append(seen, request.URL.Scheme+" "+request.Header.Get("Referer"))
+		if request.URL.Scheme == "https" {
+			return sourceFixtureResponse(request, http.StatusForbidden, "x"), nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
+			Body: io.NopCloser(strings.NewReader(jpeg)), ContentLength: int64(len(jpeg)), Request: request}, nil
+	})
+	cache := newNativeCoverCache(t.TempDir(), downloader)
+	if _, err := cache.loadAddress(context.Background(), nativeDrama{
+		ID: "hongguo:999", Source: sourceHongguo, Cover: "https://img.test/a.jpg",
+	}, false); err != nil {
+		t.Fatalf("单候选双协议/Referer 兜底失败: %v seen=%v", err, seen)
+	}
+	if len(seen) < 2 {
+		t.Fatalf("未重试: %v", seen)
+	}
+}

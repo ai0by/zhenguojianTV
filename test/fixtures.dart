@@ -29,6 +29,7 @@ class FixtureRepository extends AppRepository {
     String source, {
     String category = '',
     String sort = '',
+    int page = 1,
   }) async =>
       cachedPages[source] ?? CatalogPage([]);
   @override

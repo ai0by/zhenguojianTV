@@ -146,18 +146,17 @@ func (engine *nativeEngine) loadCover(ctx context.Context, drama nativeDrama, fo
 
 func (engine *nativeEngine) saveCoverAddress(id, address string) {
 	engine.mu.Lock()
-	defer engine.mu.Unlock()
 	changed := false
-	for _, items := range engine.catalogs {
-		for index := range items {
-			if items[index].ID == id && items[index].Cover != address {
-				items[index].Cover = address
-				changed = true
-			}
+	for _, ref := range engine.catalogRefsLocked(id) {
+		items := engine.catalogs[ref.key]
+		if ref.index < len(items) && items[ref.index].ID == id && items[ref.index].Cover != address {
+			items[ref.index].Cover = address
+			changed = true
 		}
 	}
+	engine.mu.Unlock()
 	if changed {
-		engine.writeCatalogDiskLocked()
+		engine.scheduleCatalogDiskWrite()
 	}
 }
 

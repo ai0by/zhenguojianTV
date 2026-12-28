@@ -76,6 +76,37 @@ class CatalogBrowser {
 
   /// 剧库 / 分类菜单的修订号（0.9.3）：任何会影响分类列表的写入都 ++。
   int _revision = 0;
+  StageData? _stage;
+  String _stageSource = '';
+  bool _stageAttempted = false;
+
+  StageData? stageFor(SourceGroup group) =>
+      group.sources.length == 1 && _stageSource == group.sources.first.id
+          ? _stage
+          : null;
+  bool stageAttempted(SourceGroup group) =>
+      group.sources.length == 1 &&
+      _stageAttempted &&
+      _stageSource == group.sources.first.id;
+
+  Future<void> loadStage(SourceGroup group) async {
+    if (group.sources.length != 1) return;
+    final source = group.sources.first.id;
+    try {
+      final stage = await repository.stage(source);
+      _stage = stage.total > 0 ? stage : null;
+    } catch (_) {
+      _stage = null;
+    }
+    _stageSource = source;
+    _stageAttempted = true;
+    _revision++;
+  }
+
+  void invalidateStage() {
+    _stageAttempted = false;
+    _stage = null;
+  }
   int _choiceRevision = -1;
   final _choiceCache = <String, List<_CatalogChoice>>{};
 
@@ -161,6 +192,7 @@ class CatalogBrowser {
     SourceGroup group, {
     bool force = false,
     bool cacheOnly = false,
+    void Function()? onCached,
   }) async {
     final failures = <String>[];
     await _each(group.sources, (source) async {
@@ -173,6 +205,8 @@ class CatalogBrowser {
           _remember(source.id, cached.items);
         }
       } catch (_) {}
+      // 缓存先行：整桶缓存进库后立刻通知建舞台，不等菜单网络回来。
+      onCached?.call();
       if (cacheOnly) return;
       try {
         final menu = await repository.categories(source.id, force: force);
@@ -318,6 +352,13 @@ class CatalogBrowser {
     int limit = 20,
     bool Function(Drama)? where,
   }) {
+    final stage = stageFor(group);
+    if (stage != null && stage.sections.containsKey(name)) {
+      return [
+        for (final item in stage.sections[name]!)
+          if (where == null || where(item)) item,
+      ].take(limit).toList();
+    }
     final seen = <String>{};
     final items = <Drama>[];
     for (final source in group.sources) {
@@ -337,6 +378,8 @@ class CatalogBrowser {
   /// 舞台要"随机挑几个分类做成入口"，但挑到只有 1 部剧的分类，点进去就是
   /// 一页空白。先数一下，只挑存货够的；「未分类」不算——那种栏目没人想看。
   Map<String, int> categoryCounts(SourceGroup group) {
+    final stage = stageFor(group);
+    if (stage != null && stage.counts.isNotEmpty) return stage.counts;
     final counts = <String, int>{};
     for (final source in group.sources) {
       for (final item in _library[source.id]?.values ?? const <Drama>[]) {
@@ -466,9 +509,10 @@ class CatalogBrowser {
       final cached = snapshot();
       if (cached.items.isNotEmpty) onCached?.call(cached);
       if (cacheOnly) return cached;
-      // 0.9.4：不再因为缓存 fresh 就直接返回离线数据。进入 / 切换站源时
-      // 先用缓存秒开（onCached），随后照常向站源在线刷新一次（见下方
-      // force 参数），保证"刚进入站源"拿到的不是旧快照。
+      // 缓存先行后台刷（统一全源）：缓存新鲜直接用，不再强制在线；
+      // 不新鲜也先上屏，下方 force=false 调用由原生层缓存先行返回、
+      // 后台刷新合并，不阻塞首屏。手动刷新走 force=true 穿透。
+      if (cached.items.isNotEmpty && cached.fresh) return cached;
     }
 
     await _each(sourceOrder, (source) async {
@@ -483,10 +527,7 @@ class CatalogBrowser {
           query: query,
           sort: sort,
           page: page,
-          // 首页（非续页、非 cacheOnly）一律强制走在线：缓存只负责首屏
-          // 秒开，不再用 fresh 标记跳过网络请求（用户要求刚进入站源就
-          // 自动刷新，而不是吃 15 分钟 / 6 小时的离线缓存）。
-          force: force || (!more && !cacheOnly),
+          force: force,
         );
         if (generation != session.generation) return;
         final items = <String, Drama>{

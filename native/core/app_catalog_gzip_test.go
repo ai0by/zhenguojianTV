@@ -17,7 +17,10 @@ func TestCatalogCacheGzipRoundTrip(t *testing.T) {
 		catalogStates: map[string]nativeCatalogState{sourceHongguo: {Page: 1, HasMore: true}},
 		sourceRecords: map[string]nativeSourceRecord{},
 	}
-	if err := engine.writeCatalogDiskLocked(); err != nil {
+	engine.mu.Lock()
+	err := engine.writeCatalogDiskLocked()
+	engine.mu.Unlock()
+	if err != nil {
 		t.Fatalf("写剧库失败：%v", err)
 	}
 	body, err := os.ReadFile(filepath.Join(directory, "catalogs.json"))

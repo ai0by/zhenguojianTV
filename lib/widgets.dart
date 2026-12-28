@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -321,6 +322,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   @override
   void dispose() {
     _autoRetryTimer?.cancel();
+    widget.repository.cancelCover(widget.drama);
     widget.repository.catalogUpdates.removeListener(_metadataChanged);
     super.dispose();
   }
@@ -354,7 +356,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     if (_retrying || _autoRetryTimer != null || _autoRetries >= _maxAutoRetries) {
       return;
     }
-    final delay = Duration(milliseconds: 1500 * (1 << _autoRetries));
+    final delay = Duration(milliseconds: 1500 * (1 << _autoRetries) + Random().nextInt(1200));
     _autoRetryTimer = Timer(delay, () {
       _autoRetryTimer = null;
       if (!mounted || !_coverFailed) return;
@@ -373,7 +375,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     _coverErrorCode = error is AppFailure ? error.code : '';
     if (_retryOnFailure) _queueRetry();
     if (_coverErrorCode == 'cover_queue_timeout') {
-      _scheduleAutoRetry(force: false);
+      // 排队超时不自动重试抢槽，留手动重试。
     } else if (_coverErrorCode != 'cover_stale' &&
         _coverErrorCode != 'cover_negative') {
       _scheduleAutoRetry();

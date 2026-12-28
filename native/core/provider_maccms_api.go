@@ -51,6 +51,10 @@ type maccmsAPIProfile struct {
 	defaultTypeID string
 	// detailCatalog：ac=list 不带封面的站（厂长/奶香香）目录走 ac=detail。
 	detailCatalog bool
+	// listCatalog：ac=list 带封面的站，首屏目录走 ac=list 轻量行
+	// （无简介/分集，详情再补）；搜索与采集仍走 ac=detail。
+	// ac=list 无封面的站不开，否则首屏白卡。
+	listCatalog bool
 	// searchSuggest：wd 搜索被站方禁用（奶香香），改走 suggest 接口。
 	searchSuggest bool
 	// searchNoType：wd+t 返回空（155），分类内搜索只能全局搜后本地过滤。
@@ -485,7 +489,7 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		searchNoType: true,
 		// 进大库快照：ac=detail 目录行带 vod_play_url/vod_content，
 		// pagesize=100 把全量采集压到约 2700 页（主排序口径）。
-		detailCatalog: true, storeEpisodeURLs: true, catalogPageSize: 100,
+		detailCatalog: true, listCatalog: true, storeEpisodeURLs: true, catalogPageSize: 100,
 	},
 	source155: {
 		source: source155, name: "155资源", siteBase: "https://155zy.com",
@@ -507,7 +511,7 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		searchNoType: true, timeFilter: true, yearFilter: true,
 		// 进大库分片快照：ac=detail 目录行带分集地址与简介，
 		// pagesize=100 压全量采集页数（同森林/桃花/鲨鱼形态）。
-		detailCatalog: true, storeEpisodeURLs: true, catalogPageSize: 100,
+		detailCatalog: true, listCatalog: true, storeEpisodeURLs: true, catalogPageSize: 100,
 	},
 	sourceNaixx: {
 		source: sourceNaixx, name: "奶香香", siteBase: "https://naixxzy.com",
@@ -673,7 +677,7 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		timeFilter: true,
 		hideScore:  true, hideHits: true,
 		searchNoType: true, searchNoTime: true,
-		detailCatalog: true, storeEpisodeURLs: true, catalogPageSize: 100,
+		detailCatalog: true, listCatalog: true, storeEpisodeURLs: true, catalogPageSize: 100,
 	},
 }
 
@@ -985,6 +989,75 @@ func (d *Downloader) maccmsAPIRequestLimited(ctx context.Context, profile maccms
 	return d.maccmsAPIRequestWithBases(ctx, profile, values, bases)
 }
 
+// selectMaccmsFirstScreenBases 首屏竞速瘦身：记住的胜出线 + 1 条反代
+// 模板 + 2 条直连，去重保序。整池死线一波波顶上是首屏慢的主因；
+// 瘦身全失败时调用方扩回全池保可用性。
+func selectMaccmsFirstScreenBases(bases []string, remembered, apiPath string) []string {
+	selected := []string{}
+	seen := map[string]bool{}
+	add := func(base string) {
+		if base != "" && !seen[base] {
+			seen[base] = true
+			selected = append(selected, base)
+		}
+	}
+	if remembered != "" {
+		for _, base := range bases {
+			if base == remembered || base == strings.TrimRight(remembered, "/")+apiPath {
+				add(base)
+				break
+			}
+		}
+	}
+	for _, base := range bases {
+		if isMaccmsAPIProxyTemplate(base) {
+			add(base)
+			break
+		}
+	}
+	direct := 0
+	for _, base := range bases {
+		if direct >= 2 {
+			break
+		}
+		if !isMaccmsAPIProxyTemplate(base) && !seen[base] {
+			add(base)
+			direct++
+		}
+	}
+	if len(selected) == 0 {
+		return bases
+	}
+	return selected
+}
+
+func (d *Downloader) rememberedProviderHost(source string) string {
+	d.providerMu.Lock()
+	defer d.providerMu.Unlock()
+	return d.providerHosts[source]
+}
+
+// maccmsAPIFirstScreenRequest 首屏目录请求：瘦身池竞速，全失败扩全池。
+func (d *Downloader) maccmsAPIFirstScreenRequest(ctx context.Context, profile maccmsAPIProfile, values url.Values) (maccmsAPIPage, error) {
+	bases := maccmsAPICandidateBases(d, ctx, profile)
+	slim := selectMaccmsFirstScreenBases(bases, d.rememberedProviderHost(profile.source), profile.apiPath)
+	page, err := d.maccmsAPIRequestWithBases(ctx, profile, values, slim)
+	if err == nil || len(slim) >= len(bases) || ctx.Err() != nil {
+		return page, err
+	}
+	rest := make([]string, 0, len(bases))
+	inSlim := map[string]bool{}
+	for _, base := range slim {
+		inSlim[base] = true
+	}
+	for _, base := range bases {
+		if !inSlim[base] {
+			rest = append(rest, base)
+		}
+	}
+	return d.maccmsAPIRequestWithBases(ctx, profile, values, rest)
+}
+
 // maccmsAPIRequestWithBases 在给定线路顺序上对冲竞速（首条优先）。
 func (d *Downloader) maccmsAPIRequestWithBases(ctx context.Context, profile maccmsAPIProfile, values url.Values, bases []string) (maccmsAPIPage, error) {
 	if len(bases) == 0 {
@@ -1027,12 +1100,13 @@ func (d *Downloader) maccmsAPIRequestWithBases(ctx context.Context, profile macc
 		case result := <-results:
 			finished++
 			if result.err == nil {
-				// 反代模板的 host 是公共反代域名，不能记成站源线路（记住后会
-				// 拼成 `<反代host>/api.php/...` 这种无效地址）。
-				if !isMaccmsAPIProxyTemplate(result.base) {
-					if parsed, parseErr := url.Parse(result.base); parseErr == nil && parsed.Host != "" {
-						d.rememberProviderHost(profile.source, parsed.Scheme+"://"+parsed.Host)
-					}
+				// 胜出线路记住排首（含反代模板原文）：下次首屏直接打
+				// 上次通的线。模板只在 maccms 候选构造里原样保留，
+				// 媒体 rehost 读取点已加模板守卫，不会拼成无效地址。
+				if isMaccmsAPIProxyTemplate(result.base) {
+					d.rememberProviderHost(profile.source, result.base)
+				} else if parsed, parseErr := url.Parse(result.base); parseErr == nil && parsed.Host != "" {
+					d.rememberProviderHost(profile.source, parsed.Scheme+"://"+parsed.Host)
 				}
 				d.stashMaccmsClasses(profile, result.page.Class)
 				return result.page, nil
@@ -1211,11 +1285,12 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 	hasMore := false
 	for attempt := 0; attempt < 5; attempt++ {
 		current := page + attempt
-		// 目录/搜索用 ac=list：不带 vod_play_url 与简介，单页体积
-		// 约为 ac=detail 的 1/3（2026-12 实测 13KB vs 38KB），
-		// 详情才用 ac=detail+ids。筛选参数 t/h/wd 都向站方查询。
+		// 首屏轻量：ac=list 带封面的站首屏走 ac=list（无简介/分集，
+		// 体积约 detail 的 1/3，详情再补）；ac=list 无封面的站保留
+		// ac=detail 保封面。搜索与采集恒 ac=detail。
+		firstScreen := page == 1 && query == "" && !catalogDumpNoDiskWrite()
 		ac := "list"
-		if profile.detailCatalog {
+		if profile.detailCatalog && !(firstScreen && profile.listCatalog) {
 			ac = "detail"
 		}
 		values := url.Values{"ac": {ac}, "pg": {strconv.Itoa(current)}}
@@ -1242,7 +1317,13 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 		if query != "" {
 			values.Set("wd", query)
 		}
-		payload, err := d.maccmsAPIRequest(ctx, profile, values)
+		var payload maccmsAPIPage
+		var err error
+		if firstScreen {
+			payload, err = d.maccmsAPIFirstScreenRequest(ctx, profile, values)
+		} else {
+			payload, err = d.maccmsAPIRequest(ctx, profile, values)
+		}
 		if err != nil {
 			if len(items) > 0 {
 				break
@@ -1485,10 +1566,10 @@ func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAP
 			case result.err == nil && len(result.ids) > 0:
 				ids = result.ids
 				winningBase = result.base
-				if !isMaccmsAPIProxyTemplate(result.base) {
-					if parsed, parseErr := url.Parse(result.base); parseErr == nil && parsed.Host != "" {
-						d.rememberProviderHost(profile.source, parsed.Scheme+"://"+parsed.Host)
-					}
+				if isMaccmsAPIProxyTemplate(result.base) {
+					d.rememberProviderHost(profile.source, result.base)
+				} else if parsed, parseErr := url.Parse(result.base); parseErr == nil && parsed.Host != "" {
+					d.rememberProviderHost(profile.source, parsed.Scheme+"://"+parsed.Host)
 				}
 			case result.err == nil:
 				sawEmpty = true

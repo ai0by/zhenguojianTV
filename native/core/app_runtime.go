@@ -178,6 +178,7 @@ type nativeInput struct {
 
 type nativeCatalogResult struct {
 	Items       []nativeDrama `json:"items"`
+	Total       int           `json:"total,omitempty"`
 	HasMore     bool          `json:"hasMore"`
 	Page        int           `json:"page"`
 	Warning     string        `json:"warning,omitempty"`
@@ -227,6 +228,7 @@ type nativeEngine struct {
 	hongguoCatalog   *hongguoCatalogState
 	recommendations  map[string]nativeRecommendationState
 	catalogSaveError error
+	catalogIndex     map[string]catalogIndexEntry
 	sourceSaveError  error
 	covers           *nativeCoverCache
 	// 播放分片的磁盘缓存（0.8.12），引擎级持有：设置页要在**没播过任何东西**
@@ -651,11 +653,13 @@ func nativeDispatch(input nativeInput) (any, error) {
 		// 剧集快照索引摘要（0.8.20）：只读 index.json，给「同步远程数据源」
 		// 按钮显示远端数据的同步时间与规模，不下载任何站源文件。
 		return engine.nativeCatalogSnapshotInfo(ctx)
+	case "stage":
+		return engine.nativeStage(input.Source), nil
 	case "cached":
 		if !validNativeCategory(canonicalProviderSource(input.Source), input.Category) {
 			return nil, errors.New("内容分类无效")
 		}
-		return engine.nativeCached(nativeCatalogKey(input.Source, input.Category, input.Sort)), nil
+		return engine.nativeCachedPage(nativeCatalogKey(input.Source, input.Category, input.Sort), input.Page), nil
 	case "categories":
 		items, err := engine.nativeCategoriesFull(ctx, input.Source, input.Force, input.AllCategories)
 		return map[string]any{"items": items}, err
@@ -754,23 +758,30 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 	query := strings.TrimSpace(input.Query)
 	if query == "" {
 		if retried, err := engine.retryCatalogSave(); retried {
-			cached := engine.nativeCached(cacheKey)
+			cached := engine.nativeCachedPage(cacheKey, page)
 			if err != nil || len(cached.Items) > 0 {
 				return cached, nil
 			}
-		}
-	}
-	if query == "" && page == 1 && !input.Force {
-		if cached := engine.nativeCached(cacheKey); cached.Fresh {
-			return cached, nil
 		}
 	}
 	// 全站分片缓存本地优先：已下载分片目录/搜索/筛选吃缓存，
 	// 同时后台刷新远程合并；本地无数据（未下载该分类）回落在线。
 	if !input.Force && isShardCacheSource(source) && engine.shardLocalFirstEnabled(source) {
 		if local, ok := engine.localShardCatalog(source, category, query, sort, page); ok {
-			engine.maybeBackgroundRefreshCatalog(source)
+			engine.maybeBackgroundRefreshCatalog(input)
 			return local, nil
+		}
+	}
+	// 缓存先行后台刷（统一全源）：第 1 页有本地缓存立即返回，
+	// 不新鲜触发后台刷新合并，不阻塞首屏等网络；无缓存才在线。
+	// 采集（catalogdump）必须逐页在线，不吃缓存先行。
+	if query == "" && page == 1 && !input.Force && !catalogDumpNoDiskWrite() {
+		if cached := engine.nativeCachedPage(cacheKey, page); len(cached.Items) > 0 {
+			if !cached.Fresh {
+				engine.maybeBackgroundRefreshCatalog(input)
+				cached.Warning = ""
+			}
+			return cached, nil
 		}
 	}
 	d := engine.downloader

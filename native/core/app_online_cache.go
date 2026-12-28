@@ -175,7 +175,7 @@ func (engine *nativeEngine) localCachedFallback(source, category, sort, query st
 	}
 	cached.Fresh = false
 	cached.Warning = "网络请求失败，已显示本地缓存"
-	return cached, true
+	return pageCatalogResult(cached, page), true
 }
 
 func boundedItemMatchesCategory(source, category string, item nativeDrama) bool {

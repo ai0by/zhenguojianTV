@@ -49,21 +49,30 @@ var shardRefreshMu sync.Mutex
 var shardRefreshAt = map[string]time.Time{}
 
 // maybeBackgroundRefreshCatalog 后台刷新远程目录第 1 页合并进缓存，
-// 每源 30 分钟至多一轮；失败静默，缓存照旧可用。
-func (engine *nativeEngine) maybeBackgroundRefreshCatalog(source string) {
+// 每桶（源+分类+排序）30 分钟至多一轮，失败 5 分钟后可重试；
+// 失败静默，缓存照旧可用。统一全源：分片源与普通缓存源共用。
+func (engine *nativeEngine) maybeBackgroundRefreshCatalog(input nativeInput) {
+	key := nativeCatalogKey(canonicalProviderSource(input.Source), input.Category, normalizeCatalogSort(input.Sort))
 	shardRefreshMu.Lock()
-	if time.Since(shardRefreshAt[source]) < 30*time.Minute {
+	if time.Since(shardRefreshAt[key]) < 30*time.Minute {
 		shardRefreshMu.Unlock()
 		return
 	}
-	shardRefreshAt[source] = time.Now()
+	shardRefreshAt[key] = time.Now()
 	shardRefreshMu.Unlock()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		_, _ = engine.nativeCatalogOnce(ctx, nativeInput{
-			Action: "catalog", Source: source, Page: 1, Force: true,
-		})
+		refresh := input
+		refresh.Action = "catalog"
+		refresh.Page = 1
+		refresh.Query = ""
+		refresh.Force = true
+		if _, err := engine.nativeCatalog(ctx, refresh); err != nil {
+			shardRefreshMu.Lock()
+			shardRefreshAt[key] = time.Now().Add(-25 * time.Minute)
+			shardRefreshMu.Unlock()
+		}
 	}()
 }
 
@@ -170,7 +179,7 @@ func (engine *nativeEngine) localShardCatalog(source, category, query, sortName 
 		end = len(filtered)
 	}
 	return nativeCatalogResult{
-		Items: filtered[start:end], Page: page,
+		Items: filtered[start:end], Total: len(filtered), Page: page,
 		HasMore: end < len(filtered), Fresh: true,
 		LocalSearch: query != "",
 	}, true

@@ -371,9 +371,12 @@ abstract class AppRepository {
     String source, {
     String category = '',
     String sort = '',
+    int page = 1,
   });
+  Future<StageData> stage(String source) async => const StageData();
   Future<String> cover(Drama drama, {bool force = false});
   void invalidateCovers({Set<String> keepSources = const {}}) {}
+  void cancelCover(Drama drama) {}
   Future<DramaDetail> detail(Drama drama);
 
   /// 详情页点刷新：绕过详情缓存真问站源。默认实现退回 detail，
@@ -386,8 +389,11 @@ abstract class AppRepository {
 }
 
 class _CoverQueueEntry {
-  _CoverQueueEntry(this.generation);
+  _CoverQueueEntry(this.generation, this.key, {this.priority = false});
   final int generation;
+  final String key;
+  final bool priority;
+  bool cancelled = false;
   final completer = Completer<void>();
 }
 
@@ -410,13 +416,12 @@ class NativeRepository extends AppRepository {
   // 配合放宽到 8 路，排队超时从 25s 放宽到 45s，缩短整屏封面的收敛时间。
   static const _coverConcurrency = 8;
   static const _coverQueueTimeout = Duration(seconds: 45);
-  static const _coverNegativeTTL = Duration(seconds: 45);
   static const _coverPathCacheLimitPerSource = 800;
   int _coverActive = 0;
   int _coverGeneration = 0;
   final _coverQueue = <_CoverQueueEntry>[];
   final _coverInFlight = <String, Future<String>>{};
-  final _coverFailures = <String, DateTime>{};
+  final _coverWaiters = <String, int>{};
   final _coverPaths = <String, Map<String, String>>{};
 
   @override
@@ -439,7 +444,28 @@ class NativeRepository extends AppRepository {
     );
   }
 
-  Future<void> _acquireCoverSlot(int generation) {
+  @override
+  void cancelCover(Drama drama) {
+    final key =
+        '${access?.profileEpoch}|${drama.source}|${drama.id}|${drama.cover}';
+    final waiters = (_coverWaiters[key] ?? 1) - 1;
+    if (waiters > 0) {
+      _coverWaiters[key] = waiters;
+      return;
+    }
+    _coverWaiters.remove(key);
+    for (final entry in _coverQueue.where((e) => e.key == key)) {
+      entry.cancelled = true;
+      if (!entry.completer.isCompleted) {
+        entry.completer.completeError(
+          AppFailure('海报请求已取消', code: 'cover_stale'),
+        );
+      }
+    }
+    _coverQueue.removeWhere((e) => e.key == key);
+  }
+
+  Future<void> _acquireCoverSlot(int generation, String key, {bool priority = false}) {
     if (generation != _coverGeneration) {
       return Future<void>.error(
         AppFailure('海报请求已取消', code: 'cover_stale'),
@@ -449,7 +475,7 @@ class NativeRepository extends AppRepository {
       _coverActive++;
       return Future<void>.value();
     }
-    final entry = _CoverQueueEntry(generation);
+    final entry = _CoverQueueEntry(generation, key, priority: priority);
     _coverQueue.add(entry);
     return entry.completer.future.timeout(
       _coverQueueTimeout,
@@ -462,9 +488,11 @@ class NativeRepository extends AppRepository {
 
   void _releaseCoverSlot() {
     while (_coverQueue.isNotEmpty) {
-      // FIFO：LIFO 会让先排队的封面被滚动新图不断插队直至排队超时，
-      // 表现为一屏里总有几张不加载。按入队顺序放行。
-      final next = _coverQueue.removeAt(0);
+      // 手动/force（可见区重试）优先，其余 FIFO 防滚动插队饿死。
+      var index = _coverQueue.indexWhere((e) => e.priority && !e.cancelled);
+      if (index < 0) index = 0;
+      final next = _coverQueue.removeAt(index);
+      if (next.cancelled) continue;
       if (next.completer.isCompleted) continue;
       if (next.generation != _coverGeneration) {
         next.completer.completeError(
@@ -1168,14 +1196,20 @@ class NativeRepository extends AppRepository {
     String source, {
     String category = '',
     String sort = '',
+    int page = 1,
   }) async => CatalogPage.fromJson(
     await _call({
       'action': 'cached',
       'source': source,
       'category': category,
       'sort': sort,
+      'page': page,
     }),
   );
+
+  @override
+  Future<StageData> stage(String source) async =>
+      StageData.fromJson(await _call({'action': 'stage', 'source': source}));
 
   @override
   Future<CatalogSnapshotSyncResult> syncCatalogSnapshot({
@@ -1222,19 +1256,13 @@ class NativeRepository extends AppRepository {
         '${access?.profileEpoch}|${drama.source}|${drama.id}|${drama.cover}';
     final generation = _coverGeneration;
     final flightKey = '$generation|$key';
+    _coverWaiters[key] = (_coverWaiters[key] ?? 0) + 1;
     final pending = _coverInFlight[flightKey];
     if (pending != null) return pending;
     if (!force) {
       _authorize(drama.source);
       final remembered = _rememberedCoverPath(drama.source, key);
       if (remembered != null) return Future<String>.value(remembered);
-      final failedAt = _coverFailures[key];
-      if (failedAt != null &&
-          DateTime.now().difference(failedAt) < _coverNegativeTTL) {
-        return Future<String>.error(
-          AppFailure('海报暂不可用', code: 'cover_negative'),
-        );
-      }
     }
     final request = _coverRequest(
       drama,
@@ -1259,7 +1287,7 @@ class NativeRepository extends AppRepository {
     required bool force,
     required int generation,
   }) async {
-    await _acquireCoverSlot(generation);
+    await _acquireCoverSlot(generation, key, priority: force);
     try {
       if (generation != _coverGeneration) {
         throw AppFailure('海报请求已取消', code: 'cover_stale');
@@ -1273,7 +1301,6 @@ class NativeRepository extends AppRepository {
       final file = result['path'] as String? ?? '';
       if (file.isEmpty) throw AppFailure('海报暂不可用');
       if (result['heic'] != true) {
-        _coverFailures.remove(key);
         _rememberCoverPath(drama.source, key, file);
         return file;
       }
@@ -1284,17 +1311,9 @@ class NativeRepository extends AppRepository {
       );
       _authorize(drama.source);
       if (epoch != access?.profileEpoch) throw AppFailure('用户已切换，请重新操作');
-      _coverFailures.remove(key);
       _rememberCoverPath(drama.source, key, converted);
       return converted;
     } catch (error) {
-      final code = error is AppFailure ? error.code : '';
-      if (code != 'cover_stale' && code != 'cover_queue_timeout') {
-        _coverFailures[key] = DateTime.now();
-        if (_coverFailures.length > 2000) {
-          _coverFailures.remove(_coverFailures.keys.first);
-        }
-      }
       rethrow;
     } finally {
       _releaseCoverSlot();

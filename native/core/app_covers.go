@@ -7,6 +7,7 @@ import (
 	"crypto/cipher"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,12 +24,14 @@ import (
 const nativeCoverMaxBytes = 20 << 20
 const nativeCoverCacheBytes = 128 << 20
 const nativeCoverCacheEntries = 1500
+const nativeCoverShardCacheEntries = 6000
+const nativeCoverShardCacheBytes = 256 << 20
 const nativeCoverCacheGlobalBytes = 768 << 20
 const nativeCoverTTL = 30 * 24 * time.Hour
 const nativeCoverNegativeTTL = 45 * time.Second
 
-var nativeCoverChainBudget = 12 * time.Second
-var nativeCoverChainAttempt = 3 * time.Second
+var nativeCoverChainBudget = 18 * time.Second
+var nativeCoverChainAttempt = 6 * time.Second
 
 type nativeCoverHTTPError struct{ status int }
 
@@ -75,6 +78,12 @@ type nativeCoverCall struct {
 	finished bool
 }
 
+type nativeCoverPreferred struct {
+	Origin       string    `json:"origin"`
+	Failures     int       `json:"failures"`
+	BlockedUntil time.Time `json:"blockedUntil,omitempty"`
+}
+
 type nativeCoverCache struct {
 	directory   string
 	downloader  *Downloader
@@ -89,7 +98,7 @@ type nativeCoverCache struct {
 	counts      map[string]int
 	generations map[string]int64
 	failures    map[string]time.Time
-	preferred   map[string]string
+	preferred   map[string]nativeCoverPreferred
 	limit       int64
 	entryLimit  int
 	globalLimit int64
@@ -132,10 +141,13 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		slots: make(chan struct{}, 12), limit: nativeCoverCacheBytes,
 		entryLimit: nativeCoverCacheEntries, globalLimit: nativeCoverCacheGlobalBytes,
 		sizes: map[string]int64{}, counts: map[string]int{}, generations: map[string]int64{},
-		failures: map[string]time.Time{}, preferred: map[string]string{},
+		failures: map[string]time.Time{}, preferred: map[string]nativeCoverPreferred{},
 		repairSlots: make(chan struct{}, 3), repairs: map[string]*nativeCoverRepair{},
 	}
 	_ = os.RemoveAll(filepath.Join(directory, "covers-v1"))
+	if data, err := os.ReadFile(filepath.Join(cache.directory, "preferred.json")); err == nil {
+		_ = json.Unmarshal(data, &cache.preferred)
+	}
 	buckets, _ := os.ReadDir(cache.directory)
 	for _, bucket := range buckets {
 		if !bucket.IsDir() {
@@ -271,6 +283,55 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 	}
 }
 
+func nativeCoverOrigin(address string) string {
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	return strings.ToLower(parsed.Scheme) + "://" + strings.ToLower(parsed.Host)
+}
+
+func (cache *nativeCoverCache) savePreferred() {
+	cache.mu.Lock()
+	data, err := json.Marshal(cache.preferred)
+	cache.mu.Unlock()
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(cache.directory, 0o755)
+	_ = writeNativeCacheFile(filepath.Join(cache.directory, "preferred.json"), data)
+}
+
+func (cache *nativeCoverCache) noteCoverOrigin(source, address string, success bool) {
+	origin := nativeCoverOrigin(address)
+	if origin == "" {
+		return
+	}
+	cache.mu.Lock()
+	current := cache.preferred[source]
+	changed := false
+	if success {
+		if current.Origin != origin || current.Failures != 0 || !current.BlockedUntil.IsZero() {
+			cache.preferred[source] = nativeCoverPreferred{Origin: origin}
+			changed = true
+		}
+	} else if current.Origin == origin {
+		current.Failures++
+		if current.Failures >= 3 {
+			current.BlockedUntil = time.Now().Add(5 * time.Minute)
+			current.Failures = 0
+		}
+		cache.preferred[source] = current
+		changed = true
+	}
+	cache.mu.Unlock()
+	if changed {
+		cache.savePreferred()
+	}
+}
+
+// orderedCoverAddresses：preferred 完整 origin（协议+域名）排首且未熔断时
+// 只试前 3 个候选、单跳预算给足；熔断中的 preferred 降到链尾。
 func (cache *nativeCoverCache) orderedCoverAddresses(source, raw string) []string {
 	addresses := coverDownloadAddresses(source, raw)
 	if len(addresses) < 2 {
@@ -279,21 +340,54 @@ func (cache *nativeCoverCache) orderedCoverAddresses(source, raw string) []strin
 	cache.mu.Lock()
 	preferred := cache.preferred[source]
 	cache.mu.Unlock()
-	if preferred == "" {
+	if preferred.Origin == "" {
 		return addresses
 	}
-	for index, address := range addresses {
-		if parsed, err := url.Parse(address); err == nil && strings.EqualFold(parsed.Hostname(), preferred) {
-			if index == 0 {
-				return addresses
-			}
-			ordered := []string{address}
-			ordered = append(ordered, addresses[:index]...)
-			ordered = append(ordered, addresses[index+1:]...)
-			return ordered
+	index := -1
+	for i, address := range addresses {
+		if nativeCoverOrigin(address) == preferred.Origin {
+			index = i
+			break
 		}
 	}
-	return addresses
+	if index < 0 {
+		return addresses
+	}
+	ordered := append([]string(nil), addresses...)
+	hit := ordered[index]
+	ordered = append(ordered[:index], ordered[index+1:]...)
+	if time.Now().Before(preferred.BlockedUntil) {
+		return append(ordered, hit)
+	}
+	ordered = append([]string{hit}, ordered...)
+	if len(ordered) > 3 {
+		ordered = ordered[:3]
+	}
+	return ordered
+}
+
+type nativeCoverAttempt struct {
+	address string
+	referer string
+}
+
+func nativeCoverAttempts(addresses []string, referer string) []nativeCoverAttempt {
+	attempts := make([]nativeCoverAttempt, 0, len(addresses)+1)
+	for _, address := range addresses {
+		attempts = append(attempts, nativeCoverAttempt{address, referer})
+	}
+	if len(addresses) == 1 {
+		if parsed, err := url.Parse(addresses[0]); err == nil {
+			alt := *parsed
+			if alt.Scheme == "https" {
+				alt.Scheme = "http"
+			} else {
+				alt.Scheme = "https"
+			}
+			attempts = append(attempts, nativeCoverAttempt{alt.String(), referer})
+		}
+	}
+	return attempts
 }
 
 func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, generation int64, key string, drama nativeDrama, referer, fallback string, call *nativeCoverCall) {
@@ -304,29 +398,14 @@ func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, ge
 	case cache.slots <- struct{}{}:
 		queueCancel()
 		addresses := cache.orderedCoverAddresses(source, drama.Cover)
-		attempts := addresses
-		if len(attempts) == 1 {
-			attempts = []string{addresses[0], addresses[0]}
-		}
-		// 单候选两次尝试共享 15s 总预算，避免慢图占槽 24s 把整屏
-		// 队列拖到超时；多候选回退链总预算 12s、单跳 3s，保证能
-		// 走到第 4 个候选。同域名仅协议不同的链（厂长 https→http）
-		// 单跳放宽到 6s，大图慢加载不被误杀。
+		attempts := nativeCoverAttempts(addresses, referer)
 		budget := nativeCoverChainBudget
 		if len(addresses) == 1 {
-			budget = 15 * time.Second
-		}
-		attemptTimeout := nativeCoverChainAttempt
-		if len(addresses) == 2 {
-			first, firstErr := url.Parse(addresses[0])
-			second, secondErr := url.Parse(addresses[1])
-			if firstErr == nil && secondErr == nil &&
-				strings.EqualFold(first.Hostname(), second.Hostname()) {
-				attemptTimeout = 6 * time.Second
-			}
+			budget = 20 * time.Second
 		}
 		deadline := time.Now().Add(budget)
-		for attempt, address := range attempts {
+		for attempt := 0; attempt < len(attempts); attempt++ {
+			current := attempts[attempt]
 			remaining := time.Until(deadline)
 			if remaining <= 0 {
 				err = context.DeadlineExceeded
@@ -334,25 +413,29 @@ func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, ge
 			}
 			timeout := min(12*time.Second, remaining)
 			if len(addresses) > 1 {
-				timeout = min(attemptTimeout, remaining)
+				timeout = min(nativeCoverChainAttempt, remaining)
 			}
 			ctx, cancel := context.WithTimeout(fetchCtx, timeout)
-			data, err = cache.download(ctx, address, referer)
+			data, err = cache.download(ctx, current.address, current.referer)
 			cancel()
 			if err == nil {
-				if len(addresses) > 1 {
-					if parsed, parseErr := url.Parse(address); parseErr == nil && parsed.Hostname() != "" {
-						cache.mu.Lock()
-						cache.preferred[source] = strings.ToLower(parsed.Hostname())
-						cache.mu.Unlock()
-					}
-				}
+				cache.noteCoverOrigin(source, current.address, true)
 				break
 			}
 			if fetchCtx.Err() != nil {
 				break
 			}
-			if len(addresses) == 1 && !nativeCoverTransient(err) {
+			cache.noteCoverOrigin(source, current.address, false)
+			var httpErr nativeCoverHTTPError
+			if errors.As(err, &httpErr) && httpErr.status == http.StatusForbidden {
+				if origin := nativeCoverOrigin(current.address); origin != "" && current.referer != origin+"/" {
+					attempts = append(attempts[:attempt+1:attempt+1],
+						append([]nativeCoverAttempt{{current.address, origin + "/"}}, attempts[attempt+1:]...)...)
+					continue
+				}
+			}
+			if len(addresses) == 1 && errors.As(err, &httpErr) &&
+				httpErr.status != http.StatusForbidden && httpErr.status < 500 {
 				break
 			}
 			if attempt == 0 && len(addresses) == 1 {
@@ -536,7 +619,11 @@ func (cache *nativeCoverCache) removeEntry(key string) {
 }
 
 func (cache *nativeCoverCache) prune(keep, source string) {
-	if cache.sizes[source] <= cache.limit && cache.counts[source] <= cache.entryLimit {
+	limit, entryLimit := cache.limit, cache.entryLimit
+	if isShardCacheSource(source) {
+		limit, entryLimit = nativeCoverShardCacheBytes, nativeCoverShardCacheEntries
+	}
+	if cache.sizes[source] <= limit && cache.counts[source] <= entryLimit {
 		return
 	}
 	keys := make([]string, 0, cache.counts[source])
@@ -547,7 +634,7 @@ func (cache *nativeCoverCache) prune(keep, source string) {
 	}
 	sort.Slice(keys, func(i, j int) bool { return cache.entries[keys[i]].usedAt.Before(cache.entries[keys[j]].usedAt) })
 	for _, key := range keys {
-		if cache.sizes[source] <= cache.limit && cache.counts[source] <= cache.entryLimit {
+		if cache.sizes[source] <= limit && cache.counts[source] <= entryLimit {
 			break
 		}
 		cache.removeEntry(key)

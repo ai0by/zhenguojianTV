@@ -297,8 +297,17 @@ func TestNativeCatalogCacheFreshnessPagingAndRefresh(t *testing.T) {
 	if engine.nativeCached(sourceHuangguoAI).Fresh {
 		t.Fatal("expired catalog is marked fresh")
 	}
-	if _, err := engine.nativeCatalog(context.Background(), nativeInput{Source: sourceHuangguoAI, Page: 1}); err != nil || calls.Load() != perFetch*4 {
-		t.Fatal("expired catalog was not updated", err, calls.Load())
+	// 缓存先行后台刷：过期缓存立即返回，后台刷新随后更新。
+	expired, err := engine.nativeCatalog(context.Background(), nativeInput{Source: sourceHuangguoAI, Page: 1})
+	if err != nil || len(expired.Items) == 0 || expired.Fresh {
+		t.Fatal("expired catalog should return cache first", err, expired)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for calls.Load() != perFetch*4 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if calls.Load() != perFetch*4 {
+		t.Fatal("expired catalog was not background-refreshed", calls.Load())
 	}
 }
 
@@ -319,7 +328,7 @@ func TestNativeCatalogCacheMigratesAndKeepsHongguoCursorItems(t *testing.T) {
 	engine.catalogStates[sourceHongguo] = nativeCatalogState{Page: 4, HasMore: true}
 	result := nativeCatalogResult{Items: []nativeDrama{{ID: "hongguo:102", Title: "新的合成记录"}}, Page: 1, HasMore: true}
 	engine.saveCatalogCache(sourceHongguo, &result)
-	if result.Page != 4 || len(result.Items) != 2 || result.Items[0].ID != "hongguo:102" || result.Items[1].ID != old.ID {
+	if result.Page != 4 || len(result.Items) != 1 || result.Total != 2 || result.Items[0].ID != "hongguo:102" || len(engine.nativeCached(sourceHongguo).Items) != 2 {
 		t.Fatal("refresh lost catalog items preceding the saved feed cursor", result)
 	}
 	restarted, err := newNativeEngine(directory)

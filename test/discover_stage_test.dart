@@ -62,6 +62,7 @@ class StageRepository extends FixtureRepository {
     String source, {
     String category = '',
     String sort = '',
+    int page = 1,
   }) async =>
       CatalogPage([
         for (final id in _categories)
@@ -121,6 +122,7 @@ class LocalOnlyRepository extends StageRepository {
     String source, {
     String category = '',
     String sort = '',
+    int page = 1,
   }) async {
     final base = await super.cached(source, category: category);
     return CatalogPage([

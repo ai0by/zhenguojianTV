@@ -31,9 +31,9 @@ func TestSenlinCatalogIncludesAllCategories(t *testing.T) {
 		if request.URL.Path != "/api.php/provide/vod/" {
 			t.Fatalf("意外请求 %s", request.URL.Path)
 		}
-		if request.URL.Query().Get("ac") != "detail" ||
+		if request.URL.Query().Get("ac") != "list" ||
 			request.URL.Query().Get("pagesize") != "100" {
-			t.Errorf("目录参数错误（应 ac=detail+pagesize=100）: %s", request.URL.RawQuery)
+			t.Errorf("首屏目录参数错误（应 ac=list 轻量+pagesize=100）: %s", request.URL.RawQuery)
 		}
 		return sourceFixtureResponse(request, http.StatusOK, senlinPageFixture), nil
 	})
@@ -1189,7 +1189,9 @@ func TestMaccmsBigSourcesPageSizeDetailAndSnapshot(t *testing.T) {
 		}
 	}
 
-	// 森林目录：ac=detail+pagesize=100，单集地址与简介保留在目录行。
+	// 森林采集目录：ac=detail+pagesize=100，单集地址与简介保留在目录行
+	//（首屏 ac=list 轻量只对 App，采集恒 detail）。
+	t.Setenv("DUANJU_CATALOG_DUMP", "1")
 	downloader := senlinFixture(t, []string{"https://api.senlin.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
 		query := request.URL.Query()
 		if query.Get("ac") != "detail" || query.Get("pagesize") != "100" {
