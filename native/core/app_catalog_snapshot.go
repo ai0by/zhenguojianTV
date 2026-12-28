@@ -375,7 +375,7 @@ func CatalogSnapshotSources() []string {
 		sourceAI2048,
 		source91DJ,
 		sourceRelang,
-		// 厂长/155/奶香香按森林原则在线目录+在线筛选+有界LRU缓存，不进快照；
+		// 厂长按森林原则在线目录+在线筛选+有界LRU缓存，不进快照；
 		// 黑桃进快照采集缓存。
 		sourceHeitao,
 		// 魔都动漫/魔都里番/Giri动漫（2026-12 用户要求）：进远端采集，
@@ -388,13 +388,15 @@ func CatalogSnapshotSources() []string {
 		// 91麻豆约 2 万条估算约 10MB，进远端采集，
 		// 快照供冷启动剧库、离线回退与播放量榜全库口径。
 		source91MD,
-		// 森林/桃花/鲨鱼大库三源进远端采集：pagesize=100 +
+		// 森林/桃花/鲨鱼/155/奶香香大库源进远端采集：pagesize=100 +
 		// ac=detail 目录行带分集地址与简介（storeEpisodeURLs），
 		// catalogdump 全量时自动放宽翻页上限并分类并发枚举；
 		// 在线筛选仍走接口参数，快照供冷启动/离线兜底/本地搜索池。
 		sourceSenlin,
 		sourceTaohua,
 		sourceShayu,
+		source155,
+		sourceNaixx,
 		sourceGiri,
 	}
 	sources := make([]string, 0, len(candidates))

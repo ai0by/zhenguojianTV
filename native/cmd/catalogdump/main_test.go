@@ -176,7 +176,7 @@ func TestCatalogPagePaceOnlyFor51(t *testing.T) {
 
 func TestEffectivePagesBigSources(t *testing.T) {
 	// 大库三源全量（开分类枚举）+ pages 为默认值 6/2000 ⇒ 放宽 4000。
-	for _, source := range []string{"senlin", "taohua", "shayu"} {
+	for _, source := range []string{"senlin", "taohua", "shayu", "zy155", "naixx"} {
 		if effectivePages(source, 6, true) != 4000 ||
 			effectivePages(source, 2000, true) != 4000 {
 			t.Fatalf("%s 全量应放宽到 4000 页", source)

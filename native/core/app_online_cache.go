@@ -67,7 +67,7 @@ func (engine *nativeEngine) pruneLocalCatalogCacheLocked() bool {
 // 每轮判定没灌满反复重下。分类桶仍封顶，简介截断仍生效。
 func snapshotBaseBucketExempt(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceAI2048, sourceHeitao, sourceModu, sourceModuR18, source91MD, sourceGiri, sourceSenlin, sourceTaohua, sourceShayu:
+	case sourceAI2048, sourceHeitao, sourceModu, sourceModuR18, source91MD, sourceGiri, sourceSenlin, sourceTaohua, sourceShayu, source155, sourceNaixx:
 		return true
 	}
 	return false

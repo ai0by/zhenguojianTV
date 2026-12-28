@@ -228,13 +228,15 @@ func main() {
 // 所以这里对支持分类的源，主排序之后再按分类各翻一遍取并集。
 // 主排序串行，分类间按 -workers 并发（seen/items 加锁去重）。
 
-// bigCatalogSources 是 pagesize=100 的大库快照源（森林/桃花/鲨鱼）。
+// bigCatalogSources 是 pagesize=100 的大库快照源（森林/桃花/鲨鱼/155/奶香香）。
 // 全量主排序页数估算（2026-12-26）：鲨鱼 2965 页、桃花 1298 页、
 // 森林约 2700 页；分类枚举每类页数不超过主排序量级。
 var bigCatalogSources = map[string]bool{
 	"senlin": true,
 	"taohua": true,
 	"shayu":  true,
+	"zy155":  true,
+	"naixx":  true,
 }
 
 // effectivePages 大库源全量采集时自动放宽翻页上限：CI 全量传

@@ -1169,7 +1169,7 @@ func TestMaccmsBigSourcesPageSizeDetailAndSnapshot(t *testing.T) {
 			t.Fatalf("%s 应 pagesize=100+ac=detail+带分集: %+v", source, profile)
 		}
 	}
-	for _, source := range []string{source155, sourceNaixx, sourceChangzhang,
+	for _, source := range []string{sourceChangzhang,
 		sourceHeitao, sourceModu, sourceModuR18} {
 		profile, _ := maccmsAPIProfileFor(source)
 		if profile.catalogPageSize != 0 {
@@ -1183,7 +1183,7 @@ func TestMaccmsBigSourcesPageSizeDetailAndSnapshot(t *testing.T) {
 	for _, source := range CatalogSnapshotSources() {
 		snapshot[source] = true
 	}
-	for _, source := range []string{sourceSenlin, sourceTaohua, sourceShayu} {
+	for _, source := range []string{sourceSenlin, sourceTaohua, sourceShayu, source155, sourceNaixx} {
 		if !snapshot[source] {
 			t.Fatalf("%s 应注册进 CatalogSnapshotSources", source)
 		}

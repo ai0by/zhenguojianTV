@@ -380,7 +380,7 @@ void main() {
   // updater 负责。菜单分类 + 关键词搜索仍走在线接口，搜索结果不混
   // 本地条目（这三站都有在线搜索能力）。
   test('senlin filtering is local-first after shard caching', () async {
-    for (final id in ['senlin', 'taohua', 'shayu']) {
+    for (final id in ['senlin', 'taohua', 'shayu', 'zy155', 'naixx']) {
       expect(onlineFilterSources, isNot(contains(id)), reason: '$id 本地优先');
     }
     final repository = CategoryRepository();

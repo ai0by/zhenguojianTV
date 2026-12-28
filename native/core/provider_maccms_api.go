@@ -505,6 +505,9 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 			"https://www.155zy10.com",
 		},
 		searchNoType: true, timeFilter: true, yearFilter: true,
+		// 进大库分片快照：ac=detail 目录行带分集地址与简介，
+		// pagesize=100 压全量采集页数（同森林/桃花/鲨鱼形态）。
+		detailCatalog: true, storeEpisodeURLs: true, catalogPageSize: 100,
 	},
 	sourceNaixx: {
 		source: sourceNaixx, name: "奶香香", siteBase: "https://naixxzy.com",
@@ -530,6 +533,8 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		},
 		detailCatalog: true,
 		searchSuggest: true, timeFilter: true, yearFilter: true,
+		// 进大库分片快照：目录行带分集地址与简介，pagesize=100。
+		storeEpisodeURLs: true, catalogPageSize: 100,
 	},
 	sourceChangzhang: {
 		source: sourceChangzhang, name: "厂长资源", siteBase: "https://www.changzhang.tv",

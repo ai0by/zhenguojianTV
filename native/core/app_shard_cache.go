@@ -9,14 +9,14 @@ import (
 	"time"
 )
 
-// 全站分片缓存本地优先（2026-12-26 用户定版）：森林/桃花/鲨鱼大站
+// 全站分片缓存本地优先（2026-12-26 用户定版）：森林/桃花/鲨鱼/155/奶香香大站
 // 快照分片下载进本地剧库后，目录/搜索/筛选先吃缓存，点列表同时后台
 // 刷新远程第 1 页合并进缓存（不阻塞 UI）；未下载分片的分类本地无数据
 // 时回落在线。Force（下拉刷新）始终在线。
 
 func isShardCacheSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceSenlin, sourceTaohua, sourceShayu:
+	case sourceSenlin, sourceTaohua, sourceShayu, source155, sourceNaixx:
 		return true
 	}
 	return false
