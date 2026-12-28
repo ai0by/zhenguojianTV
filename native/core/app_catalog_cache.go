@@ -78,7 +78,7 @@ func (engine *nativeEngine) loadCatalogCache() {
 		return
 	}
 	var disk nativeCatalogDisk
-	if json.Unmarshal(body, &disk) == nil && (disk.Version == 2 || disk.Version == 3) {
+	if json.Unmarshal(body, &disk) == nil && (disk.Version == 2 || disk.Version == 3 || disk.Version == 4) {
 		if disk.Catalogs != nil {
 			engine.catalogs = disk.Catalogs
 			for _, items := range engine.catalogs {
@@ -91,6 +91,15 @@ func (engine *nativeEngine) loadCatalogCache() {
 			engine.catalogStates = disk.States
 		}
 		engine.categoryOptions = disk.Categories
+		if disk.Version < 4 && engine.categoryOptions != nil {
+			// v4 起 MacCMS 源分类改为从接口 class 动态获取：旧版缓存的是
+			// 静态白名单列表，清掉让升级后首次进入重新拉全量分类。
+			for source := range engine.categoryOptions {
+				if _, found := maccmsAPIProfileFor(source); found {
+					delete(engine.categoryOptions, source)
+				}
+			}
+		}
 		engine.recommendations = make(map[string]nativeRecommendationState)
 		for genre, state := range disk.Recommendations {
 			if genre == state.Query.Genre && state.Query.validate() == nil && state.Page > 0 {
@@ -337,7 +346,7 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 func (engine *nativeEngine) writeCatalogDiskLocked() error {
 	engine.pruneLocalCatalogCacheLocked()
 	engine.catalogDiskWrites.Add(1)
-	body, err := json.Marshal(nativeCatalogDisk{Version: 3, Catalogs: engine.catalogs, States: engine.catalogStates, Categories: engine.categoryOptions, HongguoApp: engine.hongguoCatalog, Recommendations: engine.recommendations})
+	body, err := json.Marshal(nativeCatalogDisk{Version: 4, Catalogs: engine.catalogs, States: engine.catalogStates, Categories: engine.categoryOptions, HongguoApp: engine.hongguoCatalog, Recommendations: engine.recommendations})
 	if err == nil && int64(len(body)) > nativeCatalogMaxBytes {
 		err = &nativeCatalogLimitError{size: int64(len(body))}
 	}

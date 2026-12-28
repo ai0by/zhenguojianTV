@@ -37,6 +37,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import source_mirrors_crypto
+
 ROOT = Path(__file__).resolve().parent.parent
 MIRRORS = ROOT / "config" / "source_mirrors.json"
 USER_AGENT = (
@@ -194,8 +196,14 @@ def structure_report(html: str) -> dict:
 
 
 def load_sources() -> dict:
-    document = json.loads(MIRRORS.read_text(encoding="utf-8"))
-    return document.get("sources", {})
+    # 0.9.4 之后 config/source_mirrors.json 是 AES-256-GCM 加密文档，
+    # 需要 cryptography（见 scripts/source_mirrors_crypto.py）。
+    try:
+        return source_mirrors_crypto.load_sources(MIRRORS)
+    except ImportError as error:
+        raise SystemExit(
+            "缺少 cryptography 依赖：先执行 python3 -m pip install cryptography"
+        ) from error
 
 
 def probe_source(source: str, origins: list, include_candidates: bool, opener=None) -> dict:

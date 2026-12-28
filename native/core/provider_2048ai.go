@@ -125,19 +125,9 @@ func validAI2048Category(category string) bool {
 func ai2048VideoCategoryAllowed(id int) bool {
 	return validAI2048Category("v:" + strconv.Itoa(id))
 }
-func ai2048TitleAllowed(title string) bool {
-	lower := strings.ToLower(title)
-	for _, word := range adultTitleDeny {
-		if strings.Contains(lower, strings.ToLower(word)) {
-			return false
-		}
-	}
-	return true
-}
+
+// ai2048RowAllowed 只保留视频分类合法性校验，标题过滤已全部去掉。
 func ai2048RowAllowed(row ai2048Drama, kind string) bool {
-	if !ai2048TitleAllowed(row.Title) {
-		return false
-	}
 	if kind == "v" {
 		return ai2048VideoCategoryAllowed(row.CategoryID)
 	}
@@ -535,7 +525,7 @@ func (d *Downloader) fetchAI2048CatalogPageSort(ctx context.Context, page int, c
 		merged = append(merged, datedDrama{ai2048DramaFromRow(row, "v"), row.PublishedAt})
 	}
 	for _, row := range dramaPayload.Items {
-		if row.ID <= 0 || strings.TrimSpace(row.Title) == "" || !ai2048TitleAllowed(row.Title) {
+		if row.ID <= 0 || strings.TrimSpace(row.Title) == "" {
 			continue
 		}
 		merged = append(merged, datedDrama{ai2048DramaFromRow(row, "d"), row.PublishedAt})
@@ -661,9 +651,6 @@ func (d *Downloader) fetchAI2048DramaDetail(ctx context.Context, numericID strin
 	}
 	if payload.ID <= 0 || strconv.FormatInt(payload.ID, 10) != numericID {
 		return Drama{}, nil, errors.New("2048AI 详情与请求剧集不符")
-	}
-	if !ai2048TitleAllowed(payload.Title) {
-		return Drama{}, nil, errContentExcluded
 	}
 	if len(payload.Episodes) == 0 || len(payload.Episodes) > 10000 {
 		return Drama{}, nil, errors.New("2048AI 分集目录格式无效")

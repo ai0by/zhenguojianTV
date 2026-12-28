@@ -254,7 +254,7 @@ func TestProviderBaseCandidatesKeepsLiveAndProxyAheadOfStaleRemote(t *testing.T)
 }
 
 func TestParseProviderMirrorDocumentRevision(t *testing.T) {
-	_, _, revision := parseProviderMirrorDocument([]byte(`{"version":1,"revision":202612261738,"ttlSeconds":3600,"sources":{"91md":["http://www.9191md.me"]}}`))
+	_, _, revision := parseProviderMirrorDocument([]byte(encryptProviderMirrorFixture(t, `{"revision":202612261738,"ttlSeconds":3600,"sources":{"91md":["http://www.9191md.me"]}}`)))
 	if revision != 202612261738 {
 		t.Fatalf("revision = %d", revision)
 	}

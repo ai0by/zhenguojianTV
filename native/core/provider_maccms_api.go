@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,14 +16,13 @@ import (
 // 通用 MacCMS JSON 采集 provider（2026-12）：走标准
 // api.php/provide/vod 接口（ac=list/detail、t 分类、pg 分页、
 // wd 搜索、ids 详情），与 provider_maccms.go 抓前端 HTML 是两条路。
-// 参数化站源 id / 名称 / 接口候选 / 允许分类集，厂长、ikun 等
-// 同类采集站后续只需加一份 profile。
+// 参数化站源 id / 名称 / 接口候选，厂长、ikun 等同类采集站后续只需加一份 profile。
+// 分类菜单直接取接口 class 全量（含父子分类），不再在各站源维护静态分类白名单；
+// 目录/搜索/详情不再按分类或标题过滤。
 //
 // 森林资源（senlin）：纯成人向，黑洞默认不展示；总量约 26.9 万条，
 // 与桃花/鲨鱼同为大库快照源，采集走 pagesize=100 + ac=detail
 // （目录行带分集地址与简介进快照，见 profile 的 catalogPageSize）。
-// 名称暗示未成年 / 非自愿的分类在 profile 层明确排除：不出现在
-// 筛选面板，目录与搜索结果按分类 id 后过滤，详情也拒绝。
 const (
 	sourceSenlin     = "senlin"
 	source155        = "zy155"
@@ -43,19 +41,16 @@ const (
 )
 
 type maccmsAPIProfile struct {
-	source     string
-	name       string
-	siteBase   string
-	apiPath    string
-	builtins   []string
-	categories []nativeCategory
+	source   string
+	name     string
+	siteBase string
+	apiPath  string
+	builtins []string
 	// defaultTypeID：目录/搜索未选分类时向站方查询的父分类；留空表示
 	// 全部类型（厂长 2026-12 起 43 个分类全接，不再钉死短剧 t=5）。
 	defaultTypeID string
 	// detailCatalog：ac=list 不带封面的站（厂长/奶香香）目录走 ac=detail。
 	detailCatalog bool
-	// titleDeny：保留分类内仍混入的违规标题词，目录/搜索/详情全挡。
-	titleDeny []string
 	// searchSuggest：wd 搜索被站方禁用（奶香香），改走 suggest 接口。
 	searchSuggest bool
 	// searchNoType：wd+t 返回空（155），分类内搜索只能全局搜后本地过滤。
@@ -67,9 +62,6 @@ type maccmsAPIProfile struct {
 	// 能力声明构造复合编码，native 只按 flag 门控并下发参数。
 	yearFilter  bool
 	isendFilter bool
-	// mergeAllCategories：「全部」不带 t 会混入未收录大类（魔都全站含
-	// 电影/连续剧/伦理/里番），改为逐个允许分类同页查询后按更新时间合并。
-	mergeAllCategories bool
 	// hideScore / hideHits：站方字段是合成/随机假值时不下发，避免
 	// 界面把假评分/假播放量当真数据展示（91麻豆评分近均匀整数、
 	// 鲨鱼 hits/score 均为 1-1000 种子随机，2026-12-26 实测）。
@@ -91,121 +83,6 @@ type maccmsAPIProfile struct {
 	// 0 表示不带参数走站方默认（其余站不变：部分站 pagesize 过大异常；
 	// 搜索原有固定 100 的行为保留，见 fetchMaccmsAPICatalogPage）。
 	catalogPageSize int
-}
-
-func (p maccmsAPIProfile) titleAllowed(title string) bool {
-	lower := strings.ToLower(title)
-	for _, word := range p.titleDeny {
-		if word != "" && strings.Contains(lower, strings.ToLower(word)) {
-			return false
-		}
-	}
-	return true
-}
-
-func (p maccmsAPIProfile) allowedCategory(id int) bool {
-	for _, entry := range p.categories {
-		if entry.ID == strconv.Itoa(id) {
-			return true
-		}
-	}
-	return false
-}
-
-var senlinCategories = []nativeCategory{
-	{ID: "20", Name: "精品推荐"},
-	{ID: "22", Name: "国产色情"},
-	{ID: "23", Name: "主播直播"},
-	{ID: "24", Name: "亚洲无码"},
-	{ID: "25", Name: "亚洲有码"},
-	{ID: "26", Name: "中文字幕"},
-	{ID: "27", Name: "巨乳美乳"},
-	{ID: "28", Name: "人妻熟女"},
-	{ID: "30", Name: "欧美精品"},
-	{ID: "32", Name: "伦理三级"},
-	{ID: "33", Name: "成人动漫"},
-	{ID: "35", Name: "制服丝袜"},
-	{ID: "36", Name: "口交颜射"},
-	{ID: "37", Name: "日本精品"},
-	{ID: "38", Name: "Cosplay"},
-	{ID: "39", Name: "素人自拍"},
-	{ID: "40", Name: "台湾辣妹"},
-	{ID: "41", Name: "韩国御姐"},
-	{ID: "42", Name: "唯美港姐"},
-	{ID: "43", Name: "东南亚AV"},
-	{ID: "45", Name: "剧情介绍"},
-	{ID: "46", Name: "多人多P"},
-	{ID: "49", Name: "野外露出"},
-	{ID: "50", Name: "古装扮演"},
-	{ID: "51", Name: "女优系列"},
-	{ID: "53", Name: "风情旗袍"},
-	{ID: "54", Name: "兽耳系列"},
-	{ID: "55", Name: "瑜伽裤"},
-	{ID: "56", Name: "闷骚护士"},
-	{ID: "57", Name: "过膝袜"},
-	{ID: "59", Name: "传媒出品"},
-	{ID: "60", Name: "女同性恋"},
-	{ID: "61", Name: "男同性恋"},
-	{ID: "63", Name: "恋腿狂魔"},
-}
-
-var zy155Categories = []nativeCategory{
-	{ID: "38", Name: "女优明星"}, {ID: "6", Name: "中文字幕"},
-	{ID: "1", Name: "无码专区"}, {ID: "15", Name: "美乳巨乳"},
-	{ID: "8", Name: "欧美系列"}, {ID: "3", Name: "制服诱惑"},
-	{ID: "11", Name: "熟女人妻"}, {ID: "14", Name: "多人群交"},
-	{ID: "2", Name: "麻豆传媒"}, {ID: "13", Name: "女同性爱"},
-	{ID: "40", Name: "AV解说"}, {ID: "39", Name: "SM调教"},
-	{ID: "4", Name: "三级伦理"}, {ID: "37", Name: "欧美无码"},
-}
-
-var naixxCategories = []nativeCategory{
-	{ID: "29", Name: "中文字幕"}, {ID: "28", Name: "日韩无码"},
-	{ID: "33", Name: "女优明星"}, {ID: "30", Name: "AV解说"},
-	{ID: "26", Name: "传媒剧情"}, {ID: "25", Name: "抖阴短片"},
-	{ID: "20", Name: "国产自拍"}, {ID: "21", Name: "主播诱惑"},
-	{ID: "27", Name: "日韩主播"}, {ID: "40", Name: "VR视角"},
-	{ID: "39", Name: "女同性恋"}, {ID: "34", Name: "欧美激情"},
-	{ID: "36", Name: "三级伦理"},
-}
-
-// 厂长资源（2026-12 实测 ac=list 返回全部 43 个分类：6 个父类 +
-// 37 个子类）。父类 t= 直接可筛且总量大（电影 5.2 万、连续剧 2.5 万、
-// 短剧 3.4 万…），原先只登记短剧 8 个子类，导致首页只剩短剧。
-var changzhangCategories = []nativeCategory{
-	{ID: "1", Name: "电影片"},
-	{ID: "101", Name: "动作片"}, {ID: "102", Name: "喜剧片"}, {ID: "103", Name: "科幻片"},
-	{ID: "104", Name: "恐怖片"}, {ID: "105", Name: "爱情片"}, {ID: "106", Name: "剧情片"},
-	{ID: "107", Name: "战争片"}, {ID: "6", Name: "纪录片"}, {ID: "108", Name: "动画片"},
-	{ID: "109", Name: "伦理片"},
-	{ID: "2", Name: "连续剧"},
-	{ID: "201", Name: "国产剧"}, {ID: "202", Name: "欧美剧"}, {ID: "203", Name: "香港剧"},
-	{ID: "204", Name: "韩国剧"}, {ID: "205", Name: "台湾剧"}, {ID: "206", Name: "日本剧"},
-	{ID: "207", Name: "海外剧"}, {ID: "208", Name: "泰国剧"},
-	{ID: "4", Name: "动漫片"},
-	{ID: "401", Name: "国产动漫"}, {ID: "402", Name: "日韩动漫"}, {ID: "403", Name: "欧美动漫"},
-	{ID: "404", Name: "港台动漫"}, {ID: "405", Name: "海外动漫"},
-	{ID: "3", Name: "综艺片"},
-	{ID: "301", Name: "大陆综艺"}, {ID: "302", Name: "港台综艺"}, {ID: "303", Name: "日韩综艺"},
-	{ID: "304", Name: "欧美综艺"},
-	{ID: "8", Name: "体育"},
-	{ID: "801", Name: "足球"}, {ID: "802", Name: "篮球"},
-	{ID: "5", Name: "短剧"},
-	{ID: "501", Name: "都市脑洞"}, {ID: "502", Name: "古装仙侠"}, {ID: "503", Name: "反转爽文"},
-	{ID: "504", Name: "重生民国"}, {ID: "505", Name: "穿越年代"}, {ID: "506", Name: "现代言情"},
-	{ID: "507", Name: "闪婚离婚"}, {ID: "508", Name: "女恋总裁"},
-}
-
-// changzhangParentTypes：厂长父分类 → 子分类集合（2026-12 ac=list 实测）。
-// 按父类 t= 筛选时站方返回的条目 Category 仍是子分类名（type_name），
-// 本地缓存兜底匹配需要知道归属；不能按 id 前缀猜——纪录片 id 是 6 而不是 106。
-var changzhangParentTypes = map[string]map[string]bool{
-	"1": {"101": true, "102": true, "103": true, "104": true, "105": true, "106": true, "107": true, "6": true, "108": true, "109": true},
-	"2": {"201": true, "202": true, "203": true, "204": true, "205": true, "206": true, "207": true, "208": true},
-	"4": {"401": true, "402": true, "403": true, "404": true, "405": true},
-	"3": {"301": true, "302": true, "303": true, "304": true},
-	"8": {"801": true, "802": true},
-	"5": {"501": true, "502": true, "503": true, "504": true, "505": true, "506": true, "507": true, "508": true},
 }
 
 // rewriteMaccmsAPIMediaHost 走通用域名改写表（provider_domain_rewrites.go，
@@ -577,113 +454,6 @@ func expandCompactPlayURL(raw string) string {
 // 本地 PlayURL 兜底与缓存回落必须识别它，不能放行。
 var errContentExcluded = errors.New("该内容不在本站源收录范围内")
 
-var adultTitleDeny = []string{"萝莉", "未成年", "幼女", "学生", "校园", "校服", "JK", "强奸", "迷奸", "下药", "偷拍", "偷窥", "流出", "黑料", "换脸", "乱伦", "母子", "父女", "网曝", "网爆", "探花"}
-
-var heitaoCategories = []nativeCategory{
-	{ID: "11", Name: "情感爱恋"},
-	{ID: "12", Name: "职场权色"},
-	{ID: "13", Name: "家庭纠葛"},
-	{ID: "14", Name: "逆袭打脸"},
-	{ID: "15", Name: "群芳后宫"},
-	{ID: "16", Name: "年代风月"},
-	{ID: "17", Name: "都市其他"},
-	{ID: "21", Name: "宫廷权谋"},
-	{ID: "22", Name: "武侠江湖"},
-	{ID: "23", Name: "古装言情"},
-	{ID: "24", Name: "后宫争宠"},
-	{ID: "25", Name: "古装其他"},
-	{ID: "31", Name: "宗门情仇"},
-	{ID: "32", Name: "双修升级"},
-	{ID: "33", Name: "系统逆袭"},
-	{ID: "34", Name: "仙侠其他"},
-	{ID: "41", Name: "未来科幻"},
-	{ID: "42", Name: "游戏副本"},
-	{ID: "43", Name: "异能超能"},
-	{ID: "44", Name: "身体奇谭"},
-	{ID: "45", Name: "末世求生"},
-	{ID: "46", Name: "科幻其他"},
-	{ID: "51", Name: "都市怪谈"},
-	{ID: "52", Name: "鬼艳志怪"},
-	{ID: "53", Name: "悬疑反转"},
-	{ID: "54", Name: "灵异其他"},
-	{ID: "61", Name: "综合脑洞"},
-	{ID: "62", Name: "未分类型"},
-	{ID: "65", Name: "耽美"},
-}
-
-// 桃花资源（2026-12-26 实测总量 159326）：除边界排除类外全接。
-// 纳入：国产精品6/华语AV7/欧美9/禁漫10/日本无码25/日本有码26/
-// 主播网红27/日本素人28/AI短剧29，合计约 12.97 万。
-// 排除：黑料吃瓜8（流出/黑料）、学生22（未成年暗示）、乱伦23、
-// 探花24（偷拍性质），目录/搜索/详情/播放兜底全挡+标题过滤。
-var taohuaCategories = []nativeCategory{
-	{ID: "6", Name: "国产精品"},
-	{ID: "27", Name: "主播网红"},
-	{ID: "7", Name: "华语AV"},
-	{ID: "25", Name: "日本无码"},
-	{ID: "26", Name: "日本有码"},
-	{ID: "9", Name: "欧美"},
-	{ID: "10", Name: "禁漫"},
-	{ID: "28", Name: "日本素人"},
-	{ID: "29", Name: "AI短剧"},
-}
-
-// 91麻豆（2026-12-26 实测总量 42,806）：只接国产传媒厂牌 14 类
-// 合计 20,836。排除海角社区8/成人头条9/杏吧原创21/91视频25
-// （混杂聚合）、PsychoPorn26（名称暗示极端题材）、萝莉社29
-// （未成年暗示）。无效 t 被站方忽略返回全站，目录/搜索/详情
-// 必须按行 type_id 白名单硬校验（通用逻辑已覆盖）。
-var md91Categories = []nativeCategory{
-	{ID: "1", Name: "麻豆视频"},
-	{ID: "23", Name: "mini传媒"},
-	{ID: "10", Name: "乌鸦传媒"},
-	{ID: "27", Name: "糖心Vlog"},
-	{ID: "24", Name: "大象传媒"},
-	{ID: "6", Name: "星空传媒"},
-	{ID: "7", Name: "精东影业"},
-	{ID: "4", Name: "蜜桃传媒"},
-	{ID: "3", Name: "天美传媒"},
-	{ID: "2", Name: "91制片厂"},
-	{ID: "30", Name: "性视界"},
-	{ID: "5", Name: "皇家华人"},
-	{ID: "20", Name: "兔子先生"},
-	{ID: "22", Name: "玩偶姐姐"},
-}
-
-// 鲨鱼资源（2026-12-26 实测总量 296,403）：分类表无边界排除类名，
-// 接非空 15 类合计 296,382；隐藏类 t=6/7 共 21 条不在分类表、
-// type_name 为空，靠白名单挡。空的 7 个艺人类不进菜单，日后上量
-// 再补。hits/score 为种子随机假值，不展示不排行。
-var shayuCategories = []nativeCategory{
-	{ID: "1", Name: "国产情色"},
-	{ID: "2", Name: "日本无码"},
-	{ID: "22", Name: "成人动漫"},
-	{ID: "23", Name: "欧美情色"},
-	{ID: "26", Name: "邻家人妻"},
-	{ID: "3", Name: "AV明星"},
-	{ID: "21", Name: "网红主播"},
-	{ID: "25", Name: "长腿丝袜"},
-	{ID: "20", Name: "中文字幕"},
-	{ID: "31", Name: "精品推荐"},
-	{ID: "27", Name: "韩国伦理"},
-	{ID: "24", Name: "国模私拍"},
-	{ID: "28", Name: "香港伦理"},
-	{ID: "35", Name: "AV明星1"},
-	{ID: "34", Name: "大桥未久"},
-}
-
-var moduCategories = []nativeCategory{
-	{ID: "1", Name: "国产动漫"},
-	{ID: "2", Name: "日韩动漫"},
-	{ID: "3", Name: "欧美动漫"},
-	{ID: "4", Name: "港台动漫"},
-	{ID: "5", Name: "动漫电影"},
-}
-
-var moduR18Categories = []nativeCategory{
-	{ID: "6", Name: "里番动漫"},
-}
-
 // 2026-12-26 用户大陆实测：https 三主机 SNI 连接重置，http 明文
 // www.mdzyapi.com 直连可通、封面/播放直连可通、反代详情可通。
 // http 直连排前、https 其次、反代兜底；与远程池保持一致。
@@ -711,8 +481,8 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 			"https://slapibf.com",
 			"https://beiyong.slapibf.com",
 		},
-		categories: senlinCategories, timeFilter: true, yearFilter: true,
-		searchNoType: true, titleDeny: adultTitleDeny,
+		timeFilter: true, yearFilter: true,
+		searchNoType: true,
 		// 进大库快照：ac=detail 目录行带 vod_play_url/vod_content，
 		// pagesize=100 把全量采集压到约 2700 页（主排序口径）。
 		detailCatalog: true, storeEpisodeURLs: true, catalogPageSize: 100,
@@ -734,8 +504,6 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 			"https://www.155zy6.com", "https://www.155zy7.com", "https://www.155zy8.com",
 			"https://www.155zy10.com",
 		},
-		categories:   zy155Categories,
-		titleDeny:    adultTitleDeny,
 		searchNoType: true, timeFilter: true, yearFilter: true,
 	},
 	sourceNaixx: {
@@ -760,8 +528,8 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 			"https://naixxzy27.com", "https://naixxzy28.com", "https://naixxzy29.com",
 			"https://naixxzy30.com",
 		},
-		categories: naixxCategories, detailCatalog: true,
-		titleDeny: adultTitleDeny, searchSuggest: true, timeFilter: true, yearFilter: true,
+		detailCatalog: true,
+		searchSuggest: true, timeFilter: true, yearFilter: true,
 	},
 	sourceChangzhang: {
 		source: sourceChangzhang, name: "厂长资源", siteBase: "https://www.changzhang.tv",
@@ -775,8 +543,8 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 			"https://www.changzhang.tv", "https://api.changzhang.tv", "https://changzhang.tv",
 			"https://www.changzhang.one", "https://changzhang.one",
 		},
-		categories: changzhangCategories, detailCatalog: true,
-		timeFilter: true, yearFilter: true, isendFilter: true,
+		detailCatalog: true,
+		timeFilter:    true, yearFilter: true, isendFilter: true,
 	},
 	sourceHeitao: {
 		source:   sourceHeitao,
@@ -785,21 +553,18 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		apiPath:  "/api.php/provide/vod/",
 		// 采集接口官方只公布 zy 一条；官网/ys 当前 API 404，官方永久
 		// 域名 heitaodj1-10.com 跳随机发布页（App 入口非采集接口），
-		// 全放池尾作域名轮换兜底。heitaodj.cloud 是无关仿站，已剔除。
+		// 2026-12-28 起按官方换址去掉编号域名，只留当前可用线路。
+		// heitaodj.cloud 是无关仿站，已剔除。
 		// 2026-12 实测换域：zy.djqiepian.app 直连 200（1483 条 / 75 页），
 		// 旧 zy.heitaodj.com 保留在后作兜底。
 		builtins: []string{
 			"https://zy.djqiepian.app",
 			"https://zy.heitaodj.com", "https://heitaodj.com", "https://www.heitaodj.com",
-			"https://ys.heitaodj.com", "https://heitaodj1.com", "https://heitaodj2.com",
-			"https://heitaodj3.com", "https://heitaodj4.com", "https://heitaodj5.com",
-			"https://heitaodj6.com", "https://heitaodj7.com", "https://heitaodj8.com",
-			"https://heitaodj9.com", "https://heitaodj10.com",
+			"https://ys.heitaodj.com",
 		},
-		categories: heitaoCategories,
 		// 目录走 ac=detail 才能拿到 vod_play_url 进快照（ac=list 不带）；
 		// 分集地址随快照下发，详情不依赖接口域名可达。
-		detailCatalog: true, storeEpisodeURLs: true, titleDeny: adultTitleDeny,
+		detailCatalog: true, storeEpisodeURLs: true,
 		timeFilter: true,
 	},
 	sourceModu: {
@@ -807,11 +572,9 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		apiPath: "/api.php/provide/vod/",
 		// 2026-12 实测三主机同后端、接口全 200（日韩 total=4533 一致）；
 		// ac=list 不带封面，目录走 ac=detail；h 时间参数实测有效。
-		// 只接普通动漫五类，里番 t=6 与伦理 t=39 等全站大类靠
-		// 白名单在目录/搜索/详情全挡，「全部」逐类合并避免混入。
-		builtins: moduBuiltins, categories: moduCategories,
+		// 普通动漫源：分类菜单直接取接口 class 列表，不再维护白名单。
+		builtins:      moduBuiltins,
 		detailCatalog: true, timeFilter: true, yearFilter: true, isendFilter: true,
-		mergeAllCategories: true,
 		// 进远端快照采集：目录行带全部分集地址，详情在线失败时本地兜底。
 		// 长番分集多，encodeMaccmsAPIPlayURL 对长列表做紧凑编码防快照超限。
 		storeEpisodeURLs: true,
@@ -819,12 +582,11 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 	sourceModuR18: {
 		source: sourceModuR18, name: "魔都里番", siteBase: "https://www.mdzyapi.com",
 		apiPath: "/api.php/provide/vod/",
-		// 与魔都动漫同接口，只接里番 t=6，黑洞默认隐藏；
-		// 「全部」钉死 t=6，标题边界词照成人源口径过滤。
-		builtins: moduBuiltins, categories: moduR18Categories,
+		// 「全部」钉死 t=6。
+		builtins:      moduBuiltins,
 		detailCatalog: true, timeFilter: true, yearFilter: true, isendFilter: true,
-		defaultTypeID: "6",
-		titleDeny:     adultTitleDeny, storeEpisodeURLs: true,
+		defaultTypeID:    "6",
+		storeEpisodeURLs: true,
 	},
 	sourceTaohua: {
 		source: sourceTaohua, name: "桃花资源", siteBase: "https://thzy.me",
@@ -837,7 +599,7 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// thjpg26/thjpg16.vip 探针 5/5 在前，https 直连优先、
 		// http 防 SNI 重置兜底，不默认加反代。
 		// ac=list 不带封面走 ac=detail；h 时间参数实测有效；搜索 wd
-		// 可用但会混入排除类，靠白名单过滤；「全部」逐类合并。
+		// 可用；「全部」单次请求，不再逐类合并，分类不设白名单。
 		builtins: []string{
 			"https://thzy.me", "https://thjpg25.cyou", "https://thjpg26.cyou",
 			"https://thjpg16.vip", "https://thzy1.me", "https://thjpg24.cyou",
@@ -847,9 +609,9 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 			"https://thjpg15.vip", "http://thzy.me", "http://thjpg25.cyou",
 			"http://thjpg26.cyou", "http://thjpg16.vip", "http://thzy1.me",
 		},
-		categories: taohuaCategories, detailCatalog: true,
-		timeFilter: true, yearFilter: true, isendFilter: true, mergeAllCategories: true,
-		titleDeny: adultTitleDeny, storeEpisodeURLs: true, catalogPageSize: 100,
+		detailCatalog: true,
+		timeFilter:    true, yearFilter: true, isendFilter: true,
+		storeEpisodeURLs: true, catalogPageSize: 100,
 	},
 	source91MD: {
 		source: source91MD, name: "91麻豆", siteBase: "http://www.9191md.me",
@@ -861,10 +623,10 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 兜底、裸域垫底；大陆顺序待用户实测后调整。
 		// ac=list 无封面/hits，目录走 ac=detail（30 条/页）；h 真、
 		// wd+t/h 真叠加；year 数据假、isend 数据假、by 全假，不声明。
-		// 「全部」直查+白名单过滤补翻页（白名单占 48.7%），不逐类合并。
+		// 「全部」直查补翻页，不逐类合并；分类不设白名单，标题边界词过滤。
 		// hits/day/week/month 单调为站方口径热度；score 合成不展示；
 		// remarks 为时长 mm:ss。单集直链无拼接广告。进远端快照
-		// （白名单 20,836 条估算约 10MB，未超单文件上限）。
+		// （约 2 万条估算约 10MB，未超单文件上限）。
 		// 2026-12-26 用户大陆实测：仅 www.9191md.me 通且网页/播放
 		// 很快。复核机制：网页与 API 同 host 同 http 明文（首页
 		// 1.4s、详情 API 0.64s 服务器口径），https 本身坏（连接
@@ -876,10 +638,10 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 			"https://pz.v88.qzz.io/?url={url}",
 			"http://9191md.me", "http://www.91cg.pw", "http://91md.me",
 		},
-		categories: md91Categories, detailCatalog: true,
-		timeFilter: true, titleDeny: adultTitleDeny, hideScore: true,
-		// pagesize=100 实测支持（171KB/0.81s 服务器口径）：「全部」白名单
-		// 只占约三成，默认 30/页要连翻 3 页才凑满首屏，慢线下直接超时。
+		detailCatalog: true,
+		timeFilter:    true, hideScore: true,
+		// pagesize=100 实测支持（171KB/0.81s 服务器口径）：默认 30/页
+		// 首屏要连翻 3 页才凑满，慢线下直接超时。
 		storeEpisodeURLs: true, catalogPageSize: 100,
 	},
 	sourceShayu: {
@@ -903,9 +665,8 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 			"http://shayuzy1.com", "http://www.shayuzy2.com",
 			"http://shayuapi.com", "http://www.shayuzy.com",
 		},
-		categories: shayuCategories,
-		timeFilter: true, titleDeny: adultTitleDeny,
-		hideScore: true, hideHits: true,
+		timeFilter: true,
+		hideScore:  true, hideHits: true,
 		searchNoType: true, searchNoTime: true,
 		detailCatalog: true, storeEpisodeURLs: true, catalogPageSize: 100,
 	},
@@ -1039,14 +800,53 @@ var senlinTimeCategories = []nativeCategory{
 	{ID: "h:720", Name: "近30天"},
 }
 
+type maccmsAPIClass struct {
+	TypeID   maccmsFlexInt `json:"type_id"`
+	TypePID  maccmsFlexInt `json:"type_pid"`
+	TypeName string        `json:"type_name"`
+}
+
 type maccmsAPIPage struct {
-	Code      maccmsFlexInt  `json:"code"`
-	Msg       string         `json:"msg"`
-	Page      maccmsFlexInt  `json:"page"`
-	PageCount maccmsFlexInt  `json:"pagecount"`
-	Limit     maccmsFlexInt  `json:"limit"`
-	Total     maccmsFlexInt  `json:"total"`
-	List      []maccmsAPIRow `json:"list"`
+	Code      maccmsFlexInt    `json:"code"`
+	Msg       string           `json:"msg"`
+	Page      maccmsFlexInt    `json:"page"`
+	PageCount maccmsFlexInt    `json:"pagecount"`
+	Limit     maccmsFlexInt    `json:"limit"`
+	Total     maccmsFlexInt    `json:"total"`
+	List      []maccmsAPIRow   `json:"list"`
+	Class     []maccmsAPIClass `json:"class"`
+}
+
+// fetchMaccmsAPICategories 从接口 ac=list 的 class 字段动态取全部分类
+// （父分类与子分类都保留，ParentID 记录 type_pid 供本地缓存父子匹配），
+// 不再在各站源 profile 里维护静态白名单。
+func (d *Downloader) fetchMaccmsAPICategories(ctx context.Context, profile maccmsAPIProfile) ([]nativeCategory, error) {
+	payload, err := d.maccmsAPIRequest(ctx, profile, url.Values{"ac": {"list"}, "pg": {"1"}})
+	if err != nil {
+		return nil, err
+	}
+	categories := make([]nativeCategory, 0, len(payload.Class))
+	seen := map[string]bool{}
+	for _, entry := range payload.Class {
+		if entry.TypeID <= 0 {
+			continue
+		}
+		id := strconv.FormatInt(int64(entry.TypeID), 10)
+		name := strings.TrimSpace(entry.TypeName)
+		if name == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		parent := ""
+		if entry.TypePID > 0 {
+			parent = strconv.FormatInt(int64(entry.TypePID), 10)
+		}
+		categories = append(categories, nativeCategory{ID: id, Name: name, ParentID: parent})
+	}
+	if len(categories) == 0 {
+		return nil, errors.New(profile.name + "暂未返回内容分类，请稍后重试")
+	}
+	return categories, nil
 }
 
 // maccmsAPIProxyPlaceholder：镜像地址里的反代模板占位符（`?url={url}`）。
@@ -1326,8 +1126,7 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 		return nil, false, errors.New(profile.name + "搜索关键词过长")
 	}
 	filter, valid := parseSenlinCategory(category)
-	if !valid || !profile.filterAllowed(filter) ||
-		(filter.typeID != "" && !profile.allowedCategory(mustAtoi(filter.typeID))) {
+	if !valid || !profile.filterAllowed(filter) {
 		return nil, false, errors.New(profile.name + "分类无效")
 	}
 	if query != "" && profile.searchSuggest {
@@ -1337,11 +1136,8 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 	if typeID == "" && profile.defaultTypeID != "" {
 		typeID = profile.defaultTypeID
 	}
-	if typeID == "" && query == "" && profile.mergeAllCategories {
-		return d.fetchMaccmsAPIMergedAllPage(ctx, profile, page, filter)
-	}
-	// 「全部」与搜索会混入被排除分类，过滤后可能整页为空；
-	// 向后多翻几页补齐，避免用户看到空列表误以为没数据。
+	// 「全部」直接单次请求（不带 t），不再逐分类并发合并，也不再按
+	// 分类/标题后过滤；选中分类或搜索按请求参数/本地匹配过滤。
 	var items []Drama
 	seen := map[maccmsFlexInt]bool{}
 	hasMore := false
@@ -1390,9 +1186,6 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 			if row.ID <= 0 || seen[row.ID] || strings.TrimSpace(row.Name) == "" {
 				continue
 			}
-			if !profile.allowedCategory(int(row.TypeID)) || !profile.titleAllowed(row.Name) {
-				continue
-			}
 			if query != "" && profile.searchNoType && filter.typeID != "" &&
 				strconv.Itoa(int(row.TypeID)) != filter.typeID {
 				continue
@@ -1414,70 +1207,6 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 	return items, hasMore, nil
 }
 
-// fetchMaccmsAPIMergedAllPage 魔都「全部」：逐个允许分类同页并行查询，
-// 合并去重后按 vod_time 倒序。任一分类失败不拖垮整页，全部失败才报错。
-func (d *Downloader) fetchMaccmsAPIMergedAllPage(ctx context.Context, profile maccmsAPIProfile, page int, filter maccmsCategoryFilter) ([]Drama, bool, error) {
-	type outcome struct {
-		payload maccmsAPIPage
-		err     error
-	}
-	results := make(chan outcome, len(profile.categories))
-	for _, category := range profile.categories {
-		go func(typeID string) {
-			values := url.Values{"ac": {"detail"}, "pg": {strconv.Itoa(page)}, "t": {typeID}}
-			if profile.catalogPageSize > 0 {
-				values.Set("pagesize", strconv.Itoa(profile.catalogPageSize))
-			}
-			if filter.hours != "" {
-				values.Set("h", filter.hours)
-			}
-			if filter.year != "" {
-				values.Set("year", filter.year)
-			}
-			if filter.isend != "" {
-				values.Set("isend", filter.isend)
-			}
-			payload, err := d.maccmsAPIRequest(ctx, profile, values)
-			results <- outcome{payload: payload, err: err}
-		}(category.ID)
-	}
-	var rows []maccmsAPIRow
-	seen := map[maccmsFlexInt]bool{}
-	hasMore := false
-	var lastErr error
-	succeeded := 0
-	for range profile.categories {
-		result := <-results
-		if result.err != nil {
-			lastErr = result.err
-			continue
-		}
-		succeeded++
-		if maccmsAPIHasMore(result.payload, page) {
-			hasMore = true
-		}
-		for _, row := range result.payload.List {
-			if row.ID <= 0 || seen[row.ID] || strings.TrimSpace(row.Name) == "" {
-				continue
-			}
-			if !profile.allowedCategory(int(row.TypeID)) || !profile.titleAllowed(row.Name) {
-				continue
-			}
-			seen[row.ID] = true
-			rows = append(rows, row)
-		}
-	}
-	if succeeded == 0 {
-		return nil, false, lastErr
-	}
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Time > rows[j].Time })
-	items := make([]Drama, 0, len(rows))
-	for _, row := range rows {
-		items = append(items, profile.dramaFromRow(row))
-	}
-	return items, hasMore, nil
-}
-
 // maccmsRowWithinHours 搜索本地时间过滤（鲨鱼 wd+h 叠加假）：
 // vod_time 解析不了的行不放行，避免假筛选混入窗口外结果。
 func maccmsRowWithinHours(raw, hours string) bool {
@@ -1492,11 +1221,6 @@ func maccmsRowWithinHours(raw, hours string) bool {
 		}
 	}
 	return false
-}
-
-func mustAtoi(value string) int {
-	number, _ := strconv.Atoi(strings.TrimSpace(value))
-	return number
 }
 
 // parseMaccmsAPIPlayURL 解析 vod_play_url：线路间 $$$ 分隔，
@@ -1566,9 +1290,6 @@ func (d *Downloader) fetchMaccmsAPIDetail(ctx context.Context, source, sourceID 
 	for _, row := range payload.List {
 		if strconv.FormatInt(int64(row.ID), 10) != sourceID {
 			continue
-		}
-		if !profile.allowedCategory(int(row.TypeID)) || !profile.titleAllowed(row.Name) {
-			return Drama{}, nil, errContentExcluded
 		}
 		chapters := parseMaccmsAPIPlayURL(row.PlayURL)
 		if len(chapters) == 0 {
@@ -1643,8 +1364,7 @@ func (d *Downloader) maccmsSuggestOnce(ctx context.Context, profile maccmsAPIPro
 }
 
 // fetchMaccmsAPISuggest：奶香香 wd 搜索被站方禁用（返回 err not serarch），
-// suggest 接口固定前 20 条且混入排除类，须批量 detail 后按白名单+
-// 标题词过滤。多线对冲竞速（含反代模板）：首线 2 秒没回并行顶下一线、
+// suggest 接口固定前 20 条且混入各类内容，须批量 detail 后返回。多线对冲竞速（含反代模板）：首线 2 秒没回并行顶下一线、
 // 一线明确失败/空结果立刻顶下一线，最多 4 路并发、只试池首 8 条；
 // 全部空结果才返回空，全部失败才报错。
 func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAPIProfile, query string, filter maccmsCategoryFilter) ([]Drama, bool, error) {
@@ -1730,9 +1450,6 @@ func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAP
 	}
 	var items []Drama
 	for _, row := range detail.List {
-		if !profile.allowedCategory(int(row.TypeID)) || !profile.titleAllowed(row.Name) {
-			continue
-		}
 		// suggest 接口不认 year/isend 参数：年份按详情行 vod_year
 		// 本地后过滤；isend 未开（profile.isendFilter=false，编码层
 		// 已拒绝 e 段），这里不处理。

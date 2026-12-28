@@ -1,12 +1,57 @@
 package core
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// encryptProviderMirrorFixture 用与线上相同的密钥把明文 JSON 封成 version=2
+// 加密文档，供各测试构造远程镜像配置（与 scripts/source_mirrors_crypto.py 同格式）。
+func encryptProviderMirrorFixture(t *testing.T, plain string) string {
+	t.Helper()
+	key := providerMirrorKey()
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		t.Fatalf("new cipher: %v", err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatalf("new gcm: %v", err)
+	}
+	digest := sha256.Sum256([]byte(plain))
+	nonce := digest[:aead.NonceSize()]
+	blob := append(append([]byte(nil), nonce...), aead.Seal(nil, nonce, []byte(plain), nil)...)
+	raw, err := json.Marshal(providerMirrorEnvelope{
+		Version:   providerMirrorDocumentVersion,
+		Algorithm: providerMirrorAlgorithm,
+		Data:      base64.StdEncoding.EncodeToString(blob),
+	})
+	if err != nil {
+		t.Fatalf("marshal envelope: %v", err)
+	}
+	return string(raw)
+}
+
+// readProviderMirrorConfigSources 读取并解密仓库里的远程镜像配置。
+func readProviderMirrorConfigSources(t *testing.T) map[string][]string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "source_mirrors.json"))
+	if err != nil {
+		t.Fatalf("读取 source_mirrors.json 失败: %v", err)
+	}
+	sources, _, _ := parseProviderMirrorDocument(data)
+	if len(sources) == 0 {
+		t.Fatalf("解析 source_mirrors.json 失败（必须是 version=2 加密文档）")
+	}
+	return sources
+}
 
 func TestProviderMirrorConfigUsesJsDelivr(t *testing.T) {
 	if !strings.HasPrefix(providerMirrorConfigURL, "https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@main/") {
@@ -103,14 +148,14 @@ func TestHuangguoAIAlternateMirrorsRecognized(t *testing.T) {
 		t.Fatalf("候选过少: %#v", candidates)
 	}
 	joined := strings.Join(candidates, " ")
-	for _, want := range []string{"f17d8.gcnvuvpqf.cc", "ebjztzjm.cc", "huangguoai.com"} {
+	for _, want := range []string{"91e8b.ynnaguvm.cc", "f17d8.gcnvuvpqf.cc", "ebjztzjm.cc", "huangguoai.com"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("候选里缺少 %s：%#v", want, candidates)
 		}
 	}
 	// 第一个候选必须是线路池里的第一条，否则 providerBaseURL 会把请求钉在
 	// 一个已经连不通的主机上（黄果AI 的播放入口不走竞速）。
-	if !strings.Contains(candidates[0], "f17d8.gcnvuvpqf.cc") {
+	if !strings.Contains(candidates[0], "91e8b.ynnaguvm.cc") {
 		t.Errorf("首个候选不是当前可用线路: %q", candidates[0])
 	}
 }
@@ -125,7 +170,7 @@ func TestHuangguoAIBaseFallbackAvoidsBlockedOfficialHost(t *testing.T) {
 	if strings.Contains(got, "huangguoai.com") {
 		t.Fatalf("兜底基址仍指向被污染的官方域名: %q", got)
 	}
-	if !strings.Contains(got, "gcnvuvpqf.cc") {
+	if !strings.Contains(got, "ynnaguvm.cc") {
 		t.Fatalf("兜底基址不是当前可用线路: %q", got)
 	}
 	if strings.Contains(got, "dfyywnzli.cc") {
@@ -137,16 +182,7 @@ func TestHuangguoAIBaseFallbackAvoidsBlockedOfficialHost(t *testing.T) {
 // 分发域。内置池与 config/source_mirrors.json 必须一致。
 // 0.9.4-rc.1：森林/155/奶香香按大陆实测重排远程池，内置池同步纳入校验。
 func TestHuangjuAnd51MirrorsMatchRemoteConfig(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "config", "source_mirrors.json"))
-	if err != nil {
-		t.Fatalf("读取 source_mirrors.json 失败: %v", err)
-	}
-	var doc struct {
-		Sources map[string][]string `json:"sources"`
-	}
-	if err := json.Unmarshal(data, &doc); err != nil {
-		t.Fatalf("解析 source_mirrors.json 失败: %v", err)
-	}
+	configuredSources := readProviderMirrorConfigSources(t)
 	senlinProfile, _ := maccmsAPIProfileFor(sourceSenlin)
 	zy155Profile, _ := maccmsAPIProfileFor(source155)
 	naixxProfile, _ := maccmsAPIProfileFor(sourceNaixx)
@@ -168,7 +204,7 @@ func TestHuangjuAnd51MirrorsMatchRemoteConfig(t *testing.T) {
 		sourceShayu:   shayuProfile.builtins,
 	}
 	for source, builtins := range checks {
-		configured := doc.Sources[source]
+		configured := configuredSources[source]
 		if len(configured) != len(builtins) {
 			t.Fatalf("%s 镜像数不一致: config=%d builtin=%d", source, len(configured), len(builtins))
 		}
@@ -189,17 +225,7 @@ func TestHuangjuAnd51MirrorsMatchRemoteConfig(t *testing.T) {
 func TestHuangguoAIMirrorsMatchRemoteConfig(t *testing.T) {
 	// 内置兜底池与 config/source_mirrors.json 必须一致：远端配置拉不到时靠内置池，
 	// 两边漂移会出现「改了一份另一份还是旧域名」的排查陷阱。
-	data, err := os.ReadFile(filepath.Join("..", "..", "config", "source_mirrors.json"))
-	if err != nil {
-		t.Fatalf("读取 source_mirrors.json 失败: %v", err)
-	}
-	var doc struct {
-		Sources map[string][]string `json:"sources"`
-	}
-	if err := json.Unmarshal(data, &doc); err != nil {
-		t.Fatalf("解析 source_mirrors.json 失败: %v", err)
-	}
-	configured := doc.Sources["huangguoai"]
+	configured := readProviderMirrorConfigSources(t)["huangguoai"]
 	if len(configured) != len(huangguoAIBaseMirrors) {
 		t.Fatalf("huangguoai 镜像数不一致: config=%d builtin=%d", len(configured), len(huangguoAIBaseMirrors))
 	}
@@ -236,17 +262,7 @@ func TestHuangdouMirrorsAvoidDeadDomains(t *testing.T) {
 	// 2026-12-17 直连 + 代理双测：以下 6 个黄豆镜像已无 DNS 记录（NXDOMAIN /
 	// 无 A 记录，阿里与腾讯 DoH 复核一致），必须从池子里清掉；兜底域名也不能
 	// 再指 tideember.cc。内置池与 config/source_mirrors.json 保持一致。
-	data, err := os.ReadFile(filepath.Join("..", "..", "config", "source_mirrors.json"))
-	if err != nil {
-		t.Fatalf("读取 source_mirrors.json 失败: %v", err)
-	}
-	var doc struct {
-		Sources map[string][]string `json:"sources"`
-	}
-	if err := json.Unmarshal(data, &doc); err != nil {
-		t.Fatalf("解析 source_mirrors.json 失败: %v", err)
-	}
-	configured := doc.Sources["huangdou"]
+	configured := readProviderMirrorConfigSources(t)["huangdou"]
 	if len(configured) != len(huangdouBaseMirrors) {
 		t.Fatalf("huangdou 镜像数不一致: config=%d builtin=%d", len(configured), len(huangdouBaseMirrors))
 	}
@@ -268,10 +284,10 @@ func TestHuangdouMirrorsAvoidDeadDomains(t *testing.T) {
 func TestParseProviderMirrorDocument(t *testing.T) {
 	// http origin 放行（魔都 http 直连），http 反代模板与带路径条目逐条跳过，
 	// 整份文档不因单条非法被拒。
-	body := []byte(`{"version":1,"ttlSeconds":3600,"sources":{"huangdou":["https://a.example","https://a.example/","http://direct.example","http://bad.example/?url={url}","https://b.example/path"]}}`)
-	sources, ttl, _ := parseProviderMirrorDocument(body)
-	if ttl <= 0 {
-		t.Fatal("expected ttl")
+	plain := `{"revision":1,"ttlSeconds":3600,"sources":{"huangdou":["https://a.example","https://a.example/","http://direct.example","http://bad.example/?url={url}","https://b.example/path"]}}`
+	sources, ttl, revision := parseProviderMirrorDocument([]byte(encryptProviderMirrorFixture(t, plain)))
+	if ttl <= 0 || revision != 1 {
+		t.Fatalf("expected ttl/revision, got ttl=%v revision=%d", ttl, revision)
 	}
 	got := sources["huangdou"]
 	if len(got) != 2 || got[0] != "https://a.example" || got[1] != "http://direct.example" {
@@ -283,5 +299,26 @@ func TestInvalidProviderMirrorDocumentFallsBack(t *testing.T) {
 	sources, _, _ := parseProviderMirrorDocument([]byte(`{"version":9,"sources":{"huangdou":["https://a.example"]}}`))
 	if sources != nil {
 		t.Fatalf("unexpected sources: %#v", sources)
+	}
+}
+
+func TestProviderMirrorDocumentRejectsLegacyPlaintext(t *testing.T) {
+	// 旧版明文（version=1）必须被拒绝：老客户端只认它，新客户端若也兼容，
+	// 「必须升级到最新版才能用远程站源」就形同虚设。
+	plain := []byte(`{"version":1,"revision":1,"ttlSeconds":3600,"sources":{"huangdou":["https://a.example"]}}`)
+	if sources, _, _ := parseProviderMirrorDocument(plain); sources != nil {
+		t.Fatalf("旧版明文不应被接受: %#v", sources)
+	}
+	// 加密文档被篡改/换密钥同样解不开。
+	encrypted := encryptProviderMirrorFixture(t, `{"revision":1,"ttlSeconds":3600,"sources":{"huangdou":["https://a.example"]}}`)
+	var envelope map[string]any
+	if err := json.Unmarshal([]byte(encrypted), &envelope); err != nil {
+		t.Fatalf("unmarshal envelope: %v", err)
+	}
+	data, _ := envelope["data"].(string)
+	envelope["data"] = "A" + data[1:]
+	tampered, _ := json.Marshal(envelope)
+	if sources, _, _ := parseProviderMirrorDocument(tampered); sources != nil {
+		t.Fatalf("篡改后的密文不应被接受: %#v", sources)
 	}
 }

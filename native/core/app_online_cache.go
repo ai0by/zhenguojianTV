@@ -154,6 +154,7 @@ func (engine *nativeEngine) localCachedFallback(source, category, sort, query st
 	}
 	if len(cached.Items) == 0 && scanFallback {
 		engine.mu.Lock()
+		categories := append([]nativeCategory{}, engine.categoryOptions[canonicalProviderSource(source)]...)
 		seen := map[string]bool{}
 		for key, bucket := range engine.catalogs {
 			base, _, _ := strings.Cut(key, "|")
@@ -161,7 +162,7 @@ func (engine *nativeEngine) localCachedFallback(source, category, sort, query st
 				continue
 			}
 			for _, item := range bucket {
-				if !seen[item.ID] && boundedItemMatchesCategory(source, category, item) {
+				if !seen[item.ID] && boundedItemMatchesCategoryWith(source, category, item, categories) {
 					seen[item.ID] = true
 					cached.Items = append(cached.Items, item)
 				}
@@ -178,6 +179,10 @@ func (engine *nativeEngine) localCachedFallback(source, category, sort, query st
 }
 
 func boundedItemMatchesCategory(source, category string, item nativeDrama) bool {
+	return boundedItemMatchesCategoryWith(source, category, item, nil)
+}
+
+func boundedItemMatchesCategoryWith(source, category string, item nativeDrama, categories []nativeCategory) bool {
 	switch canonicalProviderSource(source) {
 	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu:
 		filter, _ := parseSenlinCategory(category)
@@ -185,27 +190,18 @@ func boundedItemMatchesCategory(source, category string, item nativeDrama) bool 
 		if typeID == "" {
 			return true
 		}
-		profile, found := maccmsAPIProfileFor(source)
-		if !found {
-			return false
-		}
-		for _, entry := range profile.categories {
+		// 分类菜单来自接口 class 缓存（含父子关系），按 typeID 找到分类名；
+		// 按父分类筛选时，条目 Category 是子分类名，按 ParentID 归属匹配。
+		for _, entry := range categories {
 			if entry.ID != typeID {
 				continue
 			}
 			if item.Category == entry.Name {
 				return true
 			}
-			// 厂长登记了父分类（1 电影片 / 2 连续剧 …），按父类筛选时站方
-			// 返回的条目 Category 是子分类名（动作片 / 国产剧 …），按实测
-			// 父子归属表判断。
-			if canonicalProviderSource(source) == sourceChangzhang {
-				if children := changzhangParentTypes[typeID]; children != nil {
-					for _, child := range profile.categories {
-						if children[child.ID] && item.Category == child.Name {
-							return true
-						}
-					}
+			for _, child := range categories {
+				if child.ParentID == typeID && item.Category == child.Name {
+					return true
 				}
 			}
 			return false

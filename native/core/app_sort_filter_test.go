@@ -48,8 +48,9 @@ func TestMaccmsCompositeCategoryParseAndGating(t *testing.T) {
 		!validNativeCategory(sourceSenlin, "22+y:2025") {
 		t.Error("已开 flag 的站复合编码应放行")
 	}
-	if validNativeCategory(sourceModu, "6+y:2025") {
-		t.Error("魔都普通源里番分类仍应拒绝")
+	// 分类白名单已删除：魔都普通源里番分类编码同样有效。
+	if !validNativeCategory(sourceModu, "6+y:2025") {
+		t.Error("魔都普通源分类编码应有效")
 	}
 }
 
@@ -69,14 +70,14 @@ func TestMaccmsCompositeParamsDispatched(t *testing.T) {
 			t.Errorf("魔都复合参数缺 %s: %s", want, joined)
 		}
 	}
-	// 「全部」合并路径同样带 year/isend。
+	// 「全部」单次请求路径同样带 year/isend。
 	queries = nil
 	if _, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceModu, 1, "y:2025+e:1", ""); err != nil {
 		t.Fatal(err)
 	}
 	joined = strings.Join(queries, "&")
 	if !strings.Contains(joined, "year=2025") || !strings.Contains(joined, "isend=1") {
-		t.Errorf("魔都全部合并参数缺 year/isend: %s", joined)
+		t.Errorf("魔都全部路径参数缺 year/isend: %s", joined)
 	}
 	// 黑桃 y 段在 fetch 层也拒绝，不发请求。
 	queries = nil
@@ -148,6 +149,9 @@ func TestMaccmsYearIsendFallbackNotScanned(t *testing.T) {
 			sourceModu: {{ID: "modu:1", Source: sourceModu, Title: "示例番剧", Category: "日韩动漫"}},
 		},
 		catalogStates: map[string]nativeCatalogState{},
+		categoryOptions: map[string][]nativeCategory{
+			sourceModu: {{ID: "2", Name: "日韩动漫"}},
+		},
 	}
 	if _, found := engine.localCachedFallback(sourceModu, "2+y:2025", "", "", 1); found {
 		t.Fatal("带 y 的复合编码不应扫桶兜底")
@@ -215,7 +219,7 @@ func TestCatalogSortNormalizeEffectiveAndCacheKey(t *testing.T) {
 	}
 }
 
-func TestHuangjuStackedParamsAndBoundaryFilter(t *testing.T) {
+func TestHuangjuStackedParams(t *testing.T) {
 	var queries []string
 	body := `{"data":{"items":[
 	 {"id":"1","slug":"demo1","title":"示例甲","categories":[{"name":"都市"}]},
@@ -232,13 +236,13 @@ func TestHuangjuStackedParamsAndBoundaryFilter(t *testing.T) {
 	client.token = "test-token"
 	client.mu.Unlock()
 
-	// category + q + 显式 sort 三者叠加，行级边界过滤。
+	// category + q + 显式 sort 三者叠加，分类/标题均不再过滤。
 	items, _, err := downloader.fetchHuangjuCatalogPageSortBy(context.Background(), 1, "dushi", "示例", "heat")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || items[0].ID != "huangju:demo1-1" {
-		t.Fatalf("黄剧行级边界过滤错误: %+v", items)
+	if len(items) != 3 || items[0].ID != "huangju:demo1-1" || items[2].ID != "huangju:demo3-3" {
+		t.Fatalf("黄剧目录应保留全部条目: %+v", items)
 	}
 	joined := strings.Join(queries, "&")
 	for _, want := range []string{"category=dushi", "q=", "sort=hot"} {
@@ -262,19 +266,15 @@ func TestHuangjuStackedParamsAndBoundaryFilter(t *testing.T) {
 	if strings.Contains(joined, "sort=") || !strings.Contains(joined, "category=dushi") {
 		t.Errorf("分类内非法 sort 应回落不带 sort: %s", joined)
 	}
-	// validNativeCategory 边界门控。
-	if validNativeCategory(sourceHuangju, "xue-sheng") && huangjuCategoryExcluded("xue-sheng", "") {
-		t.Fatal("slug 谓词自相矛盾")
-	}
-	if validNativeCategory(sourceHuangju, "student-zone") || validNativeCategory(sourceHuangju, "tanhua") {
-		t.Fatal("黄剧边界 slug 应无效")
-	}
-	if !validNativeCategory(sourceHuangju, "dushi") {
-		t.Fatal("黄剧普通分类应有效")
+	// 分类编码不再做边界过滤：普通 slug 与旧边界 slug 都有效。
+	for _, slug := range []string{"dushi", "student-zone", "tanhua", "xue-sheng"} {
+		if !validNativeCategory(sourceHuangju, slug) {
+			t.Fatalf("黄剧分类 %q 应有效", slug)
+		}
 	}
 }
 
-func TestHuangjuCategoriesAndCachedOptionsBoundaryFilter(t *testing.T) {
+func TestHuangjuCategoriesAndCachedOptions(t *testing.T) {
 	body := `{"data":[
 	 {"slug":"dushi","name":"都市"},
 	 {"slug":"xuesheng","name":"学生"},
@@ -286,12 +286,14 @@ func TestHuangjuCategoriesAndCachedOptionsBoundaryFilter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	seen := map[string]bool{}
 	for _, entry := range categories {
-		if entry.ID == "xuesheng" || entry.ID == "student" {
-			t.Fatalf("黄剧分类表混入边界分类: %+v", categories)
-		}
+		seen[entry.ID] = true
 	}
-	// 存量 categoryOptions 缓存返回路径同样过滤。
+	if !seen["xuesheng"] || !seen["student"] || !seen["dushi"] || !seen["guzhuang"] {
+		t.Fatalf("黄剧分类表应返回全部分类: %+v", categories)
+	}
+	// 存量 categoryOptions 缓存原样返回，不再过滤。
 	engine := &nativeEngine{
 		downloader: downloader,
 		categoryOptions: map[string][]nativeCategory{
@@ -307,13 +309,8 @@ func TestHuangjuCategoriesAndCachedOptionsBoundaryFilter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range cached {
-		if entry.ID == "old" {
-			t.Fatalf("存量缓存分类未过滤边界项: %+v", cached)
-		}
-	}
-	if len(cached) != 3 {
-		t.Fatalf("存量缓存分类过滤后应剩 3 项: %+v", cached)
+	if len(cached) != 4 {
+		t.Fatalf("存量缓存分类应全部保留: %+v", cached)
 	}
 }
 

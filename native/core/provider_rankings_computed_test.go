@@ -106,12 +106,12 @@ func TestModuLibraryRankingIsolationAndSort(t *testing.T) {
 			Views: fmt.Sprint(i * 10), OnlineDate: time.Now().Format("2006-01-02"),
 		})
 	}
-	// 串源污染行：普通库混入里番分类、里番库混入普通分类，都必须被挡。
+	// 串源污染行：Source 不属于当前榜单源，必须被挡（分类过滤已删除）。
 	rows[sourceModu] = append(rows[sourceModu], nativeDrama{
-		ID: "modu:9999", Source: sourceModu, Title: "污染", Category: "里番动漫", Views: "999999",
+		ID: "modu:9999", Source: sourceModuR18, Title: "污染", Category: "里番动漫", Views: "999999",
 	})
 	rows[sourceModuR18] = append(rows[sourceModuR18], nativeDrama{
-		ID: "modu-r18:9999", Source: sourceModuR18, Title: "污染", Category: "日韩动漫", Views: "999999",
+		ID: "modu-r18:9999", Source: sourceModu, Title: "污染", Category: "日韩动漫", Views: "999999",
 	})
 	downloader.rankingLibrary = func(source string) []nativeDrama { return rows[source] }
 	for _, id := range []string{"modu-views", "modu-r18-views", "modu-recent"} {

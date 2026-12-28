@@ -801,27 +801,28 @@ func TestNativeSyncCatalogSnapshotReplacesResidue(t *testing.T) {
 	}
 }
 
-func TestApplyCatalogSnapshotModuIsolation(t *testing.T) {
+func TestApplyCatalogSnapshotModuKeepsAllItems(t *testing.T) {
 	engine := &nativeEngine{
 		catalogs:      map[string][]nativeDrama{},
 		catalogStates: map[string]nativeCatalogState{},
 	}
-	// 普通源快照混入里番/伦理条目：灌库复检必须挡掉，只留普通动漫。
+	// 分类白名单与标题过滤都已删除：普通源快照里的里番/伦理/学生条目全部保留。
 	err := engine.applyCatalogSnapshotPayload(sourceModu, catalogSnapshotPayload{
 		Source: sourceModu,
 		Items: []nativeDrama{
 			{ID: "modu:1", Source: sourceModu, Title: "示例番剧", Category: "日韩动漫", PlayURL: "https://cdn.test/a.m3u8"},
 			{ID: "modu:2", Source: sourceModu, Title: "示例里番", Category: "里番动漫"},
 			{ID: "modu:3", Source: sourceModu, Title: "示例伦理", Category: "伦理片"},
+			{ID: "modu:4", Source: sourceModu, Title: "学生示例", Category: "日韩动漫"},
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if items := engine.catalogs[sourceModu]; len(items) != 1 || items[0].ID != "modu:1" {
-		t.Fatalf("普通源快照隔离失败: %+v", items)
+	if items := engine.catalogs[sourceModu]; len(items) != 4 {
+		t.Fatalf("普通源快照应保留全部条目: %+v", items)
 	}
-	// 里番快照混入普通番与标题边界词：同样挡掉。
+	// 里番快照混入普通番同样保留。
 	err = engine.applyCatalogSnapshotPayload(sourceModuR18, catalogSnapshotPayload{
 		Source: sourceModuR18,
 		Items: []nativeDrama{
@@ -833,7 +834,7 @@ func TestApplyCatalogSnapshotModuIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if items := engine.catalogs[sourceModuR18]; len(items) != 1 || items[0].ID != "modu-r18:1" {
-		t.Fatalf("里番快照隔离失败: %+v", items)
+	if items := engine.catalogs[sourceModuR18]; len(items) != 3 {
+		t.Fatalf("里番快照应保留全部条目: %+v", items)
 	}
 }

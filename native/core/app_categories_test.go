@@ -72,6 +72,61 @@ func TestNativeCategoryDiscoveryUsesSourceLinks(t *testing.T) {
 	}
 }
 
+func TestMaccmsCategoriesFromInterfaceClassAndCache(t *testing.T) {
+	previous := maccmsAPICandidateBases
+	maccmsAPICandidateBases = func(d *Downloader, ctx context.Context, profile maccmsAPIProfile) []string {
+		return []string{"https://api.senlin.test/api.php/provide/vod/"}
+	}
+	t.Cleanup(func() { maccmsAPICandidateBases = previous })
+	requests := 0
+	engine := sourceFixtureEngine(t, func(request *http.Request) (*http.Response, error) {
+		requests++
+		if request.URL.Query().Get("ac") != "list" || request.URL.Query().Get("pg") != "1" {
+			t.Errorf("分类菜单应请求 ac=list&pg=1: %s", request.URL.RawQuery)
+		}
+		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"class":[
+		 {"type_id":1,"type_pid":0,"type_name":"电影片"},
+		 {"type_id":101,"type_pid":1,"type_name":"动作片"},
+		 {"type_id":0,"type_pid":0,"type_name":"无效"},
+		 {"type_id":1,"type_pid":0,"type_name":"重复"},
+		 {"type_id":2,"type_pid":0,"type_name":" 连续剧 "}]}`), nil
+	})
+	categories, err := engine.nativeCategories(context.Background(), sourceSenlin, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 全部 + 森林时间筛选 3 项 + 接口 class 去重后 3 项（父类 ParentID 为空、子类记录 type_pid）。
+	if len(categories) != 7 || categories[0].Name != "全部" ||
+		categories[4].ID != "1" || categories[4].Name != "电影片" || categories[4].ParentID != "" ||
+		categories[5].ID != "101" || categories[5].ParentID != "1" ||
+		categories[6].ID != "2" || categories[6].Name != "连续剧" || categories[6].ParentID != "" {
+		t.Fatalf("接口 class 分类解析错误: %+v", categories)
+	}
+	if requests != 1 {
+		t.Fatalf("分类菜单应只请求一次: %d", requests)
+	}
+	// 二次进入吃缓存，不再发请求。
+	cached, err := engine.nativeCategories(context.Background(), sourceSenlin, false)
+	if err != nil || len(cached) != len(categories) || requests != 1 {
+		t.Fatalf("分类菜单缓存未命中: %v requests=%d err=%v", cached, requests, err)
+	}
+	// force=true 重新拉接口。
+	if _, err := engine.nativeCategories(context.Background(), sourceSenlin, true); err != nil || requests != 2 {
+		t.Fatalf("force 未重新拉分类: requests=%d err=%v", requests, err)
+	}
+	// 采集枚举（allCategories）不吃缓存也不拼时间分类。
+	all, err := engine.nativeCategoriesFull(context.Background(), sourceSenlin, false, true)
+	if err != nil || len(all) != 4 || requests != 3 {
+		t.Fatalf("全量枚举分类错误: %+v requests=%d err=%v", all, requests, err)
+	}
+	// 落盘版本为 4 且带动态分类，重开后可离线命中。
+	restored := &nativeEngine{directory: engine.directory, catalogs: map[string][]nativeDrama{}, catalogStates: map[string]nativeCatalogState{}}
+	restored.loadCatalogCache()
+	if len(restored.categoryOptions[sourceSenlin]) != 7 {
+		t.Fatalf("动态分类未落盘: %+v", restored.categoryOptions[sourceSenlin])
+	}
+}
+
 func TestLegacyResource404KeepsHealthyEndpoint(t *testing.T) {
 	d := legacyFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		if strings.Contains(request.URL.Path, "/detail/") {

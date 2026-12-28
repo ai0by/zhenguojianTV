@@ -72,11 +72,11 @@ func (engine *nativeEngine) maybeBackgroundRefreshCatalog(source string) {
 func (engine *nativeEngine) localShardCatalog(source, category, query, sortName string, page int) (nativeCatalogResult, bool) {
 	engine.mu.Lock()
 	items := append([]nativeDrama{}, engine.catalogs[source]...)
+	categories := append([]nativeCategory{}, engine.categoryOptions[canonicalProviderSource(source)]...)
 	engine.mu.Unlock()
 	if len(items) == 0 {
 		return nativeCatalogResult{}, false
 	}
-	profile, _ := maccmsAPIProfileFor(source)
 	categoryName := ""
 	var hours, year int
 	isend := -1
@@ -89,7 +89,7 @@ func (engine *nativeEngine) localShardCatalog(source, category, query, sortName 
 		case strings.HasPrefix(segment, "e:"):
 			isend, _ = strconv.Atoi(segment[2:])
 		case segment != "":
-			for _, entry := range profile.categories {
+			for _, entry := range categories {
 				if entry.ID == segment {
 					categoryName = entry.Name
 				}
@@ -106,11 +106,6 @@ func (engine *nativeEngine) localShardCatalog(source, category, query, sortName 
 	words := strings.Fields(strings.ToLower(query))
 	filtered := make([]nativeDrama, 0, len(items))
 	for _, item := range items {
-		// 旧分片/缓存里的排除类条目（如森林91探花）本地目录/搜索
-		// 一律不露，灌库复检之外的第二道。
-		if !maccmsFallbackAllowed(source, item) {
-			continue
-		}
 		if categoryName != "" && item.Category != categoryName {
 			continue
 		}

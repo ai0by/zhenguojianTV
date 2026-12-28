@@ -68,12 +68,16 @@ const (
 // 拉不到时靠它保证接口仍走国内线路。
 var playletBuiltinOrigins = map[string][]string{
 	source91DJ: {
+		"https://7fe6cda7.ajeetzwj.cc",
+		"https://9920b1bf.ajeetzwj.cc",
 		"https://7fe6cda7.cpcusxhw.cc",
 		"https://9920b1bf.qsutaxxc.cc",
 		"https://d10prclcyt9oi4.cloudfront.net",
 		"https://91dj1.com",
 	},
 	sourceRelang: {
+		"https://wie0w.aqagsgcs.cc",
+		"https://gyvq9.aqagsgcs.cc",
 		"https://4668.bcumrxvb.cc",
 		"https://ceo.bcumrxvb.cc",
 		"https://relang66.com",
@@ -385,7 +389,7 @@ func (d *Downloader) fetchPlayletCatalogPageSort(ctx context.Context, source str
 		if id <= 0 {
 			id = row.ID
 		}
-		if id <= 0 || seen[id] || strings.TrimSpace(row.Title) == "" || !ai2048TitleAllowed(row.Title) {
+		if id <= 0 || seen[id] || strings.TrimSpace(row.Title) == "" {
 			continue
 		}
 		seen[id] = true
@@ -416,9 +420,6 @@ func (d *Downloader) fetchPlayletDetail(ctx context.Context, source, sourceID st
 	}
 	if id <= 0 || strconv.FormatInt(id, 10) != sourceID {
 		return Drama{}, nil, errors.New("站源详情与请求剧集不符")
-	}
-	if !ai2048TitleAllowed(payload.Title) {
-		return Drama{}, nil, errContentExcluded
 	}
 	if len(payload.Episodes) == 0 || len(payload.Episodes) > 10000 {
 		return Drama{}, nil, errors.New("站源分集目录格式无效")

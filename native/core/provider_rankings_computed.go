@@ -195,8 +195,7 @@ func parseViewsMetric(text string) int64 {
 	return value
 }
 
-// moduLibraryDataset 用本地剧库全量排；分类名白名单复检保证
-// 普通/里番两源硬隔离，标题边界词再挡一层。
+// moduLibraryDataset 用本地剧库全量排（不再按分类/标题过滤）。
 func (d *Downloader) moduLibraryDataset(board rankingBoard) (computedDataset, bool) {
 	if d.rankingLibrary == nil {
 		return computedDataset{}, false
@@ -205,19 +204,12 @@ func (d *Downloader) moduLibraryDataset(board rankingBoard) (computedDataset, bo
 	if !found {
 		return computedDataset{}, false
 	}
-	allowedNames := map[string]bool{}
-	for _, category := range profile.categories {
-		allowedNames[category.Name] = true
-	}
 	recent := board.upstreamKey == "recent"
 	cutoff := time.Now().AddDate(0, 0, -7).Format("2006-01-02")
 	entries := []computedRankingEntry{}
 	withViews := 0
 	for _, row := range d.rankingLibrary(board.Source) {
-		if row.Source != board.Source || row.Title == "" || !allowedNames[row.Category] {
-			continue
-		}
-		if !profile.titleAllowed(row.Title) {
+		if row.Source != board.Source || row.Title == "" {
 			continue
 		}
 		metric := parseViewsMetric(row.Views)
@@ -275,6 +267,18 @@ func (d *Downloader) moduRankingDataset(ctx context.Context, board rankingBoard)
 	if recent {
 		maxPages = 5
 	}
+	categoryIDs := []string{}
+	if profile.defaultTypeID != "" {
+		categoryIDs = append(categoryIDs, profile.defaultTypeID)
+	} else {
+		categories, fetchErr := d.fetchMaccmsAPICategories(ctx, profile)
+		if fetchErr != nil {
+			return computedDataset{}, fetchErr
+		}
+		for _, category := range categories {
+			categoryIDs = append(categoryIDs, category.ID)
+		}
+	}
 	type job struct{ category string }
 	jobs := make(chan job)
 	var mu sync.Mutex
@@ -306,9 +310,6 @@ func (d *Downloader) moduRankingDataset(ctx context.Context, board rankingBoard)
 					}
 					mu.Lock()
 					for _, row := range payload.List {
-						if !profile.allowedCategory(int(row.TypeID)) || !profile.titleAllowed(row.Name) {
-							continue
-						}
 						drama := profile.dramaFromRow(row)
 						if drama.ID == "" || drama.Title == "" || seen[drama.ID] {
 							continue
@@ -326,8 +327,8 @@ func (d *Downloader) moduRankingDataset(ctx context.Context, board rankingBoard)
 			}
 		}()
 	}
-	for _, category := range profile.categories {
-		jobs <- job{category: category.ID}
+	for _, category := range categoryIDs {
+		jobs <- job{category: category}
 	}
 	close(jobs)
 	wg.Wait()

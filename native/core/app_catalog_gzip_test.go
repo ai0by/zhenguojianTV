@@ -56,6 +56,34 @@ func TestCatalogCacheStillReadsPlainJSON(t *testing.T) {
 	}
 }
 
+// v4 起 MacCMS 分类改为接口 class 动态获取：旧版缓存的白名单分类要清掉，
+// 其余站源的分类缓存保留。
+func TestCatalogCacheV3ClearsMaccmsCategoryWhitelist(t *testing.T) {
+	directory := t.TempDir()
+	plain, err := json.Marshal(nativeCatalogDisk{
+		Version:  3,
+		Catalogs: map[string][]nativeDrama{},
+		Categories: map[string][]nativeCategory{
+			sourceSenlin:     {{ID: "22", Name: "国产色情"}},
+			sourceHuangguoAI: {{ID: "ai-duanju", Name: "AI 短剧"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("构造 v3 剧库失败：%v", err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "catalogs.json"), plain, 0o600); err != nil {
+		t.Fatalf("写 v3 剧库失败：%v", err)
+	}
+	engine := &nativeEngine{directory: directory}
+	engine.loadCatalogCache()
+	if _, found := engine.categoryOptions[sourceSenlin]; found {
+		t.Fatalf("旧版白名单分类缓存应清理：%+v", engine.categoryOptions[sourceSenlin])
+	}
+	if len(engine.categoryOptions[sourceHuangguoAI]) != 1 {
+		t.Fatalf("非 MacCMS 源分类缓存应保留：%+v", engine.categoryOptions)
+	}
+}
+
 // 上限报错要带上真实体积，用户才知道该清多少。
 func TestCatalogLimitErrorMentionsSize(t *testing.T) {
 	err := &nativeCatalogLimitError{size: 96 << 20}

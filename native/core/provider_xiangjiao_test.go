@@ -16,7 +16,7 @@ func TestXiangjiaoJSONRetriesForbiddenPrimaryMirror(t *testing.T) {
 	var mirrorCalls atomic.Int32
 	downloader := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		if request.URL.String() == providerMirrorConfigURL {
-			return sourceFixtureResponse(request, http.StatusOK, `{"version":1,"ttl_seconds":3600,"sources":{"xiangjiao":["https://mirror.example.test"]}}`), nil
+			return sourceFixtureResponse(request, http.StatusOK, encryptProviderMirrorFixture(t, `{"revision":1,"ttlSeconds":3600,"sources":{"xiangjiao":["https://mirror.example.test"]}}`)), nil
 		}
 		if request.URL.Hostname() == "xiangjiaoai.ai" {
 			primaryCalls.Add(1)

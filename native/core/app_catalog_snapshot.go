@@ -381,18 +381,17 @@ func CatalogSnapshotSources() []string {
 		// 魔都动漫/魔都里番/Giri动漫（2026-12 用户要求）：进远端采集，
 		// 快照带全部分集地址，详情在线失败时本地兜底起播；筛选仍走
 		// 在线接口（Dart onlineFilterSources），快照供冷启动剧库、
-		// 离线回退与本地搜索池。里番快照只含 t=6 且套标题边界过滤，
-		// 普通源快照绝不含里番（采集白名单 + 灌库复检双挡）。
+		// 离线回退与本地搜索池。里番快照只含 t=6；
+		// 分类白名单与标题过滤均已删除，灌库不再按分类/标题挡。
 		sourceModu,
 		sourceModuR18,
-		// 91麻豆白名单 20,836 条估算约 10MB，进远端采集，
+		// 91麻豆约 2 万条估算约 10MB，进远端采集，
 		// 快照供冷启动剧库、离线回退与播放量榜全库口径。
 		source91MD,
 		// 森林/桃花/鲨鱼大库三源进远端采集：pagesize=100 +
 		// ac=detail 目录行带分集地址与简介（storeEpisodeURLs），
 		// catalogdump 全量时自动放宽翻页上限并分类并发枚举；
 		// 在线筛选仍走接口参数，快照供冷启动/离线兜底/本地搜索池。
-		// 排除分类与标题边界靠采集白名单 + 灌库复检双挡。
 		sourceSenlin,
 		sourceTaohua,
 		sourceShayu,
@@ -1165,15 +1164,6 @@ func (engine *nativeEngine) applyCatalogSnapshotPayloadMode(source string, paylo
 		// 顺手把别名（`huangguo` → `huangguoai`）和空 source 归一，
 		// 免得同一部剧因为写法不同在桶里留下两份。
 		item.Source = source
-		// 魔都双源快照隔离复检：采集侧已按 type_id 白名单过滤，这里按
-		// 分类名再挡一道——普通源快照混进里番/伦理、里番快照混进普通番
-		// 或标题边界词，都不许灌进桶（本地搜索池与详情兜底都读这个桶，
-		// 串了就等于隔离失效）。分类名为空的旧条目不误杀，靠采集白名单。
-		if (source == sourceModu || source == sourceModuR18 || source == sourceSenlin || source == sourceTaohua || source == source91MD || source == sourceShayu) &&
-			!maccmsFallbackAllowed(source, item) {
-			mismatched++
-			continue
-		}
 		items = append(items, item)
 	}
 	if len(items) == 0 {

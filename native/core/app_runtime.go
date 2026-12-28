@@ -931,7 +931,7 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		return result, nil
 	}
 	// 森林资源（2026-12）：MacCMS JSON 采集接口，搜索走 wd 参数，
-	// 结果按允许分类后过滤（排除分类不出现）。
+	// 结果只按标题边界词过滤（分类白名单已删除，不再按分类过滤）。
 	if query != "" {
 		if _, found := maccmsAPIProfileFor(source); found {
 			items, more, err := d.fetchMaccmsAPICatalogPage(ctx, source, page, category, query)
@@ -1136,7 +1136,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama,
 	// forceRefresh（详情页点刷新）：绕过本地快路真问在线接口，
 	// 否则黑桃等快照源刷新永远回本地旧分集，看起来不好使。
 	// 在线失败仍走下方本地兜底，不把可用详情刷没。
-	if !forceRefresh && isMaccmsAPI && profile.storeEpisodeURLs && drama.PlayURL != "" && maccmsFallbackAllowed(source, drama) {
+	if !forceRefresh && isMaccmsAPI && profile.storeEpisodeURLs && drama.PlayURL != "" {
 		if parsed := parseMaccmsAPIPlayURL(drama.PlayURL); len(parsed) > 0 {
 			chapters = parsed
 		} else if isProviderHTTPMediaURL(drama.PlayURL) {
@@ -1205,7 +1205,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama,
 		title, chapters, err = engine.downloader.GetHuangguoChapters(ctx, source, sourceID)
 	}
 	forceFallback := false
-	if err != nil && !errors.Is(err, errContentExcluded) && drama.PlayURL != "" && maccmsFallbackAllowed(source, drama) {
+	if err != nil && !errors.Is(err, errContentExcluded) && drama.PlayURL != "" {
 		// 接口域名不可达但播放域名可达（奶香香大陆全灭、黑桃主接口
 		// 用户网络不通）：快照/缓存条目带播放地址，详情失败本地兜底。
 		// 黑桃存的是全部分集（名称$地址#…），单集站存裸地址。
@@ -1271,46 +1271,6 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama,
 		warning = err.Error()
 	}
 	return map[string]any{"drama": drama, "chapters": chapters, "warning": warning}, nil
-}
-
-// maccmsFallbackAllowed 本地兜底前按当前 profile 复检标题与分类名，
-// 旧快照/缓存中的排除类条目不能借兜底复活。非 MacCMS 源不拦。
-func maccmsFallbackAllowed(source string, drama nativeDrama) bool {
-	profile, found := maccmsAPIProfileFor(source)
-	if !found {
-		return true
-	}
-	if !profile.titleAllowed(drama.Title) {
-		return false
-	}
-	// 森林排除类按分类名硬挡：91探花（type_id 47）曾误入纳入表，
-	// 已下载分片/旧缓存里的条目不能借灌库与本地兜底复活；其余
-	// 7 类同理。森林 TypeName 与菜单名可能不完全一致，不做精确
-	// 白名单，只挡明确排除的分类名。
-	if source == sourceSenlin {
-		switch drama.Category {
-		case "91探花", "探花", "强奸乱伦", "萝莉少女", "自拍偷拍",
-			"欺辱凌辱", "网红流出", "可爱学生", "网曝门":
-			return false
-		}
-	}
-	// 分类名精确白名单只对黑桃启用：其菜单名与 TypeName 已实测一致，
-	// 且校园爱情是明确排除类；其他站 TypeName 可能与菜单名不一致，
-	// 精确匹配会误拒正常兜底，只做标题复检。
-	if source != sourceHeitao && source != sourceModu && source != sourceModuR18 && source != sourceTaohua && source != source91MD && source != sourceShayu {
-		return true
-	}
-	if drama.Category == "" || drama.Category == "未分类" || drama.Category == "短剧" {
-		return true
-	}
-	for _, entry := range profile.categories {
-		if entry.Name == drama.Category {
-			return true
-		}
-	}
-	// 厂长父分类条目 Category 是子分类名，已在 categories 内；
-	// 分类名不在白名单（如黑桃校园爱情）拒绝兜底。
-	return false
 }
 
 // nativeForgetPlaybackCache 把「失败重试」的穿透语义落到取流层。

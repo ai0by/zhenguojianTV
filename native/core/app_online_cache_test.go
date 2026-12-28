@@ -44,13 +44,15 @@ func TestSenlinOnlineFilterParams(t *testing.T) {
 	if !strings.Contains(searchQueries, "h=168") || !strings.Contains(searchQueries, "wd=") {
 		t.Errorf("森林搜索参数缺 h/wd: %s", searchQueries)
 	}
-	for _, bad := range []string{"29", "29+h:24", "h:1", "22+23", "abc"} {
+	for _, bad := range []string{"h:1", "22+23", "abc"} {
 		if validNativeCategory(sourceSenlin, bad) {
 			t.Errorf("分类 %q 应无效", bad)
 		}
 	}
-	if !validNativeCategory(sourceSenlin, "h:720") || !validNativeCategory(sourceSenlin, "22+h:24") {
-		t.Error("时间筛选编码应有效")
+	for _, good := range []string{"29", "29+h:24", "h:720", "22+h:24"} {
+		if !validNativeCategory(sourceSenlin, good) {
+			t.Errorf("分类 %q 应有效（白名单已删）", good)
+		}
 	}
 }
 
@@ -129,6 +131,9 @@ func TestSenlinBoundedLocalCatalogCacheLRUAndFallback(t *testing.T) {
 		directory:     t.TempDir(),
 		catalogs:      map[string][]nativeDrama{},
 		catalogStates: map[string]nativeCatalogState{},
+		categoryOptions: map[string][]nativeCategory{
+			sourceSenlin: {{ID: "22", Name: "国产色情"}},
+		},
 	}
 	long := strings.Repeat("述", 500)
 	base := time.Now().Add(-time.Hour)

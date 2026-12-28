@@ -2,12 +2,9 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -246,17 +243,7 @@ func TestYeguoMirrorsPreferDirectHcyhkokt(t *testing.T) {
 	}
 
 	// 远程配置同步检查（与黄豆失效镜像单测同款）。
-	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "source_mirrors.json"))
-	if err != nil {
-		t.Fatalf("read source_mirrors.json: %v", err)
-	}
-	var doc struct {
-		Sources map[string][]string `json:"sources"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("parse source_mirrors.json: %v", err)
-	}
-	remote := doc.Sources["yeguo"]
+	remote := readProviderMirrorConfigSources(t)["yeguo"]
 	if len(remote) != len(yeguoBaseMirrors) {
 		t.Fatalf("config yeguo mirrors = %v, want %v", remote, yeguoBaseMirrors)
 	}

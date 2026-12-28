@@ -232,6 +232,8 @@ func TestPlayletCandidateOrder(t *testing.T) {
 	bases := playletDefaultCandidateBases(engine.downloader, context.Background(), source91DJ)
 	want := []string{
 		"https://remote-line.example.com/api.php",
+		"https://7fe6cda7.ajeetzwj.cc/api.php",
+		"https://9920b1bf.ajeetzwj.cc/api.php",
 		"https://7fe6cda7.cpcusxhw.cc/api.php",
 		"https://9920b1bf.qsutaxxc.cc/api.php",
 		"https://d10prclcyt9oi4.cloudfront.net/api.php",

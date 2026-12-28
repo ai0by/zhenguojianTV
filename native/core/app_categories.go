@@ -13,8 +13,9 @@ import (
 )
 
 type nativeCategory struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	ParentID string `json:"parentId,omitempty"`
 }
 
 var nativeAICategories = []nativeCategory{
@@ -107,7 +108,7 @@ func validNativeCategory(source, category string) bool {
 		return strings.TrimSpace(category) == category
 	case sourceHuangju:
 		return category == huangjuNewestCategory ||
-			validHuangjuID(category) && !strings.HasPrefix(category, "@") && !huangjuCategoryExcluded(category, "")
+			validHuangjuID(category) && !strings.HasPrefix(category, "@")
 	case sourceDuanju51:
 		return validDuanju51Category(category)
 	case sourceAI2048:
@@ -121,8 +122,7 @@ func validNativeCategory(source, category string) bool {
 	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu:
 		profile, found := maccmsAPIProfileFor(source)
 		filter, valid := parseSenlinCategory(category)
-		return found && valid && profile.filterAllowed(filter) &&
-			(filter.typeID == "" || profile.allowedCategory(mustAtoi(filter.typeID)))
+		return found && valid && profile.filterAllowed(filter)
 	case sourceHuangdou:
 		// 黄豆 UI 没有分类，但目录抓取用 `order:<v>` 切换排序维度
 		// （单排序被站点卡在 3000 部，三种排序并集才是 5000）。
@@ -197,32 +197,44 @@ func (engine *nativeEngine) nativeCategoriesFull(ctx context.Context, source str
 		profile, _ := maccmsAPIProfileFor(source)
 		if allCategories && source == sourceModuR18 {
 			// catalogdump 全量枚举：里番主排序已钉死 t=6 即全量，
-			// 再枚举同一分类只是重复请求。
+			// 再枚举全站分类只是重复请求。
 			return all, nil
 		}
+		if !force && !allCategories {
+			engine.mu.Lock()
+			cached := append([]nativeCategory{}, engine.categoryOptions[source]...)
+			engine.mu.Unlock()
+			if len(cached) > 1 {
+				return cached, nil
+			}
+		}
 		if profile.timeFilter && !allCategories {
-			// 时间分类是各分类的子集，采集枚举时跳过，避免重复翻页；
-			// 魔都只枚举普通动漫五类作主排序合并的完整性兜底。
+			// 时间分类是各分类的子集，采集枚举时跳过，避免重复翻页。
 			all = append(all, senlinTimeCategories...)
 		}
-		return append(all, profile.categories...), nil
+		// 分类菜单直接取接口 class 全量（含父/子分类），不维护白名单。
+		categories, fetchErr := engine.downloader.fetchMaccmsAPICategories(ctx, profile)
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+		all = append(all, categories...)
+		// 全量枚举（采集）不覆盖 UI 分类缓存：那份不含时间筛选子项。
+		if !allCategories {
+			engine.mu.Lock()
+			if engine.categoryOptions == nil {
+				engine.categoryOptions = map[string][]nativeCategory{}
+			}
+			engine.categoryOptions[source] = all
+			engine.writeCatalogDiskLocked()
+			engine.mu.Unlock()
+		}
+		return all, nil
 	}
 	engine.mu.Lock()
 	cached := append([]nativeCategory{}, engine.categoryOptions[source]...)
 	engine.mu.Unlock()
 	// 全量模式不能吃缓存：缓存里存的是 UI 那 40 项，用它抓目录会漏分类。
 	if len(cached) > 1 && !force && !allCategories {
-		if source == sourceHuangju {
-			// 存量缓存可能含后来被边界规则排除的分类，返回前再过滤。
-			filtered := cached[:0]
-			for _, entry := range cached {
-				if entry.ID == "" || entry.ID == huangjuNewestCategory ||
-					!huangjuCategoryExcluded(entry.ID, entry.Name) {
-					filtered = append(filtered, entry)
-				}
-			}
-			cached = filtered
-		}
 		return cached, nil
 	}
 	d := engine.downloader

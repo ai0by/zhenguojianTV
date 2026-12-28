@@ -105,6 +105,23 @@ sources/<站源>.json.enc       [12 字节 nonce][AES-256-GCM 密文]
 - 成功结果按 `videoID` 缓存在 `hongguoAppClient.mediaCache`（10 分钟 / 64 条），失败绝不缓存。
 - 本地验证：`cd native && go build ./... && go vet ./... && gofmt -l . && go test ./core`。要跑真实片源探针，参考 `native/core/provider_hongguo_live_probe_test.go` 的 `HONGGUO_LIVE_PROBE=1` 写法，探针文件用 `zz_` 前缀临时放进 `native/core/`，**跑完必须删除**（默认关闭，绝不能随版本提交）。
 
+## 远程站源地址（加密）
+
+`config/source_mirrors.json` 保存各站源的线路池。App 从 jsDelivr / gh-proxy 多线并行拉取它，改完推 `main` 即可热更新，不必重新发版。0.9.4 起该文件改为 AES-256-GCM 加密文档（`version=2`，外层 `{version, algorithm, data}`，明文为 `{revision, ttlSeconds, sources}`）：
+
+- 密钥 = `sha256("zhenguojianTV/source-mirrors/v2")`，与 `native/core/provider_mirrors.go` 的 `providerMirrorSecret`、`scripts/source_mirrors_crypto.py` 的 `SECRET` 三处必须一致；nonce 12 字节前置（由明文派生，内容不变则密文不变）。**密钥随 APK 分发，加密不是安全边界** —— 它的作用是让只认 `version=1` 明文的旧版客户端无法解析（自动退回内置地址池），必须升级到最新版本才能使用远程站源。
+- 维护流程：
+
+  ```sh
+  python3 scripts/source_mirrors_crypto.py decrypt --output /tmp/source_mirrors.plain.json
+  # 编辑 /tmp/source_mirrors.plain.json 里的 sources
+  python3 scripts/source_mirrors_crypto.py encrypt /tmp/source_mirrors.plain.json
+  ```
+
+  不指定 `--revision` 时会自动递增，保证新文档在 CDN 旧边缘缓存面前胜出。`scripts/probe_source_health.py` 会解密读取该文件（需要 `pip install cryptography`）。
+- 内置地址池仍编译在客户端里：新文档拉不到或解密失败时退回内置池；老版本不再收到远程站源更新。
+- 单测在 `scripts/test_source_mirrors_crypto.py` 与 `native/core/provider_mirrors_test.go`（含「旧版明文必须被拒绝」「仓库配置可解密」）。
+
 ## 源码结构
 
 | 目录 | 内容 |
@@ -124,4 +141,4 @@ sources/<站源>.json.enc       [12 字节 nonce][AES-256-GCM 密文]
 
 ## 更新日志的写法
 
-`Build APK` 的 release 步骤会从 `CHANGELOG.md` 里抓出**当前版本**的所有 `### <版本> · <主题>` 小节，生成 Release 说明。新增版本时请沿用这个标题格式，否则 Release 只会有一句兜底文案。
+`Build APK` 的 release 步骤会从 `CHANGELOG.md` 里抓出**当前版本**的 `### <版本> · <主题>` 小节，生成 Release 说明。只保留各版本最后一版的简短要点（2~4 条），新增版本时在最前面按同样格式追加即可，不需要长篇大论；标题格式不对时 Release 只会有一句兜底文案。

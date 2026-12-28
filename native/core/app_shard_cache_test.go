@@ -84,7 +84,7 @@ func TestShardLocalFirstRequiresDownloadedPartsAndSkipsDump(t *testing.T) {
 	}
 }
 
-func TestSenlinExcludedCategoryShardBlocked(t *testing.T) {
+func TestSenlinShardKeepsAllCategories(t *testing.T) {
 	engine := &nativeEngine{
 		catalogs:      map[string][]nativeDrama{},
 		catalogStates: map[string]nativeCatalogState{},
@@ -96,17 +96,12 @@ func TestSenlinExcludedCategoryShardBlocked(t *testing.T) {
 	if err := engine.applyCatalogSnapshotPart(sourceSenlin, payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(engine.catalogs[sourceSenlin]) != 1 || engine.catalogs[sourceSenlin][0].ID != "senlin:2" {
-		t.Fatalf("灌库应挡掉91探花: %+v", engine.catalogs[sourceSenlin])
+	if len(engine.catalogs[sourceSenlin]) != 2 {
+		t.Fatalf("分类白名单已删，灌库应保留全部分类: %+v", engine.catalogs[sourceSenlin])
 	}
-	if maccmsFallbackAllowed(sourceSenlin, payload.Items[0]) {
-		t.Fatal("本地兜底应拒绝91探花")
-	}
-	// 旧缓存残留同样不进本地目录/搜索。
-	engine.catalogs[sourceSenlin] = append(engine.catalogs[sourceSenlin], payload.Items[0])
 	local, ok := engine.localShardCatalog(sourceSenlin, "", "示例", "", 1)
-	if !ok || len(local.Items) != 1 || local.Items[0].ID != "senlin:2" {
-		t.Fatalf("本地目录/搜索应挡掉91探花: %+v ok=%v", local, ok)
+	if !ok || len(local.Items) != 2 {
+		t.Fatalf("本地目录/搜索应保留全部分类: %+v ok=%v", local, ok)
 	}
 }
 

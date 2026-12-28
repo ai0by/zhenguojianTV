@@ -50,6 +50,8 @@ var (
 	// 详情页、播放接口、m3u8 均可在无代理环境直接跑通，旧域名只保留在
 	// providerSourceForURL 的识别列表里兼容旧缓存，不再放进候选池浪费首包时间。
 	huangguoAIBaseMirrors = []string{
+		"https://91e8b.ynnaguvm.cc",
+		"https://228ae.ywvqegjre.cc",
 		"https://f17d8.gcnvuvpqf.cc",
 		"https://thu.ebjztzjm.cc",
 		"https://d2f1636icqru0f.cloudfront.net",

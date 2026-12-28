@@ -18,56 +18,6 @@ import (
 
 const huangjuNewestCategory = "@new"
 
-// huangjuBoundaryWords 是成人边界词：分类 slug/名称命中即排除，
-// 分类表生成、validNativeCategory、目录/详情行级三处共用同一谓词，
-// 避免未成年/非自愿/偷拍/流出类分类从任一路径漏进来。
-var huangjuBoundaryWords = []string{
-	"未成年", "幼女", "萝莉", "学生", "校园", "校服",
-	"强奸", "迷奸", "下药", "非自愿", "偷拍", "偷窥",
-	"流出", "黑料", "换脸", "乱伦", "母子", "父女",
-	"探花", "网曝", "网爆",
-}
-
-// huangjuBoundarySlugTokens 按 slug 分段精确匹配的英文边界词，
-// 避免子串误伤（如 latest 含 test 类问题）。
-var huangjuBoundarySlugTokens = map[string]bool{
-	"loli": true, "lolita": true, "student": true, "schoolgirl": true,
-	"underage": true, "minor": true, "teen": true, "jk": true,
-	"rape": true, "forced": true, "voyeur": true, "leak": true,
-	"leaked": true, "deepfake": true, "incest": true, "tanhua": true,
-}
-
-func huangjuCategoryExcluded(slug, name string) bool {
-	for _, text := range []string{slug, name} {
-		lower := strings.ToLower(text)
-		for _, word := range huangjuBoundaryWords {
-			if strings.Contains(lower, word) {
-				return true
-			}
-		}
-		if strings.Contains(lower, "jk") && text == name {
-			return true
-		}
-	}
-	for _, token := range strings.FieldsFunc(strings.ToLower(slug), func(r rune) bool {
-		return r == '-' || r == '_' || r == ' '
-	}) {
-		if huangjuBoundarySlugTokens[token] {
-			return true
-		}
-	}
-	return false
-}
-
-func huangjuRowExcluded(row map[string]any) bool {
-	for _, name := range huangjuCategoryNames(row) {
-		if huangjuCategoryExcluded("", name) {
-			return true
-		}
-	}
-	return false
-}
-
 func validHuangjuID(value string) bool {
 	return value != "" && len(value) <= 450 && strings.TrimSpace(value) == value && value != "." && value != ".." &&
 		!strings.ContainsAny(value, "/\\:?#%|\"<>") && strings.IndexFunc(value, unicode.IsControl) < 0
@@ -197,9 +147,6 @@ func (d *Downloader) fetchHuangjuCategories(ctx context.Context) ([]nativeCatego
 		if id == "hot" || id == "" || name == "" || len([]rune(name)) > 48 || seen[id] {
 			continue
 		}
-		if huangjuCategoryExcluded(id, name) {
-			continue
-		}
 		if !validNativeCategory(sourceHuangju, id) {
 			continue
 		}
@@ -299,9 +246,6 @@ func (d *Downloader) fetchHuangjuCatalogPageSort(ctx context.Context, page int, 
 	seen := map[string]bool{}
 	for _, entry := range rows {
 		value, _ := entry.(map[string]any)
-		if huangjuRowExcluded(value) {
-			continue
-		}
 		drama, err := huangjuDramaFromMap(value, d.providerBaseURL(sourceHuangju), "")
 		if err != nil {
 			return nil, false, err
@@ -324,9 +268,6 @@ func (d *Downloader) fetchHuangjuDetail(ctx context.Context, sourceID string) (D
 		return Drama{}, nil, err
 	}
 	row, _ := huangjuPayload(response.value).(map[string]any)
-	if huangjuRowExcluded(row) {
-		return Drama{}, nil, errContentExcluded
-	}
 	drama, err := huangjuDramaFromMap(row, d.providerBaseURL(sourceHuangju), sourceID)
 	if err != nil {
 		return Drama{}, nil, err

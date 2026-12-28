@@ -66,6 +66,8 @@ const duanju51BaseURL = duanju51CloudFrontOrigin
 // 镜像池与 config/source_mirrors.json 的 51duanju 段保持一致。
 // 该站换域名很勤：动态线路由官方配置接口下发，这份内置列表只作兜底。
 var duanju51BaseMirrors = []string{
+	"https://dc3c8.jpkcbzycr.cc",
+	"https://aa.jpkcbzycr.cc",
 	duanju51CloudFrontOrigin,
 	duanju51LegacyOrigin,
 }

@@ -96,9 +96,6 @@ func (d *Downloader) nativeCoverAddress(ctx context.Context, drama nativeDrama) 
 			if strconv.FormatInt(int64(row.ID), 10) != id {
 				continue
 			}
-			if !profile.allowedCategory(int(row.TypeID)) {
-				return "", errors.New("该内容不在本站源收录范围内")
-			}
 			playURL := ""
 			if chapters := parseMaccmsAPIPlayURL(row.PlayURL); len(chapters) > 0 {
 				playURL = chapters[0].VideoURL
