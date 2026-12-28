@@ -2,28 +2,28 @@
   "version": 1,
   "ttlSeconds": 21600,
   "latest": {
-    "version": "0.9.4-rc.10",
-    "build": 164,
-    "tag": "v0.9.4-rc.10",
-    "notes": "0.9.4 · 站源过滤精简与远程地址加密（rc.10）",
+    "version": "0.9.4-rc.11",
+    "build": 165,
+    "tag": "v0.9.4-rc.11",
+    "notes": "0.9.4 · 四源首页与奶香香搜索修复（rc.11）",
     "assets": [
       {
         "abi": "all",
-        "name": "zhenguojianTV-0.9.4+164-all.apk",
-        "size": 74015235,
-        "sha256": "4a6e749775a82b28a999794c8eab0192ec3cee8ce81b006b1007f95159678ecb"
+        "name": "zhenguojianTV-0.9.4+165-all.apk",
+        "size": 74015250,
+        "sha256": "e1882e9b1dc0385d400dfd38ae4128a146cf71a2ecd4f061bfc0ae32ef40459b"
       },
       {
         "abi": "arm64-v8a",
-        "name": "zhenguojianTV-0.9.4+164-arm64-v8a.apk",
-        "size": 33530101,
-        "sha256": "88c02b69119161531c08d1b89c60a0c8c86b4f5f0710fe6e50e715c5659593d2"
+        "name": "zhenguojianTV-0.9.4+165-arm64-v8a.apk",
+        "size": 33530137,
+        "sha256": "550cc399b504cd34529ce968fecc191923027d0268eb19b11e02cfec82c5970d"
       },
       {
         "abi": "armeabi-v7a",
-        "name": "zhenguojianTV-0.9.4+164-armeabi-v7a.apk",
-        "size": 42122471,
-        "sha256": "050094ec43f40e6e34123056b2ad083b6a9de79b2377bf9f8ce5403ed4d38046"
+        "name": "zhenguojianTV-0.9.4+165-armeabi-v7a.apk",
+        "size": 42122448,
+        "sha256": "b2092e76578427808054e057a6b0a852db966869c6651da5c28161d5cdaa3175"
       }
     ]
   },
