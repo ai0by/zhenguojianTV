@@ -10,20 +10,20 @@
       {
         "abi": "all",
         "name": "zhenguojianTV-0.9.4+164-all.apk",
-        "size": 74005545,
-        "sha256": "ce744d665b897b8cb0b17d1581123bc70b487b09962e11349648095fa087b868"
+        "size": 74015235,
+        "sha256": "4a6e749775a82b28a999794c8eab0192ec3cee8ce81b006b1007f95159678ecb"
       },
       {
         "abi": "arm64-v8a",
         "name": "zhenguojianTV-0.9.4+164-arm64-v8a.apk",
-        "size": 33525359,
-        "sha256": "1f3b04366c9627c695dde54300323ba3cface8d992c4decadb4c5f23ba66df89"
+        "size": 33530101,
+        "sha256": "88c02b69119161531c08d1b89c60a0c8c86b4f5f0710fe6e50e715c5659593d2"
       },
       {
         "abi": "armeabi-v7a",
         "name": "zhenguojianTV-0.9.4+164-armeabi-v7a.apk",
-        "size": 42117520,
-        "sha256": "20e42b4d9d0962dd31de93924639d7a1b330c0ce4ec4fa9de5cba68e1ef9324d"
+        "size": 42122471,
+        "sha256": "050094ec43f40e6e34123056b2ad083b6a9de79b2377bf9f8ce5403ed4d38046"
       }
     ]
   },
