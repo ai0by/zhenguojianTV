@@ -443,3 +443,33 @@ func TestHuangguoAISortParam(t *testing.T) {
 		t.Errorf("黄果AI sort 参数错误: %s", joined)
 	}
 }
+
+func TestNaixxSuggestTypeFilterAndWinningBaseReuse(t *testing.T) {
+	var detailHosts []string
+	downloader := senlinFixture(t, []string{
+		"https://dead.naixx.test/api.php/provide/vod/",
+		"https://live.naixx.test/api.php/provide/vod/",
+	}, func(request *http.Request) (*http.Response, error) {
+		target := request.URL.String()
+		switch {
+		case strings.Contains(target, "/index.php/ajax/suggest"):
+			if request.URL.Host == "dead.naixx.test" {
+				return nil, errors.New("死线")
+			}
+			return sourceFixtureResponse(request, http.StatusOK, `{"list":[{"id":7},{"id":8}]}`), nil
+		case strings.Contains(target, "ac=detail"):
+			detailHosts = append(detailHosts, request.URL.Host)
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":2,"list":[
+			 {"vod_id":7,"vod_name":"示例甲","type_id":29,"type_name":"中文字幕"},
+			 {"vod_id":8,"vod_name":"示例乙","type_id":30,"type_name":"国产自拍"}]}`), nil
+		}
+		return nil, errors.New("unexpected " + target)
+	})
+	items, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceNaixx, 1, "29", "示例")
+	if err != nil || len(items) != 1 || items[0].ID != "naixx:7" {
+		t.Fatalf("奶香香 suggest 分类过滤错误: items=%v err=%v", items, err)
+	}
+	if len(detailHosts) != 1 || detailHosts[0] != "live.naixx.test" {
+		t.Fatalf("详情应复用 suggest 胜出线路: %v", detailHosts)
+	}
+}

@@ -92,11 +92,14 @@ func (engine *nativeEngine) loadCatalogCache() {
 		}
 		engine.categoryOptions = disk.Categories
 		if disk.Version < 4 && engine.categoryOptions != nil {
-			// v4 起 MacCMS 源分类改为从接口 class 动态获取：旧版缓存的是
-			// 静态白名单列表，清掉让升级后首次进入重新拉全量分类。
+			// v4 起 MacCMS 源分类改为从接口 class 动态获取。旧版静态菜单
+			// 不清仓：线路差的源（91麻豆/155/奶香香/魔都里番）首次拉取
+			// 失败时菜单全空、首页舞台建不出来。标记 stale，动态菜单
+			// 拉取成功后才替换，失败继续用旧菜单兜底。
+			engine.categoryStale = map[string]bool{}
 			for source := range engine.categoryOptions {
 				if _, found := maccmsAPIProfileFor(source); found {
-					delete(engine.categoryOptions, source)
+					engine.categoryStale[source] = true
 				}
 			}
 		}

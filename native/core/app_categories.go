@@ -7,6 +7,7 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -140,6 +141,48 @@ func validNativeCategory(source, category string) bool {
 	return false
 }
 
+// localLibraryCategories 从本地剧库条目分类名拼兜底菜单（ID 带
+// local: 前缀表示只能本地筛选，没有站方 type_id）。按存货从多到少、
+// 同数按名称排序，保证确定性；上限 40 类。
+func (engine *nativeEngine) localLibraryCategories(source string) []nativeCategory {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	counts := map[string]int{}
+	for key, items := range engine.catalogs {
+		if key != source && !strings.HasPrefix(key, source+"|") {
+			continue
+		}
+		for _, item := range items {
+			if item.Source != "" && item.Source != source {
+				continue
+			}
+			name := strings.TrimSpace(item.Category)
+			if name == "" || name == "未分类" {
+				continue
+			}
+			counts[name]++
+		}
+	}
+	names := make([]string, 0, len(counts))
+	for name := range counts {
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if counts[names[i]] != counts[names[j]] {
+			return counts[names[i]] > counts[names[j]]
+		}
+		return names[i] < names[j]
+	})
+	if len(names) > 40 {
+		names = names[:40]
+	}
+	categories := make([]nativeCategory, 0, len(names))
+	for _, name := range names {
+		categories = append(categories, nativeCategory{ID: "local:" + name, Name: name})
+	}
+	return categories
+}
+
 func (engine *nativeEngine) nativeCategories(ctx context.Context, source string, force bool) ([]nativeCategory, error) {
 	return engine.nativeCategoriesFull(ctx, source, force, false)
 }
@@ -195,27 +238,47 @@ func (engine *nativeEngine) nativeCategoriesFull(ctx context.Context, source str
 		return all, nil
 	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu:
 		profile, _ := maccmsAPIProfileFor(source)
-		if allCategories && source == sourceModuR18 {
-			// catalogdump 全量枚举：里番主排序已钉死 t=6 即全量，
-			// 再枚举全站分类只是重复请求。
-			return all, nil
-		}
-		if !force && !allCategories {
-			engine.mu.Lock()
-			cached := append([]nativeCategory{}, engine.categoryOptions[source]...)
-			engine.mu.Unlock()
-			if len(cached) > 1 {
-				return cached, nil
+		if source == sourceModuR18 {
+			// 里番菜单收回 t=6 单类（与目录钉死口径一致），不联网拉
+			// 全站 42 类：单类时首页恢复轮播舞台，菜单也不再是
+			// 首页前置条件。采集枚举同样只需「全部」。
+			if allCategories {
+				return all, nil
 			}
+			if profile.timeFilter {
+				all = append(all, senlinTimeCategories...)
+			}
+			return append(all, nativeCategory{ID: profile.defaultTypeID, Name: "里番动漫"}), nil
+		}
+		engine.mu.Lock()
+		cachedMenu := append([]nativeCategory{}, engine.categoryOptions[source]...)
+		staleMenu := engine.categoryStale[source]
+		engine.mu.Unlock()
+		if !force && !allCategories && !staleMenu && len(cachedMenu) > 1 {
+			return cachedMenu, nil
 		}
 		if profile.timeFilter && !allCategories {
 			// 时间分类是各分类的子集，采集枚举时跳过，避免重复翻页。
 			all = append(all, senlinTimeCategories...)
 		}
 		// 分类菜单直接取接口 class 全量（含父/子分类），不维护白名单。
-		categories, fetchErr := engine.downloader.fetchMaccmsAPICategories(ctx, profile)
+		categories, fetchErr := engine.downloader.fetchMaccmsAPICategoriesForce(ctx, profile, force || allCategories || staleMenu)
 		if fetchErr != nil {
-			return nil, fetchErr
+			if allCategories {
+				// 采集枚举拉不到分类必须报错，不能拿兜底菜单冒充全量。
+				return nil, fetchErr
+			}
+			// 菜单拉失败不报错断首页：依次退回上次缓存菜单 → 本地
+			// 剧库条目分类名（local: 前缀，Dart 侧按本地分类建卡
+			// 并本地筛选）→ 只有全部+时间分类。舞台先建起来，
+			// 菜单下次进入再重试拉取。
+			if len(cachedMenu) > 1 {
+				return cachedMenu, nil
+			}
+			if local := engine.localLibraryCategories(source); len(local) > 0 {
+				return append(all, local...), nil
+			}
+			return all, nil
 		}
 		all = append(all, categories...)
 		// 全量枚举（采集）不覆盖 UI 分类缓存：那份不含时间筛选子项。
@@ -225,6 +288,7 @@ func (engine *nativeEngine) nativeCategoriesFull(ctx context.Context, source str
 				engine.categoryOptions = map[string][]nativeCategory{}
 			}
 			engine.categoryOptions[source] = all
+			delete(engine.categoryStale, source)
 			engine.writeCatalogDiskLocked()
 			engine.mu.Unlock()
 		}

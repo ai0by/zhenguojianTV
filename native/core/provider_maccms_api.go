@@ -817,21 +817,21 @@ type maccmsAPIPage struct {
 	Class     []maccmsAPIClass `json:"class"`
 }
 
-// fetchMaccmsAPICategories 从接口 ac=list 的 class 字段动态取全部分类
-// （父分类与子分类都保留，ParentID 记录 type_pid 供本地缓存父子匹配），
-// 不再在各站源 profile 里维护静态白名单。
-func (d *Downloader) fetchMaccmsAPICategories(ctx context.Context, profile maccmsAPIProfile) ([]nativeCategory, error) {
-	payload, err := d.maccmsAPIRequest(ctx, profile, url.Values{"ac": {"list"}, "pg": {"1"}})
-	if err != nil {
-		return nil, err
-	}
-	categories := make([]nativeCategory, 0, len(payload.Class))
+// parseMaccmsAPIClasses 解析接口 class 字段为分类菜单（父/子都保留，
+// ParentID 记录 type_pid）。defaultTypeID 源（魔都里番 t=6）菜单只给
+// 该单类：全站 42 类菜单会让首页舞台改走分类卡路径且更脆，单类时
+// 恢复轮播舞台。
+func parseMaccmsAPIClasses(profile maccmsAPIProfile, classes []maccmsAPIClass) []nativeCategory {
+	categories := make([]nativeCategory, 0, len(classes))
 	seen := map[string]bool{}
-	for _, entry := range payload.Class {
+	for _, entry := range classes {
 		if entry.TypeID <= 0 {
 			continue
 		}
 		id := strconv.FormatInt(int64(entry.TypeID), 10)
+		if profile.defaultTypeID != "" && id != profile.defaultTypeID {
+			continue
+		}
 		name := strings.TrimSpace(entry.TypeName)
 		if name == "" || seen[id] {
 			continue
@@ -843,6 +843,54 @@ func (d *Downloader) fetchMaccmsAPICategories(ctx context.Context, profile maccm
 		}
 		categories = append(categories, nativeCategory{ID: id, Name: name, ParentID: parent})
 	}
+	return categories
+}
+
+// stashMaccmsClasses / cachedMaccmsClasses：目录/搜索响应自带 class，
+// 成功请求顺手缓存，分类菜单直接复用，不再单独竞速一遍线路。
+func (d *Downloader) stashMaccmsClasses(profile maccmsAPIProfile, classes []maccmsAPIClass) {
+	parsed := parseMaccmsAPIClasses(profile, classes)
+	if len(parsed) == 0 {
+		return
+	}
+	d.maccmsClassMu.Lock()
+	if d.maccmsClasses == nil {
+		d.maccmsClasses = map[string][]nativeCategory{}
+	}
+	d.maccmsClasses[profile.source] = parsed
+	d.maccmsClassMu.Unlock()
+}
+
+func (d *Downloader) cachedMaccmsClasses(source string) []nativeCategory {
+	d.maccmsClassMu.Lock()
+	defer d.maccmsClassMu.Unlock()
+	return append([]nativeCategory{}, d.maccmsClasses[source]...)
+}
+
+// maccmsCategoryMaxBases：分类菜单只试记住线路 + 池首几条。菜单是
+// 首页前置条件，整池死线竞速会把舞台拖到超时；拉不到有缓存/本地
+// 分类兜底，不值得撞满整池。
+const maccmsCategoryMaxBases = 4
+
+// fetchMaccmsAPICategories 从接口 ac=list 的 class 字段动态取分类。
+// 优先复用目录请求已缓存的 class（零请求）；没有才限线路拉取。
+func (d *Downloader) fetchMaccmsAPICategories(ctx context.Context, profile maccmsAPIProfile) ([]nativeCategory, error) {
+	return d.fetchMaccmsAPICategoriesForce(ctx, profile, false)
+}
+
+// fetchMaccmsAPICategoriesForce：force 时绕过目录 class 缓存真拉接口。
+func (d *Downloader) fetchMaccmsAPICategoriesForce(ctx context.Context, profile maccmsAPIProfile, force bool) ([]nativeCategory, error) {
+	if !force {
+		if cached := d.cachedMaccmsClasses(profile.source); len(cached) > 0 {
+			return cached, nil
+		}
+	}
+	payload, err := d.maccmsAPIRequestLimited(ctx, profile,
+		url.Values{"ac": {"list"}, "pg": {"1"}}, maccmsCategoryMaxBases)
+	if err != nil {
+		return nil, err
+	}
+	categories := parseMaccmsAPIClasses(profile, payload.Class)
 	if len(categories) == 0 {
 		return nil, errors.New(profile.name + "暂未返回内容分类，请稍后重试")
 	}
@@ -919,7 +967,21 @@ var maccmsAPICandidateBases = func(d *Downloader, ctx context.Context, profile m
 const maccmsAPIHedgeDelay = 3 * time.Second
 
 func (d *Downloader) maccmsAPIRequest(ctx context.Context, profile maccmsAPIProfile, values url.Values) (maccmsAPIPage, error) {
+	return d.maccmsAPIRequestLimited(ctx, profile, values, 0)
+}
+
+// maccmsAPIRequestLimited 同 maccmsAPIRequest，但只试候选池首 maxBases
+// 条（记住线路排最前）；maxBases<=0 不限。
+func (d *Downloader) maccmsAPIRequestLimited(ctx context.Context, profile maccmsAPIProfile, values url.Values, maxBases int) (maccmsAPIPage, error) {
 	bases := maccmsAPICandidateBases(d, ctx, profile)
+	if maxBases > 0 && len(bases) > maxBases {
+		bases = bases[:maxBases]
+	}
+	return d.maccmsAPIRequestWithBases(ctx, profile, values, bases)
+}
+
+// maccmsAPIRequestWithBases 在给定线路顺序上对冲竞速（首条优先）。
+func (d *Downloader) maccmsAPIRequestWithBases(ctx context.Context, profile maccmsAPIProfile, values url.Values, bases []string) (maccmsAPIPage, error) {
 	if len(bases) == 0 {
 		return maccmsAPIPage{}, errors.New(profile.name + " 接口地址无效")
 	}
@@ -967,6 +1029,7 @@ func (d *Downloader) maccmsAPIRequest(ctx context.Context, profile maccmsAPIProf
 						d.rememberProviderHost(profile.source, parsed.Scheme+"://"+parsed.Host)
 					}
 				}
+				d.stashMaccmsClasses(profile, result.page.Class)
 				return result.page, nil
 			}
 			lastErr = result.err
@@ -1399,6 +1462,7 @@ func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAP
 	}
 	start()
 	var ids []string
+	winningBase := ""
 	var lastErr error
 	sawEmpty := false
 	finished := 0
@@ -1415,6 +1479,7 @@ func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAP
 			switch {
 			case result.err == nil && len(result.ids) > 0:
 				ids = result.ids
+				winningBase = result.base
 				if !isMaccmsAPIProxyTemplate(result.base) {
 					if parsed, parseErr := url.Parse(result.base); parseErr == nil && parsed.Host != "" {
 						d.rememberProviderHost(profile.source, parsed.Scheme+"://"+parsed.Host)
@@ -1442,9 +1507,20 @@ func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAP
 		}
 		return nil, false, errors.New(profile.name + "搜索失败")
 	}
-	detail, err := d.maccmsAPIRequest(ctx, profile, url.Values{
+	// 详情复用 suggest 胜出线路排首位（反代模板胜出时尤其关键：记住
+	// 线路记不了反代，重新竞速又要撞一遍死线），其余候选垫后兜底。
+	detailBases := make([]string, 0, len(bases))
+	if winningBase != "" {
+		detailBases = append(detailBases, winningBase)
+	}
+	for _, base := range bases {
+		if base != winningBase {
+			detailBases = append(detailBases, base)
+		}
+	}
+	detail, err := d.maccmsAPIRequestWithBases(ctx, profile, url.Values{
 		"ac": {"detail"}, "ids": {strings.Join(ids, ",")},
-	})
+	}, detailBases)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1454,6 +1530,11 @@ func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAP
 		// 本地后过滤；isend 未开（profile.isendFilter=false，编码层
 		// 已拒绝 e 段），这里不处理。
 		if filter.year != "" && strings.TrimSpace(row.Year) != filter.year {
+			continue
+		}
+		// 分类内搜索：suggest 不认 t 参数，按详情行 type_id 本地过滤，
+		// 否则分类内结果混入全站各类。
+		if filter.typeID != "" && strconv.Itoa(int(row.TypeID)) != filter.typeID {
 			continue
 		}
 		items = append(items, profile.dramaFromRow(row))

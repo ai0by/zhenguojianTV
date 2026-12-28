@@ -180,7 +180,18 @@ class CatalogBrowser {
         _menus[source.id] = menu;
         _revision++;
       } catch (_) {
-        failures.add(source.groupName);
+        // 菜单拉失败但本地剧库有分类可兜底建卡时不报错断首页；
+        // _buildChoices 会为该源生成 local: 分类，舞台照常建。
+        _revision++;
+        final hasLocalFallback =
+            (_library[source.id]?.values ?? const <Drama>[]).any(
+              (item) =>
+                  item.category.trim().isNotEmpty &&
+                  item.category.trim() != '未分类',
+            );
+        if (!hasLocalFallback && _menus[source.id] == null) {
+          failures.add(source.groupName);
+        }
       }
     });
     return failures.isEmpty ? null : '部分分类暂未加载，点击重试';
@@ -211,6 +222,17 @@ class CatalogBrowser {
       for (final category in _menus[source.id] ?? const <CatalogCategory>[]) {
         if (category.id.isEmpty) continue;
         final name = categoryName(category.name);
+        // 原生层菜单拉失败时下发的 local:<分类名> 兜底项：只能本地
+        // 筛选，按 local 分类建卡，不当站方分类发请求。
+        if (category.id.startsWith('local:')) {
+          choices.putIfAbsent(
+            name,
+            () => _CatalogChoice(
+              CatalogCategory('local:$name', name, local: true),
+            ),
+          );
+          continue;
+        }
         final choice = choices.putIfAbsent(
           name,
           () => _CatalogChoice(CatalogCategory('category:$name', name)),
@@ -218,9 +240,23 @@ class CatalogBrowser {
         choice.requests[source.id] = category.id;
       }
     }
+    // 在线筛选源平时不从本地拼分类（筛选走接口）；但菜单缺失/只有
+    // 时间分类时（线路差拉不到 class），退回本地剧库分类建卡，
+    // 否则首页舞台永远建不出来。菜单恢复后自动切回站方分类。
+    bool menuMissing(String sourceId) {
+      final menu = _menus[sourceId];
+      if (menu == null) return true;
+      return !menu.any(
+        (category) =>
+            category.id.isNotEmpty &&
+            !category.id.startsWith('h:') &&
+            !category.id.startsWith('local:'),
+      );
+    }
+
     final names = {
       for (final source in group.sources)
-        if (!onlineFilterSources.contains(source.id))
+        if (!onlineFilterSources.contains(source.id) || menuMissing(source.id))
           for (final item in _library[source.id]?.values ?? const <Drama>[])
             categoryName(item.category),
     }.toList()..sort();
@@ -376,7 +412,12 @@ class CatalogBrowser {
           filter.year.isEmpty &&
           filter.isend == null) {
         for (final source in group.sources) {
-          if (onlineFilterSources.contains(source.id)) continue;
+          // 在线筛选源平时不混本地条目；local: 兜底分类（菜单缺失）
+          // 例外，本地条目就是该分类的全部内容。
+          if (onlineFilterSources.contains(source.id) &&
+              !choice.category.local) {
+            continue;
+          }
           final offline = !SourceSite.byId(source.id).onlineSearch;
           for (final item in _library[source.id]?.values ?? const <Drama>[]) {
             if ((choice.category.local ||

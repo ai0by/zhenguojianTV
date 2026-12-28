@@ -49,10 +49,14 @@ type Downloader struct {
 	huangdouVIPProbes     map[string]huangdouVIPProbe
 	providerMu            sync.Mutex
 	providerHosts         map[string]string
-	limiter               *requestLimiter
-	proxyRouter           *proxyRouter
-	hongguoOnce           sync.Once
-	hongguo               *hongguoAppClient
+	// maccmsClassMu/Classes：目录请求响应自带的 class 分类缓存，
+	// 分类菜单请求可直接复用，不再为菜单重复竞速线路。
+	maccmsClassMu sync.Mutex
+	maccmsClasses map[string][]nativeCategory
+	limiter       *requestLimiter
+	proxyRouter   *proxyRouter
+	hongguoOnce   sync.Once
+	hongguo       *hongguoAppClient
 	// disableHongguoV5 只给单测用：fixture transport 拦截了 v4 路由，v5 请求
 	// 会误命中同一批 mock 响应，破坏针对 v4 的重试 / 签名断言。生产零值为 false，
 	// 即默认走 v5。
@@ -202,21 +206,24 @@ type nativePlan struct {
 }
 
 type nativeEngine struct {
-	lanMu            sync.Mutex
-	lan              *nativeLANServer
-	settingsMu       sync.Mutex
-	settings         nativeResourceSettings
-	readMu           sync.Mutex
-	reads            map[string]nativeReadRequest
-	readCount        int
-	work             map[string]bool
-	downloads        *nativeDownloads
-	downloader       *Downloader
-	directory        string
-	mu               sync.Mutex
-	catalogs         map[string][]nativeDrama
-	catalogStates    map[string]nativeCatalogState
-	categoryOptions  map[string][]nativeCategory
+	lanMu           sync.Mutex
+	lan             *nativeLANServer
+	settingsMu      sync.Mutex
+	settings        nativeResourceSettings
+	readMu          sync.Mutex
+	reads           map[string]nativeReadRequest
+	readCount       int
+	work            map[string]bool
+	downloads       *nativeDownloads
+	downloader      *Downloader
+	directory       string
+	mu              sync.Mutex
+	catalogs        map[string][]nativeDrama
+	catalogStates   map[string]nativeCatalogState
+	categoryOptions map[string][]nativeCategory
+	// categoryStale：旧版（v<4）静态分类菜单保留作兜底、待动态菜单
+	// 拉取成功后替换的站源集合。
+	categoryStale    map[string]bool
 	hongguoCatalog   *hongguoCatalogState
 	recommendations  map[string]nativeRecommendationState
 	catalogSaveError error

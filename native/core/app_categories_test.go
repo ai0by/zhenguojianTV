@@ -149,3 +149,67 @@ func TestLegacyResource404KeepsHealthyEndpoint(t *testing.T) {
 		t.Fatal("catalog did not remain usable", err)
 	}
 }
+
+func TestMaccmsCategoriesFallbackWhenFetchFails(t *testing.T) {
+	previous := maccmsAPICandidateBases
+	maccmsAPICandidateBases = func(d *Downloader, ctx context.Context, profile maccmsAPIProfile) []string {
+		return []string{"https://api.naixx.test/api.php/provide/vod/"}
+	}
+	t.Cleanup(func() { maccmsAPICandidateBases = previous })
+	engine := sourceFixtureEngine(t, func(request *http.Request) (*http.Response, error) {
+		return nil, errors.New("线路不通")
+	})
+	// 本地剧库有分类：菜单拉失败退回 local: 兜底，不报错。
+	engine.catalogs[sourceNaixx] = []nativeDrama{
+		{ID: "naixx:1", Source: sourceNaixx, Title: "示例甲", Category: "中文字幕"},
+		{ID: "naixx:2", Source: sourceNaixx, Title: "示例乙", Category: "中文字幕"},
+		{ID: "naixx:3", Source: sourceNaixx, Title: "示例丙", Category: "国产自拍"},
+	}
+	categories, err := engine.nativeCategories(context.Background(), sourceNaixx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, category := range categories {
+		found[category.ID] = true
+	}
+	if !found["local:中文字幕"] || !found["local:国产自拍"] {
+		t.Fatalf("本地分类兜底缺失: %+v", categories)
+	}
+	// 有缓存菜单时优先退回缓存菜单。
+	engine.categoryOptions = map[string][]nativeCategory{
+		sourceNaixx: {{Name: "全部"}, {ID: "29", Name: "中文字幕"}},
+	}
+	categories, err = engine.nativeCategories(context.Background(), sourceNaixx, true)
+	if err != nil || len(categories) != 2 || categories[1].ID != "29" {
+		t.Fatalf("缓存菜单兜底错误: %+v err=%v", categories, err)
+	}
+	// 采集枚举拉失败仍报错，不拿兜底冒充全量。
+	if _, err := engine.nativeCategoriesFull(context.Background(), sourceNaixx, false, true); err == nil {
+		t.Fatal("采集枚举拉失败应报错")
+	}
+}
+
+func TestModuR18CategoriesSingleTypeNoNetwork(t *testing.T) {
+	requests := 0
+	engine := sourceFixtureEngine(t, func(request *http.Request) (*http.Response, error) {
+		requests++
+		return nil, errors.New("不应联网")
+	})
+	categories, err := engine.nativeCategories(context.Background(), sourceModuR18, false)
+	if err != nil || requests != 0 {
+		t.Fatalf("里番菜单不应联网: requests=%d err=%v", requests, err)
+	}
+	real := 0
+	for _, category := range categories {
+		if category.ID != "" && !strings.HasPrefix(category.ID, "h:") {
+			real++
+			if category.ID != "6" {
+				t.Fatalf("里番菜单应只有 t=6: %+v", categories)
+			}
+		}
+	}
+	if real != 1 {
+		t.Fatalf("里番菜单应为单类: %+v", categories)
+	}
+}

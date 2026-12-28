@@ -56,9 +56,9 @@ func TestCatalogCacheStillReadsPlainJSON(t *testing.T) {
 	}
 }
 
-// v4 起 MacCMS 分类改为接口 class 动态获取：旧版缓存的白名单分类要清掉，
-// 其余站源的分类缓存保留。
-func TestCatalogCacheV3ClearsMaccmsCategoryWhitelist(t *testing.T) {
+// v4 起 MacCMS 分类改为接口 class 动态获取：旧版静态菜单不清仓，
+// 保留作拉取失败兜底并标记 stale 待动态菜单替换；其余源照常保留。
+func TestCatalogCacheV3KeepsMaccmsCategoryAsStaleFallback(t *testing.T) {
 	directory := t.TempDir()
 	plain, err := json.Marshal(nativeCatalogDisk{
 		Version:  3,
@@ -76,8 +76,9 @@ func TestCatalogCacheV3ClearsMaccmsCategoryWhitelist(t *testing.T) {
 	}
 	engine := &nativeEngine{directory: directory}
 	engine.loadCatalogCache()
-	if _, found := engine.categoryOptions[sourceSenlin]; found {
-		t.Fatalf("旧版白名单分类缓存应清理：%+v", engine.categoryOptions[sourceSenlin])
+	if len(engine.categoryOptions[sourceSenlin]) != 1 || !engine.categoryStale[sourceSenlin] {
+		t.Fatalf("旧版分类缓存应保留并标记 stale：%+v stale=%v",
+			engine.categoryOptions[sourceSenlin], engine.categoryStale)
 	}
 	if len(engine.categoryOptions[sourceHuangguoAI]) != 1 {
 		t.Fatalf("非 MacCMS 源分类缓存应保留：%+v", engine.categoryOptions)
