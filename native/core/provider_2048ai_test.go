@@ -64,14 +64,8 @@ func TestAI2048Catalog(t *testing.T) {
 
 func TestAI2048SearchKeepsDramaAndVideo(t *testing.T) {
 	downloader := ai2048Fixture(t, func(request *http.Request) (*http.Response, error) {
-		// 真实 /search 行不带 categoryId，视频行靠详情补分类再过滤。
-		switch request.URL.Path {
-		case "/api/v1/videos/202":
-			return sourceFixtureResponse(request, http.StatusOK, `{"code":200,"message":"ok","data":{"id":202,"title":"示例单视频","categoryId":1,"categoryName":"国产自拍"}}`), nil
-		case "/api/v1/videos/203":
-			return sourceFixtureResponse(request, http.StatusOK, `{"code":200,"message":"ok","data":{"id":203,"title":"示例分集视频","categoryId":29,"categoryName":"成人短剧"}}`), nil
-		case "/api/v1/search":
-		default:
+		// 搜索不再回查视频详情补分类，也不再按视频分类过滤（帖子仍不纳入）。
+		if request.URL.Path != "/api/v1/search" {
 			t.Fatalf("意外请求 %s", request.URL.Path)
 		}
 		query := request.URL.Query()
@@ -81,7 +75,7 @@ func TestAI2048SearchKeepsDramaAndVideo(t *testing.T) {
 		body := `{"code":200,"message":"ok","data":{"items":[
 		 {"id":201,"contentType":"drama","title":"示例短剧","coverUrl":"https://img.test/c.jpg","episodeCount":5,"viewCount":777},
 		 {"id":202,"contentType":"video","title":"示例单视频","coverUrl":"https://img.test/d.jpg","episodeCount":0,"viewCount":1},
-		 {"id":203,"contentType":"video","title":"示例分集视频","coverUrl":"https://img.test/e.jpg"},
+		 {"id":203,"contentType":"video","title":"示例分集视频","coverUrl":"https://img.test/e.jpg","categoryId":29},
 		 {"id":204,"contentType":"post","title":"示例帖子","coverUrl":"https://img.test/f.jpg"}
 		],"total":4,"page":1,"size":24,"totalPages":1}}`
 		return sourceFixtureResponse(request, http.StatusOK, body), nil
@@ -90,7 +84,8 @@ func TestAI2048SearchKeepsDramaAndVideo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("搜索失败: %v", err)
 	}
-	if len(items) != 2 || more || items[0].ID != "2048ai:d201" || items[0].Heat != "777" || items[1].ID != "2048ai:v202" {
+	if len(items) != 3 || more || items[0].ID != "2048ai:d201" || items[0].Heat != "777" ||
+		items[1].ID != "2048ai:v202" || items[2].ID != "2048ai:v203" {
 		t.Errorf("搜索结果错误: %+v more=%v", items, more)
 	}
 }
@@ -206,11 +201,11 @@ func TestAI2048CatalogMergeAndCategories(t *testing.T) {
 	if err != nil || !more {
 		t.Fatalf("全部目录失败: more=%v err=%v", more, err)
 	}
-	if len(items) != 2 || items[0].ID != "2048ai:d101" || items[1].ID != "2048ai:v501" {
+	if len(items) != 3 || items[0].ID != "2048ai:d101" || items[1].ID != "2048ai:v502" || items[2].ID != "2048ai:v501" {
 		t.Errorf("两路合并或发布时间混排错误: %+v", items)
 	}
 	videoItems, _, err := downloader.fetchAI2048CatalogPage(context.Background(), 1, "v:1", "")
-	if err != nil || len(videoItems) != 1 || videoItems[0].ID != "2048ai:v501" {
+	if err != nil || len(videoItems) != 2 || videoItems[0].ID != "2048ai:v501" || videoItems[1].ID != "2048ai:v502" {
 		t.Errorf("视频分类目录错误: %+v err=%v", videoItems, err)
 	}
 	if !validNativeCategory(sourceAI2048, "drama") || !validNativeCategory(sourceAI2048, "v:1") ||

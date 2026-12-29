@@ -806,7 +806,7 @@ func TestApplyCatalogSnapshotModuKeepsAllItems(t *testing.T) {
 		catalogs:      map[string][]nativeDrama{},
 		catalogStates: map[string]nativeCatalogState{},
 	}
-	// 分类白名单与标题过滤都已删除：普通源快照里的里番/伦理/学生条目全部保留。
+	// 灌库不做内容过滤（魔都白名单过滤在采集侧完成）：快照里的里番/伦理/学生条目全部保留。
 	err := engine.applyCatalogSnapshotPayload(sourceModu, catalogSnapshotPayload{
 		Source: sourceModu,
 		Items: []nativeDrama{

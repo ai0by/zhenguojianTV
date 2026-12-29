@@ -948,8 +948,8 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		result.HasMore = more
 		return result, nil
 	}
-	// 森林资源（2026-12）：MacCMS JSON 采集接口，搜索走 wd 参数，
-	// 结果只按标题边界词过滤（分类白名单已删除，不再按分类过滤）。
+	// 森林资源（2026-12）：MacCMS JSON 采集接口，搜索走 wd 参数；
+	// 除魔都双源保留分类白名单外，其余站源不再做分类/标题过滤。
 	if query != "" {
 		if _, found := maccmsAPIProfileFor(source); found {
 			items, more, err := d.fetchMaccmsAPICatalogPage(ctx, source, page, category, query)

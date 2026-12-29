@@ -48,9 +48,16 @@ func TestMaccmsCompositeCategoryParseAndGating(t *testing.T) {
 		!validNativeCategory(sourceSenlin, "22+y:2025") {
 		t.Error("已开 flag 的站复合编码应放行")
 	}
-	// 分类白名单已删除：魔都普通源里番分类编码同样有效。
-	if !validNativeCategory(sourceModu, "6+y:2025") {
-		t.Error("魔都普通源分类编码应有效")
+	// 分类白名单只在魔都双源保留：魔都动漫只收普通动漫 1–5 类，
+	// 里番/伦理编码拒绝；魔都里番只收 t=6；其他 MacCMS 源不限制。
+	if validNativeCategory(sourceModu, "6+y:2025") || validNativeCategory(sourceModu, "39") {
+		t.Error("魔都动漫里番/伦理分类应被白名单拒绝")
+	}
+	if !validNativeCategory(sourceModuR18, "6+y:2025") || validNativeCategory(sourceModuR18, "2") {
+		t.Error("魔都里番分类白名单错误")
+	}
+	if !validNativeCategory(sourceHeitao, "6+h:24") || !validNativeCategory(sourceNaixx, "29") {
+		t.Error("其他站源不应做分类过滤")
 	}
 }
 

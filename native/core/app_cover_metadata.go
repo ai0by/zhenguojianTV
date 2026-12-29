@@ -96,6 +96,9 @@ func (d *Downloader) nativeCoverAddress(ctx context.Context, drama nativeDrama) 
 			if strconv.FormatInt(int64(row.ID), 10) != id {
 				continue
 			}
+			if !profile.allowedCategory(int(row.TypeID)) {
+				continue
+			}
 			playURL := ""
 			if chapters := parseMaccmsAPIPlayURL(row.PlayURL); len(chapters) > 0 {
 				playURL = chapters[0].VideoURL

@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -27,8 +26,7 @@ import (
 //	GET /videos/<id>?productId=1                            视频详情（单集）
 //
 // 目录两路并集：短剧约 359 部、视频约 2.2 万条（2026-12 实测），帖子
-// 不纳入。视频里 categoryId=29 是成人短剧的分集单视频，与短剧重复，
-// 排除。短剧与视频是两套独立编号，ID 加 d/v 前缀区分（2048ai:d123 /
+// 不纳入。短剧与视频是两套独立编号，ID 加 d/v 前缀区分（2048ai:d123 /
 // 2048ai:v456），存量裸 id 2048ai:123 回落为短剧。
 //
 // API 在独立域名上，与站点域名分开轮换，所以基址单独维护，不走
@@ -90,8 +88,6 @@ type ai2048Drama struct {
 	BackupURLs   []string `json:"backupVideoUrls"`
 }
 
-const ai2048ExcludedVideoCategory = 29
-
 var ai2048Categories = []nativeCategory{
 	{ID: "drama", Name: "短剧·热门"},
 	{ID: "drama:latest", Name: "短剧·最新"},
@@ -120,18 +116,6 @@ func validAI2048Category(category string) bool {
 		}
 	}
 	return false
-}
-
-func ai2048VideoCategoryAllowed(id int) bool {
-	return validAI2048Category("v:" + strconv.Itoa(id))
-}
-
-// ai2048RowAllowed 只保留视频分类合法性校验，标题过滤已全部去掉。
-func ai2048RowAllowed(row ai2048Drama, kind string) bool {
-	if kind == "v" {
-		return ai2048VideoCategoryAllowed(row.CategoryID)
-	}
-	return true
 }
 
 func ai2048ParseSourceID(value string) (kind, numeric string, ok bool) {
@@ -325,9 +309,6 @@ func ai2048RowsToDramas(rows []ai2048Drama, kind string) []Drama {
 		if row.ID <= 0 || seen[row.ID] || strings.TrimSpace(row.Title) == "" {
 			continue
 		}
-		if !ai2048RowAllowed(row, kind) {
-			continue
-		}
 		seen[row.ID] = true
 		items = append(items, ai2048DramaFromRow(row, kind))
 	}
@@ -339,61 +320,6 @@ func ai2048HasMore(payload ai2048Page, page int) bool {
 		return payload.TotalPages > page
 	}
 	return len(payload.Items) >= ai2048PageSize
-}
-
-// ai2048ResolveSearchRows 补齐搜索行的分类。/search 返回行不带
-// categoryId/categoryName（2026-12-27 实测），而视频行过滤靠
-// CategoryID 白名单，缺字段会被整页丢弃、搜索恒空。分类内搜索
-// 服务端已按 categoryId 过滤，直接用请求分类；全站搜索逐行查
-// /videos/<id> 详情补分类（详情带 categoryId），查不到或分类
-// 不在白名单的行保持 CategoryID=0，后续过滤 fail-closed 丢弃，
-// 排除类不会因为缺字段漏进来。
-func (d *Downloader) ai2048ResolveSearchRows(ctx context.Context, rows []ai2048Drama, category string) {
-	if strings.HasPrefix(category, "v:") {
-		if id, err := strconv.Atoi(strings.TrimPrefix(category, "v:")); err == nil {
-			for index := range rows {
-				if rows[index].ContentType == "video" && rows[index].CategoryID == 0 {
-					rows[index].CategoryID = id
-				}
-			}
-		}
-		return
-	}
-	semaphore := make(chan struct{}, 6)
-	var wait sync.WaitGroup
-	for index := range rows {
-		row := &rows[index]
-		if row.ContentType != "video" || row.CategoryID != 0 || row.ID <= 0 {
-			continue
-		}
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
-			select {
-			case semaphore <- struct{}{}:
-				defer func() { <-semaphore }()
-			case <-ctx.Done():
-				return
-			}
-			data, err := d.ai2048Request(ctx, "/videos/"+strconv.FormatInt(row.ID, 10), url.Values{"productId": {"1"}})
-			if err != nil {
-				return
-			}
-			var detail ai2048Drama
-			if json.Unmarshal(data, &detail) != nil || detail.ID != row.ID {
-				return
-			}
-			row.CategoryID = detail.CategoryID
-			row.CategoryName = detail.CategoryName
-			if len(row.Tags) == 0 {
-				row.Tags = detail.Tags
-			}
-			if row.Description == "" {
-				row.Description = detail.Description
-			}
-		}()
-	}
-	wait.Wait()
 }
 
 func (d *Downloader) fetchAI2048CatalogPage(ctx context.Context, page int, category, query string) ([]Drama, bool, error) {
@@ -437,7 +363,6 @@ func (d *Downloader) fetchAI2048CatalogPageSort(ctx context.Context, page int, c
 		if err != nil {
 			return nil, false, err
 		}
-		d.ai2048ResolveSearchRows(ctx, payload.Items, category)
 		items := make([]Drama, 0, len(payload.Items))
 		seen := map[string]bool{}
 		for _, row := range payload.Items {
@@ -451,9 +376,6 @@ func (d *Downloader) fetchAI2048CatalogPageSort(ctx context.Context, page int, c
 				continue
 			}
 			if row.ID <= 0 || strings.TrimSpace(row.Title) == "" {
-				continue
-			}
-			if !ai2048RowAllowed(row, kind) {
 				continue
 			}
 			key := kind + strconv.FormatInt(row.ID, 10)
@@ -519,7 +441,7 @@ func (d *Downloader) fetchAI2048CatalogPageSort(ctx context.Context, page int, c
 	}
 	merged := make([]datedDrama, 0, len(videoPayload.Items)+len(dramaPayload.Items))
 	for _, row := range videoPayload.Items {
-		if row.ID <= 0 || strings.TrimSpace(row.Title) == "" || !ai2048RowAllowed(row, "v") {
+		if row.ID <= 0 || strings.TrimSpace(row.Title) == "" {
 			continue
 		}
 		merged = append(merged, datedDrama{ai2048DramaFromRow(row, "v"), row.PublishedAt})
@@ -717,9 +639,6 @@ func (d *Downloader) fetchAI2048VideoDetail(ctx context.Context, numericID strin
 	if payload.ID <= 0 || strconv.FormatInt(payload.ID, 10) != numericID {
 		return Drama{}, nil, errors.New("2048AI 详情与请求视频不符")
 	}
-	if !ai2048RowAllowed(payload, "v") {
-		return Drama{}, nil, errContentExcluded
-	}
 	if strings.TrimSpace(payload.VideoURL) == "" && len(payload.BackupURLs) == 0 {
 		return Drama{}, nil, errors.New("该视频暂无可用播放地址")
 	}
@@ -792,9 +711,6 @@ func (d *Downloader) resolveAI2048Playback(ctx context.Context, task Task) (prov
 		var payload ai2048Drama
 		if err := json.Unmarshal(data, &payload); err != nil {
 			return providerMedia{}, errors.New("2048AI 详情数据格式无效")
-		}
-		if !ai2048RowAllowed(payload, "v") {
-			return providerMedia{}, errContentExcluded
 		}
 		for _, candidate := range append([]string{payload.VideoURL}, payload.BackupURLs...) {
 			address := ai2048PlaybackURL(candidate)

@@ -195,7 +195,7 @@ func parseViewsMetric(text string) int64 {
 	return value
 }
 
-// moduLibraryDataset 用本地剧库全量排（不再按分类/标题过滤）。
+// moduLibraryDataset 用本地剧库全量排（仅魔都双源按分类白名单过滤）。
 func (d *Downloader) moduLibraryDataset(board rankingBoard) (computedDataset, bool) {
 	if d.rankingLibrary == nil {
 		return computedDataset{}, false
@@ -210,6 +210,10 @@ func (d *Downloader) moduLibraryDataset(board rankingBoard) (computedDataset, bo
 	withViews := 0
 	for _, row := range d.rankingLibrary(board.Source) {
 		if row.Source != board.Source || row.Title == "" {
+			continue
+		}
+		// 魔都双源保留分类过滤：旧全站缓存混入的里番/伦理不进榜单。
+		if !profile.categoryNameAllowed(row.Category) {
 			continue
 		}
 		metric := parseViewsMetric(row.Views)
@@ -270,6 +274,11 @@ func (d *Downloader) moduRankingDataset(ctx context.Context, board rankingBoard)
 	categoryIDs := []string{}
 	if profile.defaultTypeID != "" {
 		categoryIDs = append(categoryIDs, profile.defaultTypeID)
+	} else if len(profile.categories) > 0 {
+		// 魔都动漫保留分类过滤：榜单在线抓取只遍历白名单五类。
+		for _, category := range profile.categories {
+			categoryIDs = append(categoryIDs, category.ID)
+		}
 	} else {
 		categories, fetchErr := d.fetchMaccmsAPICategories(ctx, profile)
 		if fetchErr != nil {
@@ -310,6 +319,9 @@ func (d *Downloader) moduRankingDataset(ctx context.Context, board rankingBoard)
 					}
 					mu.Lock()
 					for _, row := range payload.List {
+						if !profile.allowedCategory(int(row.TypeID)) {
+							continue
+						}
 						drama := profile.dramaFromRow(row)
 						if drama.ID == "" || drama.Title == "" || seen[drama.ID] {
 							continue

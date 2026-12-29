@@ -123,7 +123,7 @@ func validNativeCategory(source, category string) bool {
 	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu:
 		profile, found := maccmsAPIProfileFor(source)
 		filter, valid := parseSenlinCategory(category)
-		return found && valid && profile.filterAllowed(filter)
+		return found && valid && profile.filterAllowed(filter) && profile.allowedCategoryID(filter.typeID)
 	case sourceHuangdou:
 		// 黄豆 UI 没有分类，但目录抓取用 `order:<v>` 切换排序维度
 		// （单排序被站点卡在 3000 部，三种排序并集才是 5000）。
@@ -249,6 +249,14 @@ func (engine *nativeEngine) nativeCategoriesFull(ctx context.Context, source str
 				all = append(all, senlinTimeCategories...)
 			}
 			return append(all, nativeCategory{ID: profile.defaultTypeID, Name: "里番动漫"}), nil
+		}
+		if len(profile.categories) > 0 {
+			// 魔都动漫保留分类过滤：只接普通动漫五类（时间分类是子集，
+			// 采集枚举时跳过），不走全站 class 动态菜单，避免混入里番/伦理。
+			if profile.timeFilter && !allCategories {
+				all = append(all, senlinTimeCategories...)
+			}
+			return append(all, profile.categories...), nil
 		}
 		engine.mu.Lock()
 		cachedMenu := append([]nativeCategory{}, engine.categoryOptions[source]...)

@@ -537,17 +537,29 @@ func TestModuHTTPDirectLineFullChain(t *testing.T) {
 	}
 }
 
-func TestModuProfilesNoCategoryFilterAndR18Default(t *testing.T) {
-	// 分类白名单已删除：普通源与里番源任意数字分类编码都有效。
-	for _, id := range []string{"6", "39", "2", "h:24"} {
+func TestModuProfilesKeepCategoryWhitelistAndR18Default(t *testing.T) {
+	// 仅魔都双源保留分类白名单：动漫只收 1–5 类，里番只收 t=6；
+	// 其余站源无分类过滤。
+	for _, id := range []string{"1", "2", "5", "2+h:168+y:2025+e:1", "h:24"} {
 		if !validNativeCategory(sourceModu, id) {
-			t.Fatalf("魔都普通源分类 %s 应有效", id)
+			t.Fatalf("魔都动漫分类 %s 应有效", id)
 		}
 	}
-	for _, id := range []string{"6", "2"} {
-		if !validNativeCategory(sourceModuR18, id) {
-			t.Fatalf("魔都里番分类 %s 应有效", id)
+	for _, id := range []string{"6", "39", "0"} {
+		if validNativeCategory(sourceModu, id) {
+			t.Fatalf("魔都动漫分类 %s 应被白名单拒绝", id)
 		}
+	}
+	if !validNativeCategory(sourceModuR18, "6") || !validNativeCategory(sourceModuR18, "6+y:2025") {
+		t.Fatal("魔都里番 t=6 应有效")
+	}
+	for _, id := range []string{"1", "2", "39"} {
+		if validNativeCategory(sourceModuR18, id) {
+			t.Fatalf("魔都里番分类 %s 应被白名单拒绝", id)
+		}
+	}
+	if !validNativeCategory(sourceNaixx, "29") || !validNativeCategory(sourceSenlin, "39") {
+		t.Fatal("其他 MacCMS 源不应做分类过滤")
 	}
 	if canonicalProviderSource("caiji.moduapi.cc") != sourceModu ||
 		canonicalProviderSource("魔都里番") != sourceModuR18 ||
@@ -592,49 +604,51 @@ func TestModuProfilesNoCategoryFilterAndR18Default(t *testing.T) {
 		case query.Get("ids") == "11":
 			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":1,"list":[
 			 {"vod_id":"11","vod_name":"示例番剧","type_id":"2","type_name":"日韩动漫","vod_play_url":"第1集$https://cdn.test/a.m3u8#第2集$https://cdn.test/b.m3u8"}]}`), nil
+		case query.Get("t") == "1":
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":2,"list":[
+			 {"vod_id":"31","vod_name":"示例国产番","type_id":"1","type_name":"国产动漫","vod_time":"2026-12-28 09:00:00","vod_pic":"https://img.test/c.jpg"},
+			 {"vod_id":"11","vod_name":"示例番剧","type_id":"2","type_name":"日韩动漫","vod_time":"2026-12-28 10:00:00","vod_pic":"https://img.test/a.jpg"}]}`), nil
+		case query.Get("t") == "2":
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":2,"list":[
+			 {"vod_id":"14","vod_name":"示例番剧二","type_id":"2","type_name":"日韩动漫","vod_time":"2026-12-28 11:00:00","vod_pic":"https://img.test/d.jpg"},
+			 {"vod_id":"12","vod_name":"示例里番","type_id":"6","type_name":"里番动漫","vod_time":"2026-12-28 12:00:00"}]}`), nil
+		case query.Get("t") == "3" || query.Get("t") == "4" || query.Get("t") == "5":
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":0,"list":[]}`), nil
 		case query.Get("t") == "6":
 			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":2,"total":30,"list":[
 			 {"vod_id":"21","vod_name":"示例里番甲","type_id":"6","type_name":"里番动漫","vod_pic":"https://img.test/r.jpg"},
 			 {"vod_id":"22","vod_name":"学生示例乙","type_id":"6","type_name":"里番动漫"},
 			 {"vod_id":"23","vod_name":"示例番剧丙","type_id":"2","type_name":"日韩动漫"}]}`), nil
-		case query.Get("t") == "":
-			// 「全部」单次请求（不带 t）：不再按分类过滤，里番/伦理行都保留。
-			// 首屏少于 20 条会补下一页，补页返回空即停。
-			if query.Get("pg") != "1" {
-				return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":2,"pagecount":3,"total":50,"list":[]}`), nil
-			}
-			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":3,"total":50,"list":[
-			 {"vod_id":"11","vod_name":"示例番剧","type_id":"2","type_name":"日韩动漫","vod_pic":"https://img.test/a.jpg"},
-			 {"vod_id":"12","vod_name":"示例里番","type_id":"6","type_name":"里番动漫"},
-			 {"vod_id":"13","vod_name":"示例伦理","type_id":"39","type_name":"伦理片"},
-			 {"vod_id":"14","vod_name":"学生示例","type_id":"2","type_name":"日韩动漫"}]}`), nil
 		}
 		t.Fatalf("意外请求 %s", request.URL.RawQuery)
 		return nil, errors.New("unexpected")
 	})
-	// 「全部」不再逐类并发合并：单次请求不带 t，分类/标题都不过滤。
-	items, more, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceModu, 1, "", "")
-	if err != nil || len(items) != 4 || !more {
-		t.Fatalf("魔都全部目录失败: %d more=%v %v", len(items), more, err)
-	}
-	if items[0].ID != "modu:11" || items[1].ID != "modu:12" || items[2].ID != "modu:13" || items[3].ID != "modu:14" {
-		t.Fatalf("魔都全部应保留全部条目: %v", items)
-	}
-	// 搜索全局 wd 混入里番/伦理，分类白名单已删，全部保留。
-	items, _, err = downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceModu, 1, "", "示例")
+	// 魔都动漫「全部」逐类并发查询 1–5 类，只保留白名单分类行，按时间倒序。
+	items, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceModu, 1, "", "")
 	if err != nil || len(items) != 3 {
-		t.Fatalf("魔都搜索不应按分类过滤: %v %v", items, err)
+		t.Fatalf("魔都全部目录应只保留 1–5 类: %v err=%v", items, err)
 	}
-	// 普通源详情不再拒绝里番 id；里番源详情不再拒绝普通番 id。
-	if drama, chapters, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceModu, "12"); err != nil || len(chapters) != 1 || drama.ID != "modu:12" {
-		t.Fatalf("普通源应允许里番详情: %v %v", drama, err)
+	if items[0].ID != "modu:14" || items[1].ID != "modu:11" || items[2].ID != "modu:31" {
+		t.Fatalf("魔都全部目录排序或过滤错误: %v", items)
 	}
-	if _, _, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceModuR18, "11"); err != nil {
-		t.Fatalf("里番源应允许普通番详情: %v", err)
+	// 搜索全局 wd 混入里番/伦理，魔都动漫只保留普通动漫类。
+	items, _, err = downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceModu, 1, "", "示例")
+	if err != nil || len(items) != 1 || items[0].ID != "modu:11" {
+		t.Fatalf("魔都搜索应按白名单过滤: %v err=%v", items, err)
 	}
-	// 里番「全部」钉死 t=6，标题过滤已去掉，返回全部 3 条。
+	// 详情：魔都动漫拒绝里番 id，魔都里番拒绝普通番 id。
+	if _, _, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceModu, "12"); !errors.Is(err, errContentExcluded) {
+		t.Fatalf("魔都动漫详情应拒绝里番: %v", err)
+	}
+	if _, _, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceModuR18, "11"); !errors.Is(err, errContentExcluded) {
+		t.Fatalf("魔都里番详情应拒绝普通番: %v", err)
+	}
+	if drama, chapters, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceModuR18, "12"); err != nil || len(chapters) != 1 || drama.ID != "modu-r18:12" {
+		t.Fatalf("魔都里番详情错误: %v %v", drama, err)
+	}
+	// 魔都里番「全部」钉死 t=6，只保留 type_id=6 的行。
 	items, _, err = downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceModuR18, 1, "", "")
-	if err != nil || len(items) != 3 || items[0].ID != "modu-r18:21" || items[2].ID != "modu-r18:23" {
+	if err != nil || len(items) != 2 || items[0].ID != "modu-r18:21" || items[1].ID != "modu-r18:22" {
 		t.Fatalf("魔都里番目录失败: %v %v", items, err)
 	}
 }
