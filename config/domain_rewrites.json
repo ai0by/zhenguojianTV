@@ -1,5 +1,5 @@
 {
-  "revision": 202612291423,
+  "revision": 202612291437,
   "rules": [
     {
       "hostFrom": "thm3u8.com",
@@ -9,6 +9,18 @@
     },
     {
       "hostFrom": "thm3u8.vip",
+      "hostTo": "thm3u8.co",
+      "kind": "play",
+      "source": "taohua"
+    },
+    {
+      "hostFrom": "aits1.vip",
+      "hostTo": "aim3u8.vip",
+      "kind": "play",
+      "source": "taohua"
+    },
+    {
+      "hostFrom": "thts4.top",
       "hostTo": "thm3u8.co",
       "kind": "play",
       "source": "taohua"

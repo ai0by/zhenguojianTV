@@ -48,6 +48,7 @@ type domainRewriteDocument struct {
 
 // 内置兜底规则（与 config/domain_rewrites.json 保持一致）：
 // 桃花播放 thm3u8.com→.org、.vip→.co（2026-12-26 主站公告）；
+// 桃花分片域 aits1→aim3u8、thts4→thm3u8.co（2026-12-29 实测慢域换快域）；
 // 鲨鱼 macrep 播放迁移（2026-12-26 公告 58 条，2609 按路径月份分流）
 // 与封面旧域 sycdn→un（http）；森林封面死域→2604 别名；黑桃 vod→play；
 // 155 播放 2612→b.v155p261209（实测更快，b.v155p.com 按 2026-12-09 公告迁移）；
@@ -56,6 +57,8 @@ type domainRewriteDocument struct {
 var builtinDomainRewriteRules = []domainRewriteRule{
 	{Source: sourceTaohua, HostFrom: "thm3u8.com", HostTo: "thm3u8.org", Kind: domainRewritePlay},
 	{Source: sourceTaohua, HostFrom: "thm3u8.vip", HostTo: "thm3u8.co", Kind: domainRewritePlay},
+	{Source: sourceTaohua, HostFrom: "aits1.vip", HostTo: "aim3u8.vip", Kind: domainRewritePlay},
+	{Source: sourceTaohua, HostFrom: "thts4.top", HostTo: "thm3u8.co", Kind: domainRewritePlay},
 	{Source: sourceShayu, HostFrom: "2603.sysl2026.com", HostTo: "2603.shayuv261209.com", Kind: domainRewritePlay},
 	{Source: sourceShayu, HostFrom: "cdn2.shayubf3.com", HostTo: "cdn2.shayuv261209.com", Kind: domainRewritePlay},
 	{Source: sourceShayu, HostFrom: "2609.sysl2026.com", HostTo: "2611.sysl2026.com", Kind: domainRewritePlay, PathPrefix: "/202611"},

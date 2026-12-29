@@ -11,6 +11,8 @@ func TestDomainRewriteBuiltinRules(t *testing.T) {
 	cases := []struct{ source, kind, in, want string }{
 		{sourceTaohua, domainRewritePlay, "https://thm3u8.com/x/index.m3u8", "https://thm3u8.org/x/index.m3u8"},
 		{sourceTaohua, domainRewritePlay, "https://thm3u8.vip/x/index.m3u8", "https://thm3u8.co/x/index.m3u8"},
+		{sourceTaohua, domainRewritePlay, "https://aits1.vip/20261226/x/seg_00000.ts", "https://aim3u8.vip/20261226/x/seg_00000.ts"},
+		{sourceTaohua, domainRewritePlay, "https://thts4.top/20261228/x/seg_00000.jpg", "https://thm3u8.co/20261228/x/seg_00000.jpg"},
 		{sourceShayu, domainRewritePlay, "https://2609.sysl2026.com/20261127/x/index.m3u8", "https://2611.sysl2026.com/20261127/x/index.m3u8"},
 		{sourceShayu, domainRewriteCover, "https://sycdn.kd-pic6669.com/x.jpg", "http://un.shayu260522.top/x.jpg"},
 		{sourceSenlin, domainRewriteCover, "https://1028.slp261028.top/upload/vod/x.jpg", "https://2604.senlin2026.com/upload/vod/x.jpg"},
