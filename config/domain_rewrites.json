@@ -1,5 +1,5 @@
 {
-  "revision": 202612262252,
+  "revision": 202612291423,
   "rules": [
     {
       "hostFrom": "thm3u8.com",
@@ -76,6 +76,30 @@
       "hostTo": "play.djqiepian.app",
       "kind": "cover",
       "source": "heitao"
+    },
+    {
+      "hostFrom": "2612.v155p.com",
+      "hostTo": "b.v155p261209.com",
+      "kind": "play",
+      "source": "zy155"
+    },
+    {
+      "hostFrom": "b.v155p.com",
+      "hostTo": "b.v155p261209.com",
+      "kind": "play",
+      "source": "zy155"
+    },
+    {
+      "hostFrom": "vostrely.com",
+      "hostTo": "bfkjnwevjvnxx.com",
+      "kind": "play",
+      "source": "naixx"
+    },
+    {
+      "hostFrom": "tsbfnxx.com",
+      "hostTo": "bfkjnwevjvnxx.com",
+      "kind": "play",
+      "source": "naixx"
     }
   ],
   "ttlSeconds": 3600,

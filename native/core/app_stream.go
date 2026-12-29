@@ -287,6 +287,9 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 				return ""
 			}
 			address := parsed.ResolveReference(relative).String()
+			// 播放列表里的绝对/相对分片地址也走域名改写表：奶香香分片域
+			// tsbfnxx.com:65、155 旧播放域等能随配置切到更快的媒体域。
+			address = applyDomainRewrite(session.source, domainRewritePlay, address)
 			if !isProviderHTTPMediaURL(address) {
 				return ""
 			}

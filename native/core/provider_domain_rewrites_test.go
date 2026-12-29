@@ -16,6 +16,9 @@ func TestDomainRewriteBuiltinRules(t *testing.T) {
 		{sourceSenlin, domainRewriteCover, "https://1028.slp261028.top/upload/vod/x.jpg", "https://2604.senlin2026.com/upload/vod/x.jpg"},
 		{sourceTaohua, domainRewriteCover, "https://thm3u8.com/x.jpg", "https://thm3u8.com/x.jpg"},
 		{sourceSenlin, domainRewritePlay, "https://thm3u8.com/x/index.m3u8", "https://thm3u8.com/x/index.m3u8"},
+		{source155, domainRewritePlay, "https://2612.v155p.com/20261228/x/index.m3u8", "https://b.v155p261209.com/20261228/x/index.m3u8"},
+		{sourceNaixx, domainRewritePlay, "https://vostrely.com/20261228/x/index.m3u8", "https://bfkjnwevjvnxx.com/20261228/x/index.m3u8"},
+		{sourceNaixx, domainRewritePlay, "https://tsbfnxx.com:65/20261228/x/index.ts", "https://bfkjnwevjvnxx.com/20261228/x/index.ts"},
 	}
 	for _, c := range cases {
 		if got := applyDomainRewrite(c.source, c.kind, c.in); got != c.want {

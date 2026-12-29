@@ -49,7 +49,10 @@ type domainRewriteDocument struct {
 // 内置兜底规则（与 config/domain_rewrites.json 保持一致）：
 // 桃花播放 thm3u8.com→.org、.vip→.co（2026-12-26 主站公告）；
 // 鲨鱼 macrep 播放迁移（2026-12-26 公告 58 条，2609 按路径月份分流）
-// 与封面旧域 sycdn→un（http）；森林封面死域→2604 别名；黑桃 vod→play。
+// 与封面旧域 sycdn→un（http）；森林封面死域→2604 别名；黑桃 vod→play；
+// 155 播放 2612→b.v155p261209（实测更快，b.v155p.com 按 2026-12-09 公告迁移）；
+// 奶香香播放 vostrely→bfkjnwevjvnxx（2026-12-29 公告），分片域 tsbfnxx→同域
+// （443 直连实测比 :65 快）。
 var builtinDomainRewriteRules = []domainRewriteRule{
 	{Source: sourceTaohua, HostFrom: "thm3u8.com", HostTo: "thm3u8.org", Kind: domainRewritePlay},
 	{Source: sourceTaohua, HostFrom: "thm3u8.vip", HostTo: "thm3u8.co", Kind: domainRewritePlay},
@@ -63,6 +66,10 @@ var builtinDomainRewriteRules = []domainRewriteRule{
 	{Source: sourceSenlin, HostFrom: "1111.slp261111.top", HostTo: "2604.senlin2026.com", Kind: domainRewriteCover},
 	{Source: sourceHeitao, HostFrom: "vod.djqiepian.app", HostTo: "play.djqiepian.app", Kind: domainRewritePlay},
 	{Source: sourceHeitao, HostFrom: "vod.djqiepian.app", HostTo: "play.djqiepian.app", Kind: domainRewriteCover},
+	{Source: source155, HostFrom: "2612.v155p.com", HostTo: "b.v155p261209.com", Kind: domainRewritePlay},
+	{Source: source155, HostFrom: "b.v155p.com", HostTo: "b.v155p261209.com", Kind: domainRewritePlay},
+	{Source: sourceNaixx, HostFrom: "vostrely.com", HostTo: "bfkjnwevjvnxx.com", Kind: domainRewritePlay},
+	{Source: sourceNaixx, HostFrom: "tsbfnxx.com", HostTo: "bfkjnwevjvnxx.com", Kind: domainRewritePlay},
 }
 
 var domainRewriteCache struct {
