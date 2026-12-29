@@ -375,8 +375,8 @@ func CatalogSnapshotSources() []string {
 		sourceAI2048,
 		source91DJ,
 		sourceRelang,
-		// 厂长按森林原则在线目录+在线筛选+有界LRU缓存，不进快照；
-		// 黑桃进快照采集缓存。
+		// 厂长在线目录+在线筛选+有界LRU缓存，不进快照；
+		// 黑桃与森林/桃花/鲨鱼/155/奶香香等大库 MacCMS 源进快照采集缓存。
 		sourceHeitao,
 		// 魔都动漫/魔都里番/Giri动漫（2026-12 用户要求）：进远端采集，
 		// 快照带全部分集地址，详情在线失败时本地兜底起播；筛选仍走

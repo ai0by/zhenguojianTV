@@ -42,13 +42,13 @@ func TestSenlinCatalogIncludesAllCategories(t *testing.T) {
 		t.Fatalf("目录失败: %v", err)
 	}
 	if len(items) != 3 || !more {
-		t.Fatalf("分类白名单已删除，应全部保留: %d more=%v", len(items), more)
+		t.Fatalf("森林无分类白名单，应全部保留: %d more=%v", len(items), more)
 	}
 	if items[0].ID != "senlin:101" || items[0].Category != "国产色情" {
 		t.Errorf("映射错误: %+v", items[0])
 	}
 	if _, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceSenlin, 1, "29", ""); err != nil {
-		t.Fatalf("分类 29 不应再被白名单拒绝: %v", err)
+		t.Fatalf("森林分类 29 不应被拒绝: %v", err)
 	}
 }
 
@@ -81,7 +81,7 @@ func TestSenlinSearchAndDetail(t *testing.T) {
 		t.Errorf("详情映射错误: %+v %+v", drama, chapters[0])
 	}
 	if _, chapters, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceSenlin, "102"); err != nil || len(chapters) != 1 {
-		t.Fatalf("分类 29 详情不应被白名单拒绝: %v", err)
+		t.Fatalf("森林分类 29 详情不应被拒绝: %v", err)
 	}
 }
 
@@ -139,7 +139,7 @@ func TestSenlinRegistration(t *testing.T) {
 	if !found || profile.siteBase != "https://senlinzy.com" {
 		t.Fatalf("森林 profile 注册错误: %+v", profile)
 	}
-	// 分类白名单已删除：任意数字分类编码都有效。
+	// 森林无分类白名单：任意数字分类编码都有效（魔都双源仍保留白名单）。
 	for _, id := range []string{"22", "29", "47", "h:720", "22+h:24"} {
 		if !validNativeCategory(sourceSenlin, id) {
 			t.Fatalf("分类 %q 应有效", id)
@@ -188,7 +188,7 @@ func TestCoverDownloadRetriesOnce(t *testing.T) {
 }
 
 func TestNewMaccmsProfilesFilterAndDefaults(t *testing.T) {
-	// 155：排除分类与违规标题全挡，wd+t 不透传 t。
+	// 155：无分类/标题内容过滤，搜索不下发 t，按选中分类在本地匹配。
 	downloader := senlinFixture(t, []string{"https://api.155.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
 		query := request.URL.Query()
 		if query.Get("wd") != "" && query.Get("t") != "" {
@@ -200,7 +200,7 @@ func TestNewMaccmsProfilesFilterAndDefaults(t *testing.T) {
 		 {"vod_id":3,"vod_name":"学生示例丙","type_id":38,"type_name":"女优明星"}]}`), nil
 	})
 	items, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), source155, 1, "38", "示例")
-	// 搜索不下发 t，按选中分类 type_id 在本地匹配；标题过滤已去掉，
+	// 搜索不下发 t，按选中分类 type_id 在本地匹配；无标题内容过滤，
 	// type_id=38 的两条都保留。
 	if err != nil || len(items) != 2 || items[0].ID != "zy155:1" || items[1].ID != "zy155:3" {
 		t.Fatalf("155 搜索分类本地匹配失败: %v %v", items, err)
@@ -218,7 +218,7 @@ func TestNewMaccmsProfilesFilterAndDefaults(t *testing.T) {
 	if err != nil || len(items) != 1 {
 		t.Fatalf("厂长目录失败: %v %v", items, err)
 	}
-	// 奶香香：搜索走 suggest + detail 后过滤排除类。
+	// 奶香香：搜索走 suggest + detail，无分类/标题内容过滤，结果全部保留。
 	downloader = senlinFixture(t, []string{"https://api.nxx.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
 		if strings.Contains(request.URL.Path, "suggest") {
 			return sourceFixtureResponse(request, http.StatusOK, `{"list":[{"id":7},{"id":8}]}`), nil
@@ -231,7 +231,8 @@ func TestNewMaccmsProfilesFilterAndDefaults(t *testing.T) {
 	if err != nil || len(items) != 2 || items[0].ID != "naixx:7" || items[1].ID != "naixx:8" {
 		t.Fatalf("奶香香 suggest 应返回全部结果: %v %v", items, err)
 	}
-	// 快照源：厂长/155/奶香香在线不进快照（森林/桃花/鲨鱼大库三源进）。
+	// 默认构建（ALL_SOURCES=false）：厂长/155/奶香香均不进快照；
+	// ALL_SOURCES=true 时 155/奶香香进快照，厂长始终只走在线目录。
 	for _, source := range CatalogSnapshotSources() {
 		if source == source155 || source == sourceNaixx || source == sourceChangzhang {
 			t.Fatalf("%s 不应进快照", source)
@@ -261,7 +262,7 @@ func TestHeitaoRegistrationAndExcludedCategory(t *testing.T) {
 		t.Fatalf("黑桃 profile 注册错误: %+v", profile)
 	}
 	if !validNativeCategory(sourceHeitao, "64") {
-		t.Fatal("白名单已删，分类 64 应有效")
+		t.Fatal("黑桃无分类白名单，分类 64 应有效")
 	}
 	if canonicalProviderSource("zy.heitaodj.com") != sourceHeitao ||
 		canonicalProviderSource("heitaodj10.com") != sourceHeitao ||
@@ -908,7 +909,7 @@ func TestNaixxSuggestFallsToNextLine(t *testing.T) {
 }
 
 func TestTaohuaProfileCoverAndAds(t *testing.T) {
-	// 分类白名单已删除：任意数字分类编码都有效（含原排除类 8/22/23/24）。
+	// 桃花无分类白名单：任意数字分类编码都有效（含原排除类 8/22/23/24）。
 	for _, id := range []string{"6", "27", "7", "25", "26", "9", "10", "28", "29", "8", "22", "23", "24", "h:24"} {
 		if !validNativeCategory(sourceTaohua, id) {
 			t.Fatalf("桃花分类 %s 应有效", id)
@@ -998,7 +999,7 @@ func TestTaohuaProfileCoverAndAds(t *testing.T) {
 }
 
 func Test91MDAndShayuProfiles(t *testing.T) {
-	// 91麻豆：分类白名单已删除，数字分类编码全部有效；y/e 段仍按 flag 门控。
+	// 91麻豆：无分类白名单，数字分类编码全部有效；y/e 段仍按 flag 门控。
 	for _, id := range []string{"1", "23", "10", "27", "24", "6", "7", "4", "3", "2", "30", "5", "20", "22", "8", "9", "21", "25", "26", "29", "h:24", "1+h:168"} {
 		if !validNativeCategory(source91MD, id) {
 			t.Fatalf("91麻豆分类 %s 应有效", id)
@@ -1116,7 +1117,7 @@ func Test91MDAndShayuProfiles(t *testing.T) {
 		!strings.Contains(out, "AES-128") {
 		t.Fatalf("鲨鱼广告剥离错误:\n%s", out)
 	}
-	// 鲨鱼搜索：wd 不下发 t/h，本地按分类+时间过滤（分类白名单已删，标题过滤已去掉）。
+	// 鲨鱼搜索：wd 不下发 t/h，本地按选中分类+时间过滤；无分类白名单与标题内容过滤。
 	downloader := senlinFixture(t, []string{"https://api.shayu.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
 		query := request.URL.Query()
 		if query.Get("wd") == "" || query.Get("t") != "" || query.Get("h") != "" {

@@ -51,7 +51,7 @@ func TestSenlinOnlineFilterParams(t *testing.T) {
 	}
 	for _, good := range []string{"29", "29+h:24", "h:720", "22+h:24"} {
 		if !validNativeCategory(sourceSenlin, good) {
-			t.Errorf("分类 %q 应有效（白名单已删）", good)
+			t.Errorf("分类 %q 应有效（森林无分类白名单）", good)
 		}
 	}
 }

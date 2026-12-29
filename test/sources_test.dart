@@ -234,7 +234,7 @@ void main() {
     expect(SourceSite.byId('relang').name, '热浪');
   });
 
-  // 2026-12：森林资源成人向采集站，只做在线目录不进快照。
+  // 2026-12：森林资源成人向采集站，大库分片快照源。
   // 归黑洞源（默认不展示），可搜索、可分页。
   test('senlin source is registered as a blackhole source', () {
     expect(SourceSite.isAvailable('senlin'), isTrue);

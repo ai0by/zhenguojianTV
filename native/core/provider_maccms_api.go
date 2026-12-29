@@ -18,8 +18,8 @@ import (
 // api.php/provide/vod 接口（ac=list/detail、t 分类、pg 分页、
 // wd 搜索、ids 详情），与 provider_maccms.go 抓前端 HTML 是两条路。
 // 参数化站源 id / 名称 / 接口候选，厂长、ikun 等同类采集站后续只需加一份 profile。
-// 分类菜单直接取接口 class 全量（含父子分类），不再在各站源维护静态分类白名单；
-// 除魔都动漫/魔都里番外，目录/搜索/详情不再按分类或标题过滤。
+// 除魔都动漫/魔都里番保留静态分类白名单外，分类菜单直接取接口 class 全量
+// （含父子分类），目录/搜索/详情不做分类或标题过滤。
 //
 // 森林资源（senlin）：纯成人向，黑洞默认不展示；总量约 26.9 万条，
 // 与桃花/鲨鱼同为大库快照源，采集走 pagesize=100 + ac=detail
@@ -1413,7 +1413,7 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 			items = append(items, profile.dramaFromRow(row))
 		}
 		hasMore = maccmsAPIHasMore(payload, current)
-		// 「全部」过滤后一页可能只剩个位数（155 首屏实测 7 条），
+		// 按分类/时间/关键词筛选后一页可能只剩个位数（155 首屏实测 7 条），
 		// 继续向后翻补到一屏，避免看起来像没数据；分类页通常一页满。
 		if len(items) >= 20 || !hasMore || attempt > 0 && len(items) == before {
 			break

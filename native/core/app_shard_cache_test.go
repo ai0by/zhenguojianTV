@@ -97,7 +97,7 @@ func TestSenlinShardKeepsAllCategories(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(engine.catalogs[sourceSenlin]) != 2 {
-		t.Fatalf("分类白名单已删，灌库应保留全部分类: %+v", engine.catalogs[sourceSenlin])
+		t.Fatalf("森林无分类白名单，灌库应保留全部分类: %+v", engine.catalogs[sourceSenlin])
 	}
 	local, ok := engine.localShardCatalog(sourceSenlin, "", "示例", "", 1)
 	if !ok || len(local.Items) != 2 {

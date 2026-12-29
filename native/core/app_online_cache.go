@@ -61,10 +61,10 @@ func (engine *nativeEngine) pruneLocalCatalogCacheLocked() bool {
 	return changed
 }
 
-// snapshotBaseBucketExempt：进远端快照的有界源（2048/黑桃/魔都双源/Giri），
-// 基础桶装的是快照灌入的权威全目录（魔都近万条），不能被每桶 400 /
-// 每站 6000 的在线缓存上限截断——截了快照等于白同步，桶健康检查还会
-// 每轮判定没灌满反复重下。分类桶仍封顶，简介截断仍生效。
+// snapshotBaseBucketExempt：进远端快照的有界源（2048/黑桃/魔都双源/91麻豆/Giri/
+// 森林/桃花/鲨鱼/155/奶香香），基础桶装的是快照灌入的权威全目录（动辄数万至
+// 数十万条），不能被每桶 400 / 每站 6000 的在线缓存上限截断——截了快照等于
+// 白同步，桶健康检查还会每轮判定没灌满反复重下。分类桶仍封顶，简介截断仍生效。
 func snapshotBaseBucketExempt(source string) bool {
 	switch canonicalProviderSource(source) {
 	case sourceAI2048, sourceHeitao, sourceModu, sourceModuR18, source91MD, sourceGiri, sourceSenlin, sourceTaohua, sourceShayu, source155, sourceNaixx:

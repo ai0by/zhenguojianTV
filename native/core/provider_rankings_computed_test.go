@@ -106,7 +106,7 @@ func TestModuLibraryRankingIsolationAndSort(t *testing.T) {
 			Views: fmt.Sprint(i * 10), OnlineDate: time.Now().Format("2006-01-02"),
 		})
 	}
-	// 串源污染行：Source 不属于当前榜单源，必须被挡（分类过滤已删除）。
+	// 串源污染行：Source 不属于当前榜单源，必须被挡（与分类白名单无关）。
 	rows[sourceModu] = append(rows[sourceModu], nativeDrama{
 		ID: "modu:9999", Source: sourceModuR18, Title: "污染", Category: "里番动漫", Views: "999999",
 	})
