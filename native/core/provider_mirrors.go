@@ -77,24 +77,25 @@ func providerMirrorKey() [32]byte {
 	return sha256.Sum256([]byte(providerMirrorSecret))
 }
 
-// decryptProviderMirrorDocument 解开 version=2 加密信封，返回明文 JSON。
-// 任何格式不符（含旧版 version=1 明文）都返回错误，调用方换线路或退回内置池。
-func decryptProviderMirrorDocument(body []byte) ([]byte, error) {
+// decryptRemoteEnvelope 解开 version=2 AES-256-GCM 加密信封，返回明文 JSON。
+// 远程站源池与域名改写表共用同一信封格式，只是密钥各自独立；任何格式不符
+// （含旧版 version=1 明文）都返回错误，调用方换线路或退回内置规则。
+func decryptRemoteEnvelope(body []byte, secret, label string) ([]byte, error) {
 	if len(body) == 0 || len(body) > 64<<10 {
-		return nil, errors.New("远程站源配置为空或过大")
+		return nil, errors.New(label + "为空或过大")
 	}
 	var envelope providerMirrorEnvelope
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, errors.New("远程站源配置不是合法 JSON")
+		return nil, errors.New(label + "不是合法 JSON")
 	}
 	if envelope.Version != providerMirrorDocumentVersion || envelope.Algorithm != providerMirrorAlgorithm || envelope.Data == "" {
-		return nil, errors.New("远程站源配置版本不受支持")
+		return nil, errors.New(label + "版本不受支持")
 	}
 	blob, err := base64.StdEncoding.DecodeString(envelope.Data)
 	if err != nil {
-		return nil, errors.New("远程站源配置密文无效")
+		return nil, errors.New(label + "密文无效")
 	}
-	key := providerMirrorKey()
+	key := sha256.Sum256([]byte(secret))
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
 		return nil, err
@@ -105,13 +106,18 @@ func decryptProviderMirrorDocument(body []byte) ([]byte, error) {
 	}
 	nonceSize := aead.NonceSize()
 	if len(blob) <= nonceSize {
-		return nil, errors.New("远程站源配置密文过短")
+		return nil, errors.New(label + "密文过短")
 	}
 	plain, err := aead.Open(nil, blob[:nonceSize], blob[nonceSize:], nil)
 	if err != nil {
-		return nil, errors.New("远程站源配置解密失败")
+		return nil, errors.New(label + "解密失败")
 	}
 	return plain, nil
+}
+
+// decryptProviderMirrorDocument 解开 version=2 加密信封，返回明文 JSON。
+func decryptProviderMirrorDocument(body []byte) ([]byte, error) {
+	return decryptRemoteEnvelope(body, providerMirrorSecret, "远程站源配置")
 }
 
 var providerMirrorCache struct {

@@ -18,6 +18,13 @@ import (
 // hostFrom+pathPrefix）时远程胜出，其余合并。
 const domainRewriteConfigPath = "gh/ai0by/zhenguojianTV@main/config/domain_rewrites.json"
 
+// domainRewriteSecret 派生远程域名改写表的解密密钥。
+// 与 scripts/domain_rewrites_crypto.py 的 SECRET 必须一致：
+// sha256(SECRET) 得到 AES-256 密钥，nonce 12 字节前置。密文信封格式与
+// source_mirrors.json 相同（version=2），但只认 version=1 明文的旧版客户端
+// 会退回内置规则，必须升级才能拿到最新改写表。
+const domainRewriteSecret = "zhenguojianTV/domain-rewrites/v2"
+
 var domainRewriteConfigURLs = []string{
 	"https://fastly.jsdelivr.net/" + domainRewriteConfigPath,
 	"https://cdn.jsdelivr.net/" + domainRewriteConfigPath,
@@ -53,12 +60,14 @@ type domainRewriteDocument struct {
 // 与封面旧域 sycdn→un（http）；森林封面死域→2604 别名；黑桃 vod→play；
 // 155 播放 2612→b.v155p261209（实测更快，b.v155p.com 按 2026-12-09 公告迁移）；
 // 奶香香播放 vostrely→bfkjnwevjvnxx（2026-12-29 公告），分片域 tsbfnxx→同域
-// （443 直连实测比 :65 快）。
+// （443 直连实测比 :65 快）；桃花 AI 短剧封面 98jpg1.vip→jp98jpg5.bar
+// （2026-12-29 实测同路径 200 / 108KB / 26~36MB/s，旧域 TLS 被重置）。
 var builtinDomainRewriteRules = []domainRewriteRule{
 	{Source: sourceTaohua, HostFrom: "thm3u8.com", HostTo: "thm3u8.org", Kind: domainRewritePlay},
 	{Source: sourceTaohua, HostFrom: "thm3u8.vip", HostTo: "thm3u8.co", Kind: domainRewritePlay},
 	{Source: sourceTaohua, HostFrom: "aits1.vip", HostTo: "aim3u8.vip", Kind: domainRewritePlay},
 	{Source: sourceTaohua, HostFrom: "thts4.top", HostTo: "thm3u8.co", Kind: domainRewritePlay},
+	{Source: sourceTaohua, HostFrom: "98jpg1.vip", HostTo: "jp98jpg5.bar", Kind: domainRewriteCover},
 	{Source: sourceShayu, HostFrom: "2603.sysl2026.com", HostTo: "2603.shayuv261209.com", Kind: domainRewritePlay},
 	{Source: sourceShayu, HostFrom: "cdn2.shayubf3.com", HostTo: "cdn2.shayuv261209.com", Kind: domainRewritePlay},
 	{Source: sourceShayu, HostFrom: "2609.sysl2026.com", HostTo: "2611.sysl2026.com", Kind: domainRewritePlay, PathPrefix: "/202611"},
@@ -90,8 +99,12 @@ func validDomainRewriteHost(host string) bool {
 }
 
 func parseDomainRewriteDocument(body []byte) ([]domainRewriteRule, time.Duration, int64) {
+	plain, err := decryptRemoteEnvelope(body, domainRewriteSecret, "远程域名改写配置")
+	if err != nil {
+		return nil, 0, 0
+	}
 	var doc domainRewriteDocument
-	if len(body) == 0 || len(body) > 64<<10 || json.Unmarshal(body, &doc) != nil || doc.Version != 1 {
+	if json.Unmarshal(plain, &doc) != nil || doc.Version != 1 {
 		return nil, 0, 0
 	}
 	ttl := time.Duration(doc.TTLSeconds) * time.Second
