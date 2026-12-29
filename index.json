@@ -1,7 +1,7 @@
 {
   "algorithm": "aes-256-gcm",
-  "digest": "acdc6580bbbd92f21b39878d836c8bb2d5531245c109a87c15320802a12b16c7",
-  "generatedAt": "2026-12-29T17:24:32Z",
+  "digest": "537491edad6c094af32d5d16320444ceac79978db831adba3c02fa300550a6ed",
+  "generatedAt": "2026-12-29T18:16:30Z",
   "sources": {
     "2048ai": {
       "count": 23102,
@@ -55,7 +55,7 @@
       "count": 1489,
       "file": "sources/heitao.json.enc",
       "sha256": "b4a7c40e03c926a2894078bb2f2aa40c31b2a03a6bcf65ed962dc12068e24b56",
-      "shard": "catalog-s5",
+      "shard": "catalog-s6",
       "truncated": true
     },
     "hema": {
@@ -99,7 +99,7 @@
       "count": 4822,
       "file": "sources/huangju.json.enc",
       "sha256": "19acec20b27f4510e5428e07a6d7e38326fa493568edb1c9b66642c10d729c14",
-      "shard": "catalog-s5"
+      "shard": "catalog-s6"
     },
     "jcydm": {
       "count": 54,
@@ -143,7 +143,7 @@
           "id": "p001",
           "label": "网曝吃瓜",
           "sha256": "22e7debfb1bc5033a435d0a8530c3e792c23da30c1ce69cd2e11573bca8e9fca",
-          "shard": "catalog-s6",
+          "shard": "catalog-s7",
           "size": 582065
         },
         {
@@ -153,7 +153,7 @@
           "id": "p002",
           "label": "主播诱惑",
           "sha256": "c6f4a37de247d4010a93451751fb81801144a279ce47e8179fc2e01865a32428",
-          "shard": "catalog-s6",
+          "shard": "catalog-s7",
           "size": 543703
         },
         {
@@ -163,7 +163,7 @@
           "id": "p003",
           "label": "探花约炮",
           "sha256": "54356effa0740d28f4387b86dfacae7651c5e404672c25dc825c0d6f1649141b",
-          "shard": "catalog-s6",
+          "shard": "catalog-s7",
           "size": 595302
         },
         {
@@ -173,7 +173,7 @@
           "id": "p004",
           "label": "国产自拍",
           "sha256": "d883ff645bf3d9f491819a27d05ccfbe6759192ea49475b5b14a2f4ec521a523",
-          "shard": "catalog-s6",
+          "shard": "catalog-s7",
           "size": 640827
         },
         {
@@ -183,7 +183,7 @@
           "id": "p005",
           "label": "偷拍偷窥",
           "sha256": "71bbdc4f7bd6f6928e1250f5b02eb84b73aa37f48e454746989ca0586f98a820",
-          "shard": "catalog-s6",
+          "shard": "catalog-s7",
           "size": 569162
         },
         {
@@ -253,7 +253,7 @@
           "id": "p012",
           "label": "女优明星",
           "sha256": "9c842012f3cb3126901629b4070aff490b6b6176d3255098f28dded83b2dfc77",
-          "shard": "catalog-s6",
+          "shard": "catalog-s7",
           "size": 585044
         },
         {
@@ -639,7 +639,7 @@
           "id": "p027",
           "label": "Cosplay",
           "sha256": "9a66dfc089da5c71b1f49bd91e5c556839eb5d9d34182036c014ead44d189199",
-          "shard": "catalog-s6",
+          "shard": "catalog-s7",
           "size": 526904
         },
         {
@@ -649,7 +649,7 @@
           "id": "p028",
           "label": "自拍偷拍",
           "sha256": "930dce3a877a04aab4b2ec2a54b3c5b1ec21231cd2a6fcc3ea4d04cee2a51f6f",
-          "shard": "catalog-s6",
+          "shard": "catalog-s7",
           "size": 575569
         },
         {
@@ -994,143 +994,144 @@
       "shard": "catalog-s4"
     },
     "taohua": {
-      "count": 114879,
+      "count": 159817,
       "encoding": "gzip",
       "file": "",
       "parts": [
         {
-          "count": 4684,
+          "count": 4785,
           "encoding": "gzip",
           "file": "sources/taohua/p001.json.enc",
           "id": "p001",
           "label": "AI短剧",
-          "sha256": "17dca547dadb5019239941a5a5ac6485f83407b3533f4222e9de3b2e292e1481",
+          "sha256": "7dcc313a5bc5a0701a2e8c2366741108ae858eb60b2977ad1f90f22534799177",
           "shard": "catalog-s6",
-          "size": 1330511
+          "size": 1359044
         },
         {
-          "count": 15201,
+          "count": 16467,
           "encoding": "gzip",
           "file": "sources/taohua/p002.json.enc",
           "id": "p002",
           "label": "日本有码",
-          "sha256": "fdd982d8a65f764d6158370b6a35bbdf51461924cac8ee32f2ea35c15bdfbbe4",
+          "sha256": "a1c998e49642e0b717614fb3d5306980a73cc5099140fd22136a625907463ffa",
           "shard": "catalog-s5",
-          "size": 1836760
+          "size": 1993298
         },
         {
-          "count": 22008,
+          "count": 22632,
           "encoding": "gzip",
           "file": "sources/taohua/p003.json.enc",
           "id": "p003",
           "label": "日本无码",
-          "sha256": "8e8b24612fb313d6f5e05820dc3a5b8539848f6f646f59192ab4fdbc60b40a6f",
+          "sha256": "d5e15fdae71d70090d856ed1f0a6c051d0626b845aa2ca7e0e3cffc432b30e57",
           "shard": "catalog-s5",
-          "size": 1962403
+          "size": 2029854
         },
         {
-          "count": 11943,
+          "count": 13679,
           "encoding": "gzip",
           "file": "sources/taohua/p004.json.enc",
           "id": "p004",
           "label": "欧美",
-          "sha256": "0dd8442799164a623c2f005cb7c3841c735ebc0848b17a58e23eb6e79c1bbf0c",
+          "sha256": "2a0bc6c92ca7ebd654847cf40ab857a1c5b32ff731b47ea5915e30029d8542f0",
           "shard": "catalog-s6",
-          "size": 1123398
+          "size": 1299797
         },
         {
-          "count": 17,
+          "count": 5305,
           "encoding": "gzip",
           "file": "sources/taohua/p005.json.enc",
           "id": "p005",
           "label": "黑料吃瓜",
-          "sha256": "c5d0188876929cc4c4a3cf190dc82cb38b309c4e844e274495180ef8b38d3e4f",
+          "sha256": "f24c600592c8bcb1e3560810730159de146b616f2bf5f1edded5c7a70bc7b315",
           "shard": "catalog-s7",
-          "size": 2798
+          "size": 608128
         },
         {
-          "count": 24,
+          "count": 8489,
           "encoding": "gzip",
           "file": "sources/taohua/p006.json.enc",
           "id": "p006",
           "label": "探花",
-          "sha256": "607033beb2a08fd7baeb459952f83af26cd1b497556c18c0ab5641c73ac4d256",
-          "shard": "catalog-s7",
-          "size": 3464
+          "sha256": "5bf83bc22c8d7fabb71f57ca28e7eb6803f8711c1cac4ff99eb6c40ce46cd537",
+          "shard": "catalog-s6",
+          "size": 919226
         },
         {
-          "count": 23,
+          "count": 7645,
           "encoding": "gzip",
           "file": "sources/taohua/p007.json.enc",
           "id": "p007",
           "label": "学生",
-          "sha256": "086a47e641bbb095a4f9ccadc078bde87c8d3ae7442af8760f457b76445e1654",
-          "shard": "catalog-s7",
-          "size": 3012
+          "sha256": "75ae0fe47cde2a96ff872f72939f2288ba319836048e81b7a6308cc05ad99d1f",
+          "shard": "catalog-s6",
+          "size": 812884
         },
         {
-          "count": 30021,
+          "count": 38492,
           "encoding": "gzip",
           "file": "sources/taohua/p008.json.enc",
           "id": "p008",
           "label": "国产精品",
-          "sha256": "e50e553cace7cdb3b7faf236c58932a038bf7ee74b332ac7524ce9c1e731696d",
+          "sha256": "de2841aff93c7730ba8540a6829c630ac6b03748542a99bf51a7652ff8a28cae",
           "shard": "catalog-s4",
-          "size": 3104317
+          "size": 4003527
         },
         {
-          "count": 41,
+          "count": 8217,
           "encoding": "gzip",
           "file": "sources/taohua/p009.json.enc",
           "id": "p009",
           "label": "乱伦",
-          "sha256": "1b6b1a3a8fb791173e24d87f8aec5c9305e28bf16e29ab8dc2ed8491487fc719",
-          "shard": "catalog-s7",
-          "size": 5471
+          "sha256": "f4f663e9e5a1d7b40ff0681e8f4a7b971e3fe12106011ebf1678f12a941760ff",
+          "shard": "catalog-s6",
+          "size": 874016
         },
         {
-          "count": 6510,
+          "count": 7143,
           "encoding": "gzip",
           "file": "sources/taohua/p010.json.enc",
           "id": "p010",
           "label": "华语AV",
-          "sha256": "27fbbc4feedab98b95ac07b2afa6e9fd5962867afac10e10251e995c57503e9d",
+          "sha256": "82ef26c90af4fca86e20bace068b569f791edb00acbe7198130608955af6f35d",
           "shard": "catalog-s6",
-          "size": 629851
+          "size": 693964
         },
         {
-          "count": 10246,
+          "count": 11997,
           "encoding": "gzip",
           "file": "sources/taohua/p011.json.enc",
           "id": "p011",
           "label": "主播网红",
-          "sha256": "089e7c41daa04c73cdb12e99c7a4dc38afab6e87389009206368d37e65941f7d",
+          "sha256": "e4ec0fdef7948604577baa1674843037f7e1b8ad5829907c31b58130c36ddda2",
           "shard": "catalog-s6",
-          "size": 1109891
+          "size": 1299916
         },
         {
-          "count": 10414,
+          "count": 10838,
           "encoding": "gzip",
           "file": "sources/taohua/p012.json.enc",
           "id": "p012",
           "label": "禁漫",
-          "sha256": "e6e81bad4b7c0e3c1cc51f949391183f19d9a3f8ec780d5f4f869dbf69b8f172",
+          "sha256": "fbbe91945c8e6c9a946f25ed0e2f686f23aaf9716aee8a96f2a357e3fd630f6b",
           "shard": "catalog-s6",
-          "size": 858604
+          "size": 894985
         },
         {
-          "count": 3747,
+          "count": 4128,
           "encoding": "gzip",
           "file": "sources/taohua/p013.json.enc",
           "id": "p013",
           "label": "日本素人",
-          "sha256": "d6a07ee7ebd6c80bf6a091de22ed4f71978ec0fb3b9192d1ac46de488dffaaf6",
+          "sha256": "25c7f4d8a085fc5cba758675b656152f12166258a0a9be64f5455d8c769d388d",
           "shard": "catalog-s7",
-          "size": 426825
+          "size": 480164
         }
       ],
-      "sha256": "5a265b29df9375627d481135963999ca43fc2246406e49277833c61f44a4dd82",
-      "size": 12397305
+      "sha256": "d2d5ad22d8df49a5b047a4af27387f2e2c2eabd9dc3c58ebae41b7b677bffaca",
+      "size": 17268803,
+      "truncated": true
     },
     "wangguo": {
       "count": 50794,
@@ -1148,7 +1149,7 @@
       "count": 2159,
       "file": "sources/yeguo.json.enc",
       "sha256": "a9aac74909580afe1d0f6d9ebb0ce23afc8587ed56e6258228d4de257cea2b4e",
-      "shard": "catalog-s6"
+      "shard": "catalog-s7"
     },
     "zy155": {
       "count": 197067,
@@ -1192,7 +1193,7 @@
           "id": "p004",
           "label": "女优明星",
           "sha256": "fa4ce84958a6a13ed97b5627b6167a2786a0170a8889e812e6523a47ca819eee",
-          "shard": "catalog-s4",
+          "shard": "catalog-s5",
           "size": 3129921
         },
         {
@@ -1272,7 +1273,7 @@
           "id": "p012",
           "label": "欧美系列",
           "sha256": "42bca865e54c42e9ed0edc9fb606a88109f29c3de88e2ca010a8c9fc28a7ef48",
-          "shard": "catalog-s6",
+          "shard": "catalog-s7",
           "size": 539593
         },
         {
@@ -1342,7 +1343,7 @@
           "id": "p019",
           "label": "熟女人妻",
           "sha256": "b5d70056c53dd3075d67cb6895682bc6e58c119ce9d1421e21d37ef8a2dc95f7",
-          "shard": "catalog-s6",
+          "shard": "catalog-s7",
           "size": 578543
         },
         {
