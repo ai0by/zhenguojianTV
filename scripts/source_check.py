@@ -209,6 +209,9 @@ def probe_pool(sources):
     def run(job):
         name, url = job
         status, loc, _b, err = fetch(url.rstrip("/") + "/", timeout=10, limit=4096)
+        if status is None or status >= 500:  # 瞬断重试一次，防黑桃式误报
+            time.sleep(1)
+            status, loc, _b, err = fetch(url.rstrip("/") + "/", timeout=15, limit=4096)
         return name, {"url": url, "status": status, "location": loc, "error": err}
 
     results = {}
@@ -713,18 +716,25 @@ def _health_hongguo(sources):
             "play": _stage(False, "fallback-play-info no main_url (sign/algorithm changed?)")}
 
 
+CATALOG_MIRRORS = {"ezdmw": ["https://www.ezdmw.org/", "https://m.ezdmw.org/", "https://ezdmw.org/"]}
+
+
 def _health_catalog_only(name, sources):
-    url = CATALOG_PROBES.get(name)
-    if not url:
-        direct = [u for u in sources.get(name, []) if "{url}" not in u]
-        url = direct[0] if direct else None
-    if not url:
+    urls = CATALOG_MIRRORS.get(name) or ([CATALOG_PROBES[name]] if name in CATALOG_PROBES else
+           [u for u in sources.get(name, []) if "{url}" not in u][:3])
+    if not urls:
         return {"catalog": _stage(False, "no probe url"), "detail": _stage(None, "skip"),
                 "play": _stage(None, "skip")}
-    status, _l, body, err = fetch_page(url, timeout=15)
-    ok = status == 200 and len(body) > 100
-    return {"catalog": _stage(ok, url if ok else (err or f"http{status}")),
-            "detail": _stage(None, "skip"), "play": _stage(None, "skip")}
+    last = "no probe"
+    for url in urls:
+        for _try in range(2):  # 瞬断重试
+            status, _l, body, err = fetch_page(url, timeout=15)
+            if status == 200 and len(body) > 100:
+                return {"catalog": _stage(True, url), "detail": _stage(None, "skip"),
+                        "play": _stage(None, "skip")}
+            last = f"{url} {err or 'http' + str(status)}"
+    return {"catalog": _stage(False, last), "detail": _stage(None, "skip"),
+            "play": _stage(None, "skip")}
 
 
 def health_checks(sources):
@@ -745,7 +755,27 @@ def health_checks(sources):
                       "play": _stage(False, "error")}
         oks = [v["ok"] for v in stages.values() if v["ok"] is not None]
         status = "ok" if all(oks) else ("down" if not any(oks) else "degraded")
+        if status == "down":  # 整源全灭先重试一轮，防单轮网络瞬断误报（如黑桃）
+            time.sleep(2)
+            return run_retry(name)
         return name, {"status": status, "stages": stages}
+
+    def run_retry(name):
+        try:
+            if name in MAC_CMS_SOURCES:
+                stages = _health_maccms(name, sources)
+            elif name in PLAYLET_SOURCES:
+                stages = _health_playlet(name, sources)
+            elif name == "hongguo":
+                stages = _health_hongguo(sources)
+            else:
+                stages = _health_catalog_only(name, sources)
+        except Exception as e:  # noqa: BLE001
+            stages = {"catalog": _stage(False, e), "detail": _stage(False, "error"),
+                      "play": _stage(False, "error")}
+        oks = [v["ok"] for v in stages.values() if v["ok"] is not None]
+        status = "ok" if all(oks) else ("down" if not any(oks) else "degraded")
+        return name, {"status": status, "stages": stages, "retried": True}
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
         return dict(ex.map(run, names))
@@ -802,6 +832,28 @@ def main():
     known = pool_hosts | rewrite_hosts | publish_hosts
 
     anomalies, partial, redirects, _results = probe_pool(sources)
+    # 老地址逐条探活：池内不可用（连不上/404/410/5xx，已重试）列 dead_old，
+    # is_last=该源只剩这一条直连（删了就没线），alive_remaining=其余可用条数
+    dead_old = []
+    # API 型主机根路径 404/500 不代表死，用真实接口复核（giri/sorani 实测误报）
+    DEAD_VERIFY = {"giri": "https://m3u8.girigirilove.com/api.php/Vod/get_list?page=1&limit=1",
+                   "sorani-api": "https://api.sorani.cc/sorani-cms/api/video?page=1&size=1",
+                   "sorani": "https://api.sorani.cc/sorani-cms/api/video?page=1&size=1"}
+    verify_ok = {}
+    for name, rows in sorted(_results.items()):
+        alive_n = sum(1 for r in rows if r["status"] is not None and r["status"] < 400)
+        for r in rows:
+            if r["status"] is None or r["status"] in (404, 410) or r["status"] >= 500:
+                if name in DEAD_VERIFY:
+                    if name not in verify_ok:
+                        vs, _vl, vb, _ve = fetch(DEAD_VERIFY[name], timeout=15)
+                        verify_ok[name] = vs == 200 and len(vb) > 20
+                    if verify_ok[name]:
+                        continue
+                dead_old.append({"source": name, "url": r["url"], "status": r["status"],
+                                 "error": r["error"], "is_last": len(rows) == 1,
+                                 "alive_remaining": alive_n,
+                                 "last_alive_warning": alive_n == 0})
     pages, structured, macrep, generic = publish_structured()
     media = media_hosts()
     health = health_checks(sources)
@@ -985,6 +1037,7 @@ def main():
         "signals_all": signals, "new_signals": new_signals,
         "new_media_hosts": new_media, "media_hosts": media,
         "health_all": health, "health_changes": health_changes,
+        "dead_old": dead_old,
         "health_down": sorted(n for n, v in health.items() if v["status"] == "down"),
         "health_degraded": sorted(n for n, v in health.items() if v["status"] == "degraded"),
         "macrep": macrep, "publish_pages": pages,
@@ -1000,14 +1053,14 @@ def main():
             "redirects": redirects, "signal_keys": sorted({sig_key(s) for s in signals}),
             "macrep": macrep, "media_hosts": media,
             "generic_extra": generic_extra, "publish_pending": publish_pending,
-            "health": health,
+            "health": health, "dead_old": dead_old,
             "checked_at": report["checked_at"],
         }, ensure_ascii=False, indent=1), encoding="utf-8")
     REPORT_PATH.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps({k: report[k] for k in
                       ("checked_at", "elapsed_secs", "pool_revision", "changed",
                        "anomalies_all", "new_signals", "candidates",
-                       "health_changes", "health_down", "health_degraded")}, ensure_ascii=False))
+                       "health_changes", "health_down", "health_degraded", "dead_old")}, ensure_ascii=False))
     return 0
 
 
