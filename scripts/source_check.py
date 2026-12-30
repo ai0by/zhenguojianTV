@@ -20,6 +20,8 @@
 - 状态 source_check_state.json，只报差异；signals_all 恒列当前全部信号
   （含已报过的），new_signals 才是本轮新出现。HATCH_HOOK_DRY_RUN=1 时
   不写状态（dry_run 不消费检测）。
+- 存活性+播放链路：每源抽最新条目验目录→详情→播放地址可取（MacCMS/playlet 全链路，
+  其余源目录/详情抽样，红果网页播放页抽样）；状态与上次 diff，只报变更。
 - 只报告不改池，候选等用户大陆实测批准。
 - 报告含 pool/address_list：每源当前池首（反代模板另给首条直连）+
   候选新地址全局编号，每日照贴，无变化也贴。
@@ -42,7 +44,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 BASE = Path(__file__).resolve().parent
-REPO = BASE / "repo-enc-check"
+# 本地副本在 hidden_files/（REPO=repo-enc-check）；入仓版在仓库 scripts/（REPO=仓库根，GitHub workflow 用）
+REPO = BASE.parent if (BASE.parent / "config" / "source_mirrors.json").exists() else BASE / "repo-enc-check"
 sys.path.insert(0, str(BASE / "pylibs"))
 sys.path.insert(0, str(REPO / "scripts"))
 
@@ -511,6 +514,242 @@ def media_hosts():
         return dict(ex.map(run, MEDIA_BASES.items()))
 
 
+
+# ---------- 存活性 + 播放地址获取检测 ----------
+# 域名活着≠能播：红果曾域名可达但签名算法变更拿不到播放地址。
+# 每源抽最新条目走 目录→详情→播放地址 三段，任一段断即 degraded/down，
+# 与上次状态 diff，只报变更（health_changes），全量在 health_all。
+MAC_CMS_SOURCES = {"senlin", "zy155", "naixx", "changzhang", "heitao", "modu",
+                   "modu-r18", "taohua", "91md", "shayu"}  # 其余 MacCMS 为 HTML 解析源，只探目录
+MAC_CMS_BASES = {**MEDIA_BASES,
+                 "modu-r18": "http://www.mdzyapi.com",
+                 "huaguo": "https://www.zywest263.com", "wangguo": "https://www.duanju2.com",
+                 "faguo": "https://www.xzyx168.com", "wuguo": "https://www.duanju55.com",
+                 "mxdm": "https://www.dcc3.com", "jcydm": "https://www.jcydm1.com"}
+# 目录抽样接口（能解析出条目即 catalog ok；详情/播放无通用口径记 skip）
+CATALOG_PROBES = {
+    "giri": "https://m3u8.girigirilove.com/api.php/Vod/get_list?page=1&limit=1",
+    "sorani": "https://api.sorani.cc/sorani-cms/api/video?page=1&size=1",
+    "2048ai": "https://mdaiapi.2346dv1m.work/api/v1/site-settings?productId=1",
+    "jinguo": "https://jinguoduanju.app/api/v1/dramas?page=1",
+    "huangju": "https://huangju.net/",
+    "51duanju": "https://51djweb.com/official/",
+    "hema": "https://www.kuaikaw.cn/",
+    "ezdmw": "https://www.ezdmw.org/",
+    "xiangjiao": "https://xiangjiaoai.ai/",
+    "huangdou": "https://hdaisp.com/",
+    "huangguo-video": "https://huangguo.video/",
+    "huangguoai": "https://hgai65.com/",
+    "cloudfront": "https://huangguo.video/",
+    "huaguo": "https://www.zywest263.com/", "wangguo": "https://www.duanju2.com/",
+    "faguo": "https://www.xzyx168.com/", "wuguo": "https://www.duanju55.com/",
+    "mxdm": "https://www.dcc3.com/", "jcydm": "https://www.jcydm1.com/",
+}
+KNOWN_SOURCES = (MAC_CMS_SOURCES | PLAYLET_SOURCES | set(CATALOG_PROBES) | {"hongguo"})
+
+
+def _stage(ok, detail=""):
+    return {"ok": ok, "detail": str(detail)[:160]}
+
+
+def _play_url_ok(url, referer=""):
+    """播放地址可取：m3u8 拉首字节验 #EXTM3U，其余状态 200/206/302。"""
+    if not url or not url.startswith("http"):
+        return False, "no play url"
+    status, loc, body, err = fetch(url, timeout=12, limit=8192,
+                                   headers={"Referer": referer} if referer else None)
+    if status in (200, 206):
+        if ".m3u8" in url.split("?")[0] and b"#EXTM3U" not in body[:64]:
+            return False, f"playlist not m3u8 http{status}"
+        return True, host_of(url)
+    if status in (301, 302, 307, 308) and loc:
+        return _play_url_ok(loc, referer)
+    return False, err or f"http{status}"
+
+
+def _health_maccms(name, sources):
+    bases = []
+    for u in [MAC_CMS_BASES.get(name)] + [x for x in sources.get(name, []) if "{url}" not in x]:
+        if u and u.rstrip("/") not in bases:
+            bases.append(u.rstrip("/"))
+    last = "no base"
+    for base in bases[:4]:
+        status, _l, body, err = fetch_page(base + "/api.php/provide/vod/?ac=list&pg=1", timeout=15)
+        try:
+            row = json.loads(body.decode("utf-8"))["list"][0]
+            vid = row["vod_id"]
+        except Exception:
+            last = err or f"catalog http{status}"
+            continue
+        s2, _l2, b2, e2 = fetch_page(f"{base}/api.php/provide/vod/?ac=detail&ids={vid}", timeout=15)
+        try:
+            detail = json.loads(b2.decode("utf-8"))["list"][0]
+            play = detail.get("vod_play_url") or ""
+        except Exception:
+            return {"catalog": _stage(True, base), "detail": _stage(False, e2 or f"http{s2}"),
+                    "play": _stage(False, "detail failed")}
+        urls = re.findall(r"https?://[^\s$#]+", play)
+        if not urls:
+            return {"catalog": _stage(True, base), "detail": _stage(True, vid),
+                    "play": _stage(False, "detail has no play url")}
+        ok, why = _play_url_ok(urls[0], base + "/")
+        return {"catalog": _stage(True, base), "detail": _stage(True, vid),
+                "play": _stage(ok, why)}
+    return {"catalog": _stage(False, last), "detail": _stage(False, "catalog failed"),
+            "play": _stage(False, "catalog failed")}
+
+
+def _playlet_post(base, route, values):
+    # 线路形态不一：有的 /api/... 有的 /api.php/api/...，404 时换另一形态
+    try:
+        return _playlet_post_once(base, route, values)
+    except Exception:
+        alt = "/api.php" + route if route.startswith("/api/") else route
+        if alt == route:
+            raise
+        return _playlet_post_once(base, alt, values)
+
+
+def _playlet_post_once(base, route, values):
+    form = {"bundleId": "com.pwa.mater", "version": "1.3.2", "oauth_type": "web",
+            "language": "zh", "via": "pwa", **values}
+    r = subprocess.run(
+        ["curl", "-s", "--max-time", "25", "-X", "POST",
+         "-d", urllib.parse.urlencode(form),
+         "-H", "Content-Type: application/x-www-form-urlencoded",
+         "-H", f"Origin: {base}", "-H", f"Referer: {base}/",
+         "-w", "\n__HTTP__%{http_code}", base + route],
+        capture_output=True, timeout=35)
+    m = re.search(rb"\n__HTTP__(\d{3})\s*$", r.stdout)
+    status = int(m.group(1)) if m else None
+    body = r.stdout[:m.start()] if m else r.stdout
+    if status != 200:
+        raise ValueError(f"http{status}")
+    doc = json.loads(body.decode("utf-8"))
+    data = doc.get("data")
+    if isinstance(data, str) and data:  # AES-128-CBC 信封（provider_playlet.go 同口径）
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        raw = base64.b64decode(data)
+        dec = Cipher(algorithms.AES(b"2acf7e91e9864673"),
+                     modes.CBC(b"1c29882d3ddfcfd6")).decryptor()
+        plain = dec.update(raw) + dec.finalize()
+        plain = plain[: -plain[-1]] if plain else plain
+        data = json.loads(plain.decode("utf-8"))
+    if isinstance(data, dict) and "status" in data and "data" in data:
+        if data.get("status") != 1:
+            raise ValueError(f"api status={data.get('status')} {data.get('msg','')}"[:120])
+        data = data["data"]
+    return status, data
+
+
+def _health_playlet(name, sources):
+    bases = [u.rstrip("/") for u in sources.get(name, []) if "{url}" not in u][:4]
+    last = "no base"
+    for base in bases:
+        try:
+            _s, data = _playlet_post(base, "/api/theater/exploreList", {"page": "1", "limit": "1"})
+            rows = data.get("list") or data.get("data") or []
+            if isinstance(rows, dict):
+                rows = rows.get("list") or []
+            row = rows[0]
+            vid = row.get("video_id") or row.get("id")
+        except Exception as e:  # noqa: BLE001
+            last = f"catalog {type(e).__name__}: {e}"[:160]
+            continue
+        try:
+            _s, detail = _playlet_post(base, "/api/playlet/detail", {"id": str(vid)})
+            eps = detail.get("episodes") or []
+            ep_id = eps[0].get("id")
+        except Exception as e:  # noqa: BLE001
+            return {"catalog": _stage(True, base), "detail": _stage(False, e),
+                    "play": _stage(False, "detail failed")}
+        try:
+            _s, play = _playlet_post(base, "/api/playlet/play",
+                                     {"video_id": str(vid), "episode_id": str(ep_id)})
+            url = play.get("video_url") or play.get("video_url_h265") or ""
+        except Exception as e:  # noqa: BLE001
+            return {"catalog": _stage(True, base), "detail": _stage(True, vid),
+                    "play": _stage(False, e)}
+        ok, why = _play_url_ok(url, base + "/")
+        return {"catalog": _stage(True, base), "detail": _stage(True, vid),
+                "play": _stage(ok, why)}
+    return {"catalog": _stage(False, last), "detail": _stage(False, "catalog failed"),
+            "play": _stage(False, "catalog failed")}
+
+
+def _health_hongguo(sources):
+    # App 取流签名在 Go 侧（medusa/helios）Python 不复刻；网页链路抽样：
+    # 首页 series_id -> 详情页 -> fallback-play-info 取播放地址。
+    # 签名/结构变更时 catalog/detail/play 任一段先断，状态 diff 即报。
+    base = "https://hongguoduanju.com"
+    status, _l, body, err = fetch_page(base + "/", timeout=20)
+    text = body.decode("utf-8", "ignore")
+    ids = re.findall(r"series_id=(\d{15,})", text)
+    if status != 200 or not ids:
+        return {"catalog": _stage(False, err or f"http{status} no series"),
+                "detail": _stage(False, "catalog failed"), "play": _stage(False, "catalog failed")}
+    series = ids[0]
+    s2, _l2, b2, e2 = fetch_page(f"{base}/detail?series_id={series}", timeout=20)
+    if s2 != 200:
+        return {"catalog": _stage(True, series), "detail": _stage(False, e2 or f"http{s2}"),
+                "play": _stage(False, "detail failed")}
+    cand = [i for i in dict.fromkeys(re.findall(r"\d{19}", b2.decode("utf-8", "ignore")))
+            if i != series][:5]
+    for vid in cand:
+        st, _l3, b3, _e3 = fetch(base + "/api/video/protected/fallback-play-info",
+                                  timeout=15, method="POST",
+                                  data=json.dumps({"item_id": vid}).encode(),
+                                  headers={"Content-Type": "application/json",
+                                           "Referer": base + "/"})
+        try:
+            main_url = json.loads(b3.decode("utf-8")).get("main_url") or ""
+        except Exception:
+            main_url = ""
+        if st == 200 and main_url:
+            ok, why = _play_url_ok(main_url, base + "/")
+            return {"catalog": _stage(True, series), "detail": _stage(True, vid),
+                    "play": _stage(ok, why)}
+    return {"catalog": _stage(True, series), "detail": _stage(True, series),
+            "play": _stage(False, "fallback-play-info no main_url (sign/algorithm changed?)")}
+
+
+def _health_catalog_only(name, sources):
+    url = CATALOG_PROBES.get(name)
+    if not url:
+        direct = [u for u in sources.get(name, []) if "{url}" not in u]
+        url = direct[0] if direct else None
+    if not url:
+        return {"catalog": _stage(False, "no probe url"), "detail": _stage(None, "skip"),
+                "play": _stage(None, "skip")}
+    status, _l, body, err = fetch_page(url, timeout=15)
+    ok = status == 200 and len(body) > 100
+    return {"catalog": _stage(ok, url if ok else (err or f"http{status}")),
+            "detail": _stage(None, "skip"), "play": _stage(None, "skip")}
+
+
+def health_checks(sources):
+    names = sorted(KNOWN_SOURCES)  # 池内 sorani-api/huangju-api 等子组不是站源，不探
+
+    def run(name):
+        try:
+            if name in MAC_CMS_SOURCES:
+                stages = _health_maccms(name, sources)
+            elif name in PLAYLET_SOURCES:
+                stages = _health_playlet(name, sources)
+            elif name == "hongguo":
+                stages = _health_hongguo(sources)
+            else:
+                stages = _health_catalog_only(name, sources)
+        except Exception as e:  # noqa: BLE001
+            stages = {"catalog": _stage(False, e), "detail": _stage(False, "error"),
+                      "play": _stage(False, "error")}
+        oks = [v["ok"] for v in stages.values() if v["ok"] is not None]
+        status = "ok" if all(oks) else ("down" if not any(oks) else "degraded")
+        return name, {"status": status, "stages": stages}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        return dict(ex.map(run, names))
+
 # ---------- 候选接口验证 ----------
 def validate_candidate(cand):
     source, url = cand["source"], cand["url"]
@@ -565,6 +804,7 @@ def main():
     anomalies, partial, redirects, _results = probe_pool(sources)
     pages, structured, macrep, generic = publish_structured()
     media = media_hosts()
+    health = health_checks(sources)
 
     # 当前全部信号（与 AI 报告对齐口径）
     signals = []
@@ -661,6 +901,14 @@ def main():
     new_anomalies = {k: v for k, v in anomalies.items() if k not in prev.get("anomalies", {})}
     recovered = sorted(set(prev.get("anomalies", {})) - set(anomalies))
     revision_changed = bool(prev) and prev.get("revision") != revision
+    prev_health = prev.get("health", {})
+    health_changes = []
+    for name, info in sorted(health.items()):
+        old = (prev_health.get(name) or {}).get("status")
+        if prev_health and old != info["status"]:
+            health_changes.append({"source": name, "from": old, "to": info["status"],
+                                   "stages": {k: v for k, v in info["stages"].items()
+                                              if v["ok"] is False}})
 
     # 候选 = 新信号 + 当前信号中的换址/公布类（去重），逐个接口验证
     cand_map = {}
@@ -679,7 +927,7 @@ def main():
         candidates = list(ex.map(validate_candidate, cand_list)) if cand_list else []
 
     changed = bool(not first_run and (new_anomalies or recovered or new_signals
-                                       or new_generic or new_media or revision_changed))
+                                       or new_generic or new_media or revision_changed or health_changes))
 
     # 每日地址列表：每源当前池首 + 候选新地址（全局编号、可点击）。
     # 池首若是反代模板（{url}）不可点击，另给 head_direct 首条直连。
@@ -736,6 +984,9 @@ def main():
         "redirects": redirects,
         "signals_all": signals, "new_signals": new_signals,
         "new_media_hosts": new_media, "media_hosts": media,
+        "health_all": health, "health_changes": health_changes,
+        "health_down": sorted(n for n, v in health.items() if v["status"] == "down"),
+        "health_degraded": sorted(n for n, v in health.items() if v["status"] == "degraded"),
         "macrep": macrep, "publish_pages": pages,
         "new_publish_domains": new_generic,
         "candidates": candidates,
@@ -749,12 +1000,14 @@ def main():
             "redirects": redirects, "signal_keys": sorted({sig_key(s) for s in signals}),
             "macrep": macrep, "media_hosts": media,
             "generic_extra": generic_extra, "publish_pending": publish_pending,
+            "health": health,
             "checked_at": report["checked_at"],
         }, ensure_ascii=False, indent=1), encoding="utf-8")
     REPORT_PATH.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps({k: report[k] for k in
                       ("checked_at", "elapsed_secs", "pool_revision", "changed",
-                       "anomalies_all", "new_signals", "candidates")}, ensure_ascii=False))
+                       "anomalies_all", "new_signals", "candidates",
+                       "health_changes", "health_down", "health_degraded")}, ensure_ascii=False))
     return 0
 
 
