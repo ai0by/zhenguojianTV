@@ -375,14 +375,14 @@ func CatalogSnapshotSources() []string {
 		sourceAI2048,
 		source91DJ,
 		sourceRelang,
-		// 厂长在线目录+在线筛选+有界LRU缓存，不进快照；
-		// 黑桃与森林/桃花/鲨鱼/155/奶香香等大库 MacCMS 源进快照采集缓存。
+		// 厂长按森林原则在线目录+在线筛选+有界LRU缓存，不进快照；
+		// 黑桃进快照采集缓存。
 		sourceHeitao,
 		// 魔都动漫/魔都里番/Giri动漫（2026-12 用户要求）：进远端采集，
 		// 快照带全部分集地址，详情在线失败时本地兜底起播；筛选仍走
 		// 在线接口（Dart onlineFilterSources），快照供冷启动剧库、
-		// 离线回退与本地搜索池。里番快照只含 t=6；魔都动漫只含
-		// 1–5 类，过滤已在采集侧（provider_maccms_api）完成，灌库不挡。
+		// 离线回退与本地搜索池。里番快照只含 t=6；
+		// 分类白名单与标题过滤均已删除，灌库不再按分类/标题挡。
 		sourceModu,
 		sourceModuR18,
 		// 91麻豆约 2 万条估算约 10MB，进远端采集，
@@ -617,11 +617,38 @@ func (engine *nativeEngine) fetchCatalogSnapshotPart(ctx context.Context, part c
 	}, catalogSnapshotMaxPart, prefer, onProgress)
 }
 
+// fetchCatalogSnapshotPartPlain 只下载+解密分片，返回未解压 payload
+// 字节，调用方流式 decode 落盘，不整片 unmarshal。
+func (engine *nativeEngine) fetchCatalogSnapshotPartPlain(ctx context.Context, part catalogSnapshotPart, prefer string, onProgress func(downloaded, total int64)) ([]byte, error) {
+	return engine.fetchCatalogSnapshotAssetPlain(ctx, catalogSnapshotAsset{
+		File: part.File, Shard: part.Shard, SHA256: part.SHA256, Count: part.Count,
+	}, catalogSnapshotMaxPart, prefer, onProgress)
+}
+
 func (engine *nativeEngine) fetchCatalogSnapshotPayload(ctx context.Context, asset catalogSnapshotAsset, prefer string, onProgress func(downloaded, total int64)) (catalogSnapshotPayload, error) {
 	return engine.fetchCatalogSnapshotAsset(ctx, asset, catalogSnapshotMaxFile, prefer, onProgress)
 }
 
 func (engine *nativeEngine) fetchCatalogSnapshotAsset(ctx context.Context, asset catalogSnapshotAsset, maxBytes int64, prefer string, onProgress func(downloaded, total int64)) (catalogSnapshotPayload, error) {
+	plain, err := engine.fetchCatalogSnapshotAssetPlain(ctx, asset, maxBytes, prefer, onProgress)
+	if err != nil {
+		return catalogSnapshotPayload{}, err
+	}
+	plain, err = gunzipCatalogSnapshot(plain)
+	if err == nil {
+		var payload catalogSnapshotPayload
+		if err = json.Unmarshal(plain, &payload); err != nil {
+			err = errors.New("剧集快照内容无法解析")
+		} else if len(payload.Items) == 0 {
+			err = errors.New("剧集快照为空")
+		} else {
+			return payload, nil
+		}
+	}
+	return catalogSnapshotPayload{}, err
+}
+
+func (engine *nativeEngine) fetchCatalogSnapshotAssetPlain(ctx context.Context, asset catalogSnapshotAsset, maxBytes int64, prefer string, onProgress func(downloaded, total int64)) ([]byte, error) {
 	ordered := orderedCatalogSnapshotRoutes(prefer)
 	routes := make([]downloadRoute, 0, len(ordered))
 	for _, route := range ordered {
@@ -643,18 +670,11 @@ func (engine *nativeEngine) fetchCatalogSnapshotAsset(ctx context.Context, asset
 			break
 		}
 		plain, err := decryptCatalogSnapshot(result.Data)
-		if err == nil {
-			plain, err = gunzipCatalogSnapshot(plain)
+		if err == nil && len(plain) > 0 {
+			return plain, nil
 		}
 		if err == nil {
-			var payload catalogSnapshotPayload
-			if err = json.Unmarshal(plain, &payload); err != nil {
-				err = errors.New("剧集快照内容无法解析")
-			} else if len(payload.Items) == 0 {
-				err = errors.New("剧集快照为空")
-			} else {
-				return payload, nil
-			}
+			err = errors.New("剧集快照为空")
 		}
 		failures = append(failures, fmt.Errorf("%s 线路：%w", result.Route, err))
 		exclude[result.Route] = true
@@ -666,7 +686,7 @@ func (engine *nativeEngine) fetchCatalogSnapshotAsset(ctx context.Context, asset
 	if len(failures) == 0 {
 		failures = append(failures, errors.New("剧集快照下载失败"))
 	}
-	return catalogSnapshotPayload{}, errors.Join(failures...)
+	return nil, errors.Join(failures...)
 }
 
 func (engine *nativeEngine) fetchCatalogSnapshotOnce(ctx context.Context, url string, limit int64) ([]byte, error) {
@@ -759,9 +779,14 @@ func (engine *nativeEngine) catalogSnapshotBucketHealthy(source string, asset ca
 	if asset.Count <= 0 {
 		return true
 	}
-	engine.mu.Lock()
-	count := len(engine.catalogs[source])
-	engine.mu.Unlock()
+	count := 0
+	if isShardCacheSource(source) {
+		count = engine.shardStoreCount(source)
+	} else {
+		engine.mu.Lock()
+		count = len(engine.catalogs[source])
+		engine.mu.Unlock()
+	}
 	diff := count - asset.Count
 	if diff < 0 {
 		diff = -diff
@@ -929,6 +954,14 @@ func (engine *nativeEngine) syncCatalogSnapshotParts(ctx context.Context, allowe
 	outcomes := make(chan syncOutcome, len(jobs))
 	jobQueue := make(chan syncJob)
 	workers := catalogSnapshotSourceConcurrency
+	// 分片逐片流式 apply：一片下载/解密/落盘完再下一片，
+	// 峰值只是一片的量级，不再 4 片并发叠加整库拷贝。
+	for _, job := range jobs {
+		if job.part != nil {
+			workers = 1
+			break
+		}
+	}
 	if workers > len(jobs) {
 		workers = len(jobs)
 	}
@@ -961,9 +994,9 @@ func (engine *nativeEngine) syncCatalogSnapshotParts(ctx context.Context, allowe
 					return engine.applyCatalogSnapshotPayload(job.source, payload)
 				}
 				if job.part != nil {
-					payload, err := engine.fetchCatalogSnapshotPart(ctx, *job.part, route, onProgress)
+					plain, err := engine.fetchCatalogSnapshotPartPlain(ctx, *job.part, route, onProgress)
 					if err == nil {
-						err = engine.applyCatalogSnapshotPart(job.source, payload)
+						err = engine.applyCatalogSnapshotPartStream(job.source, job.part.ID, plain)
 					}
 					outcome.err = err
 				} else {
@@ -1124,10 +1157,59 @@ func (engine *nativeEngine) seedCatalogSnapshot(ctx context.Context, source stri
 // applyCatalogSnapshotPayload 把一份已下载校验的 payload 灌进内存剧库，
 // **不落盘**（整轮同步结束统一 writeCatalogDiskLocked 一次）。
 func (engine *nativeEngine) applyCatalogSnapshotPart(source string, payload catalogSnapshotPayload) error {
+	if isShardCacheSource(source) && engine.directory != "" {
+		_, mismatched, invalid, err := engine.applyShardPartItems(source, payload.Part, payload.Items)
+		if err != nil {
+			return err
+		}
+		engine.noteShardApply(source, mismatched, invalid)
+		return nil
+	}
 	return engine.applyCatalogSnapshotPayloadMode(source, payload, true)
 }
 
+// applyCatalogSnapshotPartStream 分片流式落盘入口（同步主路径）。
+func (engine *nativeEngine) applyCatalogSnapshotPartStream(source, partID string, plain []byte) error {
+	_, mismatched, invalid, err := engine.applyShardPartStream(source, partID, plain)
+	if err != nil {
+		return err
+	}
+	engine.noteShardApply(source, mismatched, invalid)
+	return nil
+}
+
+func (engine *nativeEngine) noteShardApply(source string, mismatched, invalid int) {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if engine.catalogStates == nil {
+		engine.catalogStates = map[string]nativeCatalogState{}
+	}
+	if engine.catalogs == nil {
+		engine.catalogs = map[string][]nativeDrama{}
+	}
+	state := engine.catalogStates[source]
+	state.Page = max(1, state.Page)
+	state.HasMore = true
+	if mismatched > 0 || invalid > 0 {
+		state.Warning = joinNativeWarnings(state.Warning, fmt.Sprintf(
+			"快照里有 %d 条属于别的站源、%d 条 id 不完整，已跳过", mismatched, invalid))
+	}
+	state.UpdatedAt = time.Now()
+	engine.catalogStates[source] = state
+}
+
 func (engine *nativeEngine) applyCatalogSnapshotPayload(source string, payload catalogSnapshotPayload) error {
+	if isShardCacheSource(source) && engine.directory != "" {
+		// 分片源整源快照：落成 full 片并清掉旧分片（replace 语义），
+		// 不再灌进内存基础桶。
+		_, mismatched, invalid, err := engine.applyShardPartItems(source, "full", payload.Items)
+		if err != nil {
+			return err
+		}
+		engine.dropShardPartsExcept(source, "full")
+		engine.noteShardApply(source, mismatched, invalid)
+		return nil
+	}
 	return engine.applyCatalogSnapshotPayloadMode(source, payload, false)
 }
 

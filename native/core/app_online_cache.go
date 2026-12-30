@@ -61,10 +61,10 @@ func (engine *nativeEngine) pruneLocalCatalogCacheLocked() bool {
 	return changed
 }
 
-// snapshotBaseBucketExempt：进远端快照的有界源（2048/黑桃/魔都双源/91麻豆/Giri/
-// 森林/桃花/鲨鱼/155/奶香香），基础桶装的是快照灌入的权威全目录（动辄数万至
-// 数十万条），不能被每桶 400 / 每站 6000 的在线缓存上限截断——截了快照等于
-// 白同步，桶健康检查还会每轮判定没灌满反复重下。分类桶仍封顶，简介截断仍生效。
+// snapshotBaseBucketExempt：进远端快照的有界源（2048/黑桃/魔都双源/Giri），
+// 基础桶装的是快照灌入的权威全目录（魔都近万条），不能被每桶 400 /
+// 每站 6000 的在线缓存上限截断——截了快照等于白同步，桶健康检查还会
+// 每轮判定没灌满反复重下。分类桶仍封顶，简介截断仍生效。
 func snapshotBaseBucketExempt(source string) bool {
 	switch canonicalProviderSource(source) {
 	case sourceAI2048, sourceHeitao, sourceModu, sourceModuR18, source91MD, sourceGiri, sourceSenlin, sourceTaohua, sourceShayu, source155, sourceNaixx:
@@ -81,6 +81,21 @@ func (engine *nativeEngine) pruneBoundedSourceLocked(source string) bool {
 	for key, items := range engine.catalogs {
 		base, _, categorized := strings.Cut(key, "|")
 		if canonicalProviderSource(base) != source {
+			continue
+		}
+		if isShardCacheSource(source) && !categorized {
+			// 分片源基础桶只是在线 overlay：全量在落盘分片+轻量索引，
+			// overlay 封顶并截简介，永不长回整库常驻。
+			for index := range items {
+				if runes := []rune(items[index].Description); len(runes) > localCatalogDescMaxRunes {
+					items[index].Description = string(runes[:localCatalogDescMaxRunes])
+					changed = true
+				}
+			}
+			if len(items) > shardOverlayCap {
+				engine.catalogs[key] = items[:shardOverlayCap]
+				changed = true
+			}
 			continue
 		}
 		for index := range items {
@@ -140,6 +155,13 @@ func catalogBucketAccessTime(state nativeCatalogState) time.Time {
 func (engine *nativeEngine) localCachedFallback(source, category, sort, query string, page int) (nativeCatalogResult, bool) {
 	if !isBoundedCatalogSource(source) || query != "" {
 		return nativeCatalogResult{}, false
+	}
+	if isShardCacheSource(source) && engine.shardStoreHasParts(source) {
+		if local, ok := engine.localShardCatalog(source, category, "", sort, page); ok {
+			local.Fresh = false
+			local.Warning = "网络请求失败，已显示本地缓存"
+			return local, true
+		}
 	}
 	cached := engine.nativeCached(nativeCatalogKey(source, category, sort))
 	// MacCMS 复合编码带 y/e 时不扫桶兜底：本地条目没有可靠年份/

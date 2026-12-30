@@ -42,7 +42,9 @@ func (engine *nativeEngine) shardLocalFirstEnabled(source string) bool {
 			return true
 		}
 	}
-	return false
+	// 落盘分片在、状态文件丢了（或旧版整桶迁移出的 legacy 片）也算
+	// 下载过：本地优先吃索引，不必等重新同步。
+	return engine.shardStoreHasParts(source)
 }
 
 var shardRefreshMu sync.Mutex
@@ -76,14 +78,54 @@ func (engine *nativeEngine) maybeBackgroundRefreshCatalog(input nativeInput) {
 	}()
 }
 
-// localShardCatalog 从本地剧库按分类/时间/年份/完结/搜索过滤分页。
-// 返回 ok=false 表示本地无可用数据，调用方回落在线。
-func (engine *nativeEngine) localShardCatalog(source, category, query, sortName string, page int) (nativeCatalogResult, bool) {
+// shardView 轻量索引 + 在线 overlay 的合并视图：overlay 在前（新数据
+// 覆盖同 id 索引条目），过滤/排序只动 int32 下标，不拷贝整桶结构体。
+type shardView struct {
+	source  string
+	overlay []shardLight
+	entries []shardLight
+}
+
+func (view *shardView) len() int { return len(view.overlay) + len(view.entries) }
+
+func (view *shardView) at(index int32) *shardLight {
+	if int(index) < len(view.overlay) {
+		return &view.overlay[index]
+	}
+	return &view.entries[int(index)-len(view.overlay)]
+}
+
+func (engine *nativeEngine) shardViewFor(source string) *shardView {
+	source = canonicalProviderSource(source)
 	engine.mu.Lock()
-	items := append([]nativeDrama{}, engine.catalogs[source]...)
-	categories := append([]nativeCategory{}, engine.categoryOptions[canonicalProviderSource(source)]...)
+	overlayItems := append([]nativeDrama{}, engine.catalogs[source]...)
 	engine.mu.Unlock()
-	if len(items) == 0 {
+	entries := engine.loadShardIndex(source)
+	if len(entries) == 0 && len(overlayItems) == 0 {
+		return nil
+	}
+	view := &shardView{source: source, entries: entries}
+	seen := make(map[string]bool, len(overlayItems))
+	for _, item := range overlayItems {
+		if item.ID == "" || seen[item.ID] {
+			continue
+		}
+		seen[item.ID] = true
+		view.overlay = append(view.overlay, shardLightFromDrama(item, ""))
+	}
+	return view
+}
+
+// localShardCatalog 从轻量索引按分类/时间/年份/完结/搜索过滤分页。
+// 返回 ok=false 表示本地无可用数据，调用方回落在线。搜索匹配标题/
+// 分类/标签（简介已剥离不驻留，在线搜索仍可命中简介）。
+func (engine *nativeEngine) localShardCatalog(source, category, query, sortName string, page int) (nativeCatalogResult, bool) {
+	source = canonicalProviderSource(source)
+	engine.mu.Lock()
+	categories := append([]nativeCategory{}, engine.categoryOptions[source]...)
+	engine.mu.Unlock()
+	view := engine.shardViewFor(source)
+	if view == nil {
 		return nativeCatalogResult{}, false
 	}
 	categoryName := ""
@@ -108,24 +150,32 @@ func (engine *nativeEngine) localShardCatalog(source, category, query, sortName 
 			}
 		}
 	}
-	cutoff := time.Time{}
+	// local: 前缀是本地兜底菜单的分类名编码。
+	categoryName = strings.TrimPrefix(categoryName, "local:")
+	cutoff := ""
 	if hours > 0 {
-		cutoff = time.Now().Add(-time.Duration(hours) * time.Hour)
+		cutoff = time.Now().Add(-time.Duration(hours) * time.Hour).
+			Format("2006-01-02 15:04:05")
 	}
 	words := strings.Fields(strings.ToLower(query))
-	filtered := make([]nativeDrama, 0, len(items))
-	for _, item := range items {
+	overlayIDs := make(map[string]bool, len(view.overlay))
+	for _, item := range view.overlay {
+		overlayIDs[item.ID] = true
+	}
+	filtered := make([]int32, 0, 1024)
+	for index := 0; index < view.len(); index++ {
+		item := view.at(int32(index))
+		if index >= len(view.overlay) && overlayIDs[item.ID] {
+			continue
+		}
 		if categoryName != "" && item.Category != categoryName {
 			continue
 		}
 		if year > 0 && !strings.HasPrefix(item.OnlineDate, strconv.Itoa(year)) {
 			continue
 		}
-		if !cutoff.IsZero() {
-			when, err := time.ParseInLocation("2006-01-02 15:04:05", item.OnlineDate, time.Local)
-			if err != nil || when.Before(cutoff) {
-				continue
-			}
+		if cutoff != "" && (item.OnlineDate == "" || item.OnlineDate < cutoff) {
+			continue
 		}
 		if isend == 1 && item.ReleaseStatus != "finished" {
 			continue
@@ -134,7 +184,8 @@ func (engine *nativeEngine) localShardCatalog(source, category, query, sortName 
 			continue
 		}
 		if len(words) > 0 {
-			text := strings.ToLower(item.Title + " " + item.Description + " " + strings.Join(item.Tags, " "))
+			text := strings.ToLower(item.Title + " " + item.Category + " " +
+				strings.ReplaceAll(item.Tags, "\x1f", " "))
 			match := true
 			for _, word := range words {
 				if !strings.Contains(text, word) {
@@ -146,7 +197,7 @@ func (engine *nativeEngine) localShardCatalog(source, category, query, sortName 
 				continue
 			}
 		}
-		filtered = append(filtered, item)
+		filtered = append(filtered, int32(index))
 	}
 	if len(filtered) == 0 {
 		return nativeCatalogResult{}, false
@@ -154,32 +205,34 @@ func (engine *nativeEngine) localShardCatalog(source, category, query, sortName 
 	switch sortName {
 	case "views", "heat":
 		sort.SliceStable(filtered, func(i, j int) bool {
-			return filtered[i].Views > filtered[j].Views
+			return view.at(filtered[i]).Views > view.at(filtered[j]).Views
 		})
 	case "score":
 		sort.SliceStable(filtered, func(i, j int) bool {
-			return filtered[i].Score > filtered[j].Score
+			return view.at(filtered[i]).Score > view.at(filtered[j]).Score
 		})
 	case "name":
 		sort.SliceStable(filtered, func(i, j int) bool {
-			return filtered[i].Title < filtered[j].Title
+			return view.at(filtered[i]).Title < view.at(filtered[j]).Title
 		})
 	default:
 		sort.SliceStable(filtered, func(i, j int) bool {
-			return filtered[i].OnlineDate > filtered[j].OnlineDate
+			return view.at(filtered[i]).OnlineDate > view.at(filtered[j]).OnlineDate
 		})
 	}
 	const pageSize = 60
+	page = max(1, page)
 	start := (page - 1) * pageSize
 	if start >= len(filtered) {
 		return nativeCatalogResult{Items: []nativeDrama{}, Page: page}, true
 	}
-	end := start + pageSize
-	if end > len(filtered) {
-		end = len(filtered)
+	end := min(start+pageSize, len(filtered))
+	items := make([]nativeDrama, 0, end-start)
+	for _, index := range filtered[start:end] {
+		items = append(items, view.at(index).drama(source))
 	}
 	return nativeCatalogResult{
-		Items: filtered[start:end], Total: len(filtered), Page: page,
+		Items: items, Total: len(filtered), Page: page,
 		HasMore: end < len(filtered), Fresh: true,
 		LocalSearch: query != "",
 	}, true

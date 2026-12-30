@@ -79,6 +79,7 @@ func (engine *nativeEngine) clearSourceLocalData(source string) nativeSourceClea
 	_ = engine.writeCatalogDiskLocked()
 	engine.mu.Unlock()
 
+	engine.clearShardStore(target)
 	state := engine.loadCatalogSnapshotState()
 	kept := make([]string, 0, len(state.Sources))
 	changed := false
@@ -88,6 +89,19 @@ func (engine *nativeEngine) clearSourceLocalData(source string) nativeSourceClea
 			continue
 		}
 		kept = append(kept, item)
+	}
+	for key := range state.Parts {
+		if partSource, _, found := strings.Cut(key, "/"); found &&
+			canonicalProviderSource(partSource) == target {
+			delete(state.Parts, key)
+			changed = true
+		}
+	}
+	for key := range state.Assets {
+		if canonicalProviderSource(key) == target {
+			delete(state.Assets, key)
+			changed = true
+		}
 	}
 	if changed {
 		state.Sources = kept

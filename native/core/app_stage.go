@@ -75,6 +75,11 @@ func stageCategoryName(name string) string {
 
 func (engine *nativeEngine) nativeStage(source string) nativeStageResult {
 	source = canonicalProviderSource(source)
+	if isShardCacheSource(source) {
+		if stage, ok := engine.nativeStageShard(source); ok {
+			return stage
+		}
+	}
 	engine.mu.Lock()
 	items := append([]nativeDrama{}, engine.catalogs[source]...)
 	engine.mu.Unlock()
@@ -158,4 +163,101 @@ func (engine *nativeEngine) nativeStage(source string) nativeStageResult {
 		result.Billboard = append(result.Billboard, entry.item)
 	}
 	return result
+}
+
+// nativeStageShard 分片源舞台：扫轻量索引+overlay，只回计数/每类前 4/
+// 轮播前 25，下标排序不拷贝整桶。简介已剥离，rich 以封面+标题判定。
+func (engine *nativeEngine) nativeStageShard(source string) (nativeStageResult, bool) {
+	view := engine.shardViewFor(source)
+	if view == nil || len(view.entries) == 0 {
+		return nativeStageResult{}, false
+	}
+	result := nativeStageResult{
+		Counts:   map[string]int{},
+		Sections: map[string][]nativeDrama{},
+		Label:    "推荐",
+	}
+	type scored struct {
+		index int32
+		heat  float64
+		dated bool
+		rich  bool
+	}
+	overlayIDs := make(map[string]bool, len(view.overlay))
+	for _, item := range view.overlay {
+		overlayIDs[item.ID] = true
+	}
+	pool := make([]scored, 0, view.len())
+	hot, dated := 0, 0
+	for index := 0; index < view.len(); index++ {
+		item := view.at(int32(index))
+		if index >= len(view.overlay) && overlayIDs[item.ID] {
+			continue
+		}
+		result.Total++
+		name := stageCategoryName(item.Category)
+		if name != "未分类" {
+			result.Counts[name]++
+			if len(result.Sections[name]) < 4 {
+				result.Sections[name] = append(result.Sections[name], item.drama(source))
+			}
+		}
+		heat := stageMetric(item.Heat)
+		if heat == 0 {
+			heat = stageMetric(item.Views)
+		}
+		isDated := false
+		if _, err := time.Parse("2006-01-02", strings.TrimSpace(item.OnlineDate)); err == nil {
+			isDated = true
+		} else if _, err := time.Parse("2006-01-02 15:04:05", strings.TrimSpace(item.OnlineDate)); err == nil {
+			isDated = true
+		}
+		if heat > 0 {
+			hot++
+		}
+		if isDated {
+			dated++
+		}
+		pool = append(pool, scored{int32(index), heat, isDated,
+			item.Cover != "" && strings.TrimSpace(item.Title) != ""})
+	}
+	switch {
+	case hot >= 3:
+		result.Label = "热榜"
+		sort.SliceStable(pool, func(i, j int) bool {
+			if pool[i].heat != pool[j].heat {
+				return pool[i].heat > pool[j].heat
+			}
+			return view.at(pool[i].index).Episodes > view.at(pool[j].index).Episodes
+		})
+	case dated >= 3:
+		result.Label = "新上线"
+		sort.SliceStable(pool, func(i, j int) bool {
+			if pool[i].dated != pool[j].dated {
+				return pool[i].dated
+			}
+			left, right := view.at(pool[i].index), view.at(pool[j].index)
+			if left.OnlineDate != right.OnlineDate {
+				return left.OnlineDate > right.OnlineDate
+			}
+			return left.Episodes > right.Episodes
+		})
+	}
+	rich := make([]nativeDrama, 0, 25)
+	for _, entry := range pool {
+		if entry.rich && len(rich) < 25 {
+			rich = append(rich, view.at(entry.index).drama(source))
+		}
+	}
+	if len(rich) >= 3 {
+		result.Billboard = rich
+		return result, true
+	}
+	for _, entry := range pool {
+		if len(result.Billboard) >= 25 {
+			break
+		}
+		result.Billboard = append(result.Billboard, view.at(entry.index).drama(source))
+	}
+	return result, true
 }

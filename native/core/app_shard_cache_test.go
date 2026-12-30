@@ -39,6 +39,7 @@ func TestCatalogSnapshotIndexPartsParse(t *testing.T) {
 
 func TestApplyCatalogSnapshotPartMergesWithoutClearing(t *testing.T) {
 	engine := &nativeEngine{
+		directory: t.TempDir(),
 		catalogs: map[string][]nativeDrama{
 			sourceShayu: {{ID: "shayu:1", Source: sourceShayu, Title: "旧", Category: "国产情色"}},
 		},
@@ -50,10 +51,11 @@ func TestApplyCatalogSnapshotPartMergesWithoutClearing(t *testing.T) {
 	if err := engine.applyCatalogSnapshotPart(sourceShayu, payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(engine.catalogs[sourceShayu]) != 2 {
-		t.Fatalf("分片合并应保留旧条目，实际 %d", len(engine.catalogs[sourceShayu]))
+	if len(engine.catalogs[sourceShayu]) != 1 || engine.shardStoreCount(sourceShayu) != 1 {
+		t.Fatalf("分片应落盘、overlay 保留旧条目，overlay=%d store=%d",
+			len(engine.catalogs[sourceShayu]), engine.shardStoreCount(sourceShayu))
 	}
-	local, ok := engine.localShardCatalog(sourceShayu, "", "简介", "", 1)
+	local, ok := engine.localShardCatalog(sourceShayu, "", "新", "", 1)
 	if !ok || len(local.Items) != 1 || local.Items[0].ID != "shayu:2" {
 		t.Fatalf("本地搜索应命中缓存条目: %+v ok=%v", local, ok)
 	}
@@ -86,6 +88,7 @@ func TestShardLocalFirstRequiresDownloadedPartsAndSkipsDump(t *testing.T) {
 
 func TestSenlinShardKeepsAllCategories(t *testing.T) {
 	engine := &nativeEngine{
+		directory:     t.TempDir(),
 		catalogs:      map[string][]nativeDrama{},
 		catalogStates: map[string]nativeCatalogState{},
 	}
@@ -96,8 +99,9 @@ func TestSenlinShardKeepsAllCategories(t *testing.T) {
 	if err := engine.applyCatalogSnapshotPart(sourceSenlin, payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(engine.catalogs[sourceSenlin]) != 2 {
-		t.Fatalf("森林无分类白名单，灌库应保留全部分类: %+v", engine.catalogs[sourceSenlin])
+	if engine.shardStoreCount(sourceSenlin) != 2 || len(engine.catalogs[sourceSenlin]) != 0 {
+		t.Fatalf("分类白名单已删，分片落盘应保留全部分类且不进内存桶: store=%d overlay=%d",
+			engine.shardStoreCount(sourceSenlin), len(engine.catalogs[sourceSenlin]))
 	}
 	local, ok := engine.localShardCatalog(sourceSenlin, "", "示例", "", 1)
 	if !ok || len(local.Items) != 2 {

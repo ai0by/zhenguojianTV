@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -229,8 +230,11 @@ type nativeEngine struct {
 	recommendations  map[string]nativeRecommendationState
 	catalogSaveError error
 	catalogIndex     map[string]catalogIndexEntry
-	sourceSaveError  error
-	covers           *nativeCoverCache
+	// 分片源落盘存储：只驻留当前源的轻量索引，见 app_shard_store.go。
+	shardMu         sync.Mutex
+	shardCache      *shardIndexCache
+	sourceSaveError error
+	covers          *nativeCoverCache
 	// 播放分片的磁盘缓存（0.8.12），引擎级持有：设置页要在**没播过任何东西**
 	// 的情况下也能读到占用与上限，所以不能挂在懒创建的流服务上。
 	media     *nativeMediaCache
@@ -372,6 +376,12 @@ func nativeDramaCategory(drama Drama) string {
 }
 
 func newNativeEngine(directory string) (*nativeEngine, error) {
+	// Go 堆软上限：大库常驻时代峰值冲到 GB 级被系统杀进程；
+	// 分片落盘后常驻已降到单源轻量索引量级，上限让 GC 提前回收
+	// 同步/解码的瞬时大对象，而不是等系统低内存杀。采集工具不设。
+	if !catalogDumpNoDiskWrite() {
+		debug.SetMemoryLimit(512 << 20)
+	}
 	if !filepath.IsAbs(directory) {
 		return nil, errors.New("应用数据目录无效")
 	}
@@ -658,6 +668,12 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "cached":
 		if !validNativeCategory(canonicalProviderSource(input.Source), input.Category) {
 			return nil, errors.New("内容分类无效")
+		}
+		if isShardCacheSource(input.Source) && engine.shardLocalFirstEnabled(input.Source) {
+			if local, ok := engine.localShardCatalog(canonicalProviderSource(input.Source),
+				strings.TrimSpace(input.Category), "", normalizeCatalogSort(input.Sort), max(1, input.Page)); ok {
+				return local, nil
+			}
 		}
 		return engine.nativeCachedPage(nativeCatalogKey(input.Source, input.Category, input.Sort), input.Page), nil
 	case "categories":
@@ -948,8 +964,8 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		result.HasMore = more
 		return result, nil
 	}
-	// 森林资源（2026-12）：MacCMS JSON 采集接口，搜索走 wd 参数；
-	// 除魔都双源保留分类白名单外，其余站源不再做分类/标题过滤。
+	// 森林资源（2026-12）：MacCMS JSON 采集接口，搜索走 wd 参数，
+	// 结果只按标题边界词过滤（分类白名单已删除，不再按分类过滤）。
 	if query != "" {
 		if _, found := maccmsAPIProfileFor(source); found {
 			items, more, err := d.fetchMaccmsAPICatalogPage(ctx, source, page, category, query)
@@ -1149,6 +1165,19 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama,
 			}
 		}
 		engine.mu.Unlock()
+	}
+	// 分片源条目不在内存桶里：按 id 读分片单条补简介/分集地址，
+	// 本地快路与在线失败兜底都靠这份 PlayURL。
+	if drama.PlayURL == "" && isShardCacheSource(source) {
+		if stored, found := engine.shardLookupDrama(drama.ID); found {
+			drama = mergeNativeDrama(stored, drama)
+			if drama.PlayURL == "" {
+				drama.PlayURL = stored.PlayURL
+			}
+			if drama.Description == "" {
+				drama.Description = stored.Description
+			}
+		}
 	}
 	profile, isMaccmsAPI := maccmsAPIProfileFor(source)
 	// forceRefresh（详情页点刷新）：绕过本地快路真问在线接口，

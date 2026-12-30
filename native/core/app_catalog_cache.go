@@ -1,9 +1,10 @@
 package core
 
 import (
-	"bytes"
+	"bufio"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,23 +13,6 @@ import (
 	"sync"
 	"time"
 )
-
-// gzipBytes 把剧库 JSON 压成 gzip（0.8.45）。压缩失败时由调用方回退明文。
-func gzipBytes(data []byte) ([]byte, error) {
-	var buffer bytes.Buffer
-	writer, err := gzip.NewWriterLevel(&buffer, gzip.BestSpeed)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := writer.Write(data); err != nil {
-		writer.Close()
-		return nil, err
-	}
-	if err := writer.Close(); err != nil {
-		return nil, err
-	}
-	return buffer.Bytes(), nil
-}
 
 const nativeCatalogTTL = 15 * time.Minute
 
@@ -51,14 +35,15 @@ type nativeCatalogDisk struct {
 	Recommendations map[string]nativeRecommendationState `json:"recommendations,omitempty"`
 }
 
+// loadCatalogCache 流式加载剧库：逐桶 decode，分片源基础桶逐条
+// 处理——旧版整桶（可达 27 万条）迁移进落盘 legacy 分片，内存只留
+// overlay 前 400 条。旧实现 ReadAll+整库 Unmarshal，冷启动即 OOM。
 func (engine *nativeEngine) loadCatalogCache() {
 	file, err := os.Open(filepath.Join(engine.directory, "catalogs.json"))
 	if err != nil {
 		return
 	}
 	defer file.Close()
-	// 0.8.45：剧库改成 gzip 落盘（见 writeCatalogDiskLocked）。
-	// 老版本写的是明文 JSON，这里按魔数判断，两种都能读。
 	reader := io.Reader(file)
 	head := make([]byte, 2)
 	if count, err := io.ReadFull(file, head); err == nil && count == 2 {
@@ -75,62 +60,210 @@ func (engine *nativeEngine) loadCatalogCache() {
 			return
 		}
 	}
-	body, err := io.ReadAll(io.LimitReader(reader, nativeCatalogMaxBytes+1))
-	if err != nil || int64(len(body)) > nativeCatalogMaxBytes {
+	decoder := json.NewDecoder(io.LimitReader(reader, nativeCatalogMaxBytes+1))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
 		return
 	}
-	var disk nativeCatalogDisk
-	if json.Unmarshal(body, &disk) == nil && (disk.Version == 2 || disk.Version == 3 || disk.Version == 4) {
-		if disk.Catalogs != nil {
-			engine.catalogs = disk.Catalogs
-			for _, items := range engine.catalogs {
-				for index := range items {
-					items[index] = migrateNativeDrama(items[index])
+	disk := nativeCatalogDisk{
+		Catalogs: map[string][]nativeDrama{},
+		States:   map[string]nativeCatalogState{},
+	}
+	migrated := false
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		if err != nil {
+			return
+		}
+		key, _ := keyToken.(string)
+		switch key {
+		case "version":
+			if err := decoder.Decode(&disk.Version); err != nil {
+				return
+			}
+		case "catalogs":
+			if err := engine.streamCatalogBuckets(decoder, disk.Catalogs, &migrated); err != nil {
+				return
+			}
+		case "states":
+			if err := decoder.Decode(&disk.States); err != nil {
+				return
+			}
+		case "categories":
+			if err := decoder.Decode(&disk.Categories); err != nil {
+				return
+			}
+		case "hongguoApp":
+			if err := decoder.Decode(&disk.HongguoApp); err != nil {
+				return
+			}
+		case "recommendations":
+			if err := decoder.Decode(&disk.Recommendations); err != nil {
+				return
+			}
+		default:
+			// 旧格式：顶层直接是桶名 -> 条目数组。
+			items, err := engine.streamCatalogBucket(decoder, key, &migrated)
+			if err != nil {
+				return
+			}
+			disk.Catalogs[key] = items
+			if disk.Version == 0 {
+				disk.Version = 1
+			}
+		}
+	}
+	if disk.Version != 1 && disk.Version != 2 && disk.Version != 3 && disk.Version != 4 {
+		return
+	}
+	engine.catalogs = disk.Catalogs
+	for _, items := range engine.catalogs {
+		for index := range items {
+			items[index] = migrateNativeDrama(items[index])
+		}
+	}
+	if disk.States != nil {
+		engine.catalogStates = disk.States
+	}
+	engine.categoryOptions = disk.Categories
+	if disk.Version < 4 && engine.categoryOptions != nil {
+		engine.categoryStale = map[string]bool{}
+		for source := range engine.categoryOptions {
+			if _, found := maccmsAPIProfileFor(source); found {
+				engine.categoryStale[source] = true
+			}
+		}
+	}
+	engine.recommendations = make(map[string]nativeRecommendationState)
+	for genre, state := range disk.Recommendations {
+		if genre == state.Query.Genre && state.Query.validate() == nil && state.Page > 0 {
+			engine.recommendations[genre] = state
+		}
+	}
+	engine.pruneLocalCatalogCacheLocked()
+	engine.hongguoCatalog = cloneHongguoCatalogState(disk.HongguoApp)
+	if engine.downloader != nil {
+		engine.downloader.restoreHongguoCatalog(disk.HongguoApp)
+		if disk.HongguoApp != nil {
+			engine.hongguoCatalog = engine.downloader.hongguoCatalogSnapshot()
+		}
+	}
+	if migrated {
+		// 把瘦身后的 catalogs.json 写回去，下次冷启动不再扫旧整桶。
+		engine.scheduleCatalogDiskWrite()
+	}
+}
+
+func (engine *nativeEngine) streamCatalogBuckets(decoder *json.Decoder, into map[string][]nativeDrama, migrated *bool) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	if token == nil {
+		return nil
+	}
+	if token != json.Delim('{') {
+		return errors.New("剧库格式无效")
+	}
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		key, _ := keyToken.(string)
+		items, err := engine.streamCatalogBucket(decoder, key, migrated)
+		if err != nil {
+			return err
+		}
+		into[key] = items
+	}
+	_, err = decoder.Token()
+	return err
+}
+
+// streamCatalogBucket 读一个桶。分片源基础桶超过 overlay 上限时逐条
+// 迁移进落盘 legacy 分片（已有落盘分片则丢弃多余条目，它们已在
+// 分片里），内存只留前 400 条 overlay；其余桶整桶 decode。
+func (engine *nativeEngine) streamCatalogBucket(decoder *json.Decoder, key string, migrated *bool) ([]nativeDrama, error) {
+	base, _, categorized := strings.Cut(key, "|")
+	if categorized || !isShardCacheSource(base) || engine.directory == "" {
+		var items []nativeDrama
+		if err := decoder.Decode(&items); err != nil {
+			return nil, err
+		}
+		if items == nil {
+			items = []nativeDrama{}
+		}
+		return items, nil
+	}
+	source := canonicalProviderSource(base)
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	if token == nil {
+		return []nativeDrama{}, nil
+	}
+	if token != json.Delim('[') {
+		return nil, errors.New("剧库格式无效")
+	}
+	buffered := make([]nativeDrama, 0, shardOverlayCap)
+	var writer *shardPartWriter
+	storeEmpty := !engine.shardStoreHasParts(source)
+	count := 0
+	for decoder.More() {
+		var item nativeDrama
+		if err := decoder.Decode(&item); err != nil {
+			if writer != nil {
+				writer.abort()
+			}
+			return nil, err
+		}
+		count++
+		if count <= shardOverlayCap {
+			buffered = append(buffered, item)
+			continue
+		}
+		if writer == nil && storeEmpty {
+			writer, err = engine.newShardPartWriter(source, shardLegacyPart)
+			if err != nil {
+				return nil, err
+			}
+			for _, bufferedItem := range buffered {
+				if err := writer.write(bufferedItem); err != nil {
+					writer.abort()
+					return nil, err
 				}
 			}
 		}
-		if disk.States != nil {
-			engine.catalogStates = disk.States
-		}
-		engine.categoryOptions = disk.Categories
-		if disk.Version < 4 && engine.categoryOptions != nil {
-			// v4 起 MacCMS 源分类改为从接口 class 动态获取。旧版静态菜单
-			// 不清仓：线路差的源（91麻豆/155/奶香香/魔都里番）首次拉取
-			// 失败时菜单全空、首页舞台建不出来。标记 stale，动态菜单
-			// 拉取成功后才替换，失败继续用旧菜单兜底。
-			engine.categoryStale = map[string]bool{}
-			for source := range engine.categoryOptions {
-				if _, found := maccmsAPIProfileFor(source); found {
-					engine.categoryStale[source] = true
-				}
-			}
-		}
-		engine.recommendations = make(map[string]nativeRecommendationState)
-		for genre, state := range disk.Recommendations {
-			if genre == state.Query.Genre && state.Query.validate() == nil && state.Page > 0 {
-				engine.recommendations[genre] = state
-			}
-		}
-		engine.pruneLocalCatalogCacheLocked()
-		engine.hongguoCatalog = cloneHongguoCatalogState(disk.HongguoApp)
-		if engine.downloader != nil {
-			engine.downloader.restoreHongguoCatalog(disk.HongguoApp)
-			if disk.HongguoApp != nil {
-				engine.hongguoCatalog = engine.downloader.hongguoCatalogSnapshot()
-			}
-		}
-		return
-	}
-	var legacy map[string][]nativeDrama
-	if json.Unmarshal(body, &legacy) == nil && legacy != nil {
-		engine.catalogs = legacy
-		engine.pruneLocalCatalogCacheLocked()
-		for _, items := range engine.catalogs {
-			for index := range items {
-				items[index] = migrateNativeDrama(items[index])
+		if writer != nil {
+			if err := writer.write(item); err != nil {
+				writer.abort()
+				return nil, err
 			}
 		}
 	}
+	if _, err := decoder.Token(); err != nil {
+		if writer != nil {
+			writer.abort()
+		}
+		return nil, err
+	}
+	if writer != nil {
+		if writer.count == 0 {
+			writer.abort()
+		} else if err := writer.finish(); err != nil {
+			return nil, err
+		} else {
+			*migrated = true
+		}
+		return buffered[:min(400, len(buffered))], nil
+	}
+	if count > shardOverlayCap {
+		*migrated = true
+		return buffered[:min(400, len(buffered))], nil
+	}
+	return buffered, nil
 }
 
 func migrateNativeDrama(drama nativeDrama) nativeDrama {
@@ -156,12 +289,22 @@ func (engine *nativeEngine) nativeCached(source string) nativeCatalogResult {
 	for index := range items {
 		items[index].Cover = repairLegacyCoverURL(items[index])
 	}
+	shardTotal := 0
+	if base, _, categorized := strings.Cut(source, "|"); !categorized && isShardCacheSource(base) {
+		engine.mu.Unlock()
+		shardTotal = engine.shardStoreCount(base)
+		engine.mu.Lock()
+	}
 	state, found := engine.catalogStates[source]
 	age := time.Since(state.UpdatedAt)
 	result := nativeCatalogResult{
 		Items: items, Page: max(1, state.Page), HasMore: !found || state.HasMore,
 		Fresh:   len(items) > 0 && state.Warning == "" && !state.UpdatedAt.IsZero() && age >= 0 && age < catalogFreshTTL(strings.SplitN(source, "|", 2)[0]),
 		Warning: state.Warning,
+	}
+	if shardTotal > len(items) {
+		result.Total = shardTotal
+		result.HasMore = true
 	}
 	if engine.catalogSaveError != nil {
 		result.Warning = joinNativeWarnings(result.Warning, engine.catalogSaveError.Error())
@@ -377,6 +520,13 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 		engine.catalogs[base] = mergeNativeCatalog(engine.catalogs[base], items)
 	}
 	engine.pruneLocalCatalogCacheLocked()
+	if base, _, categorized := strings.Cut(source, "|"); !categorized && isShardCacheSource(base) {
+		// 基础桶只是 overlay，总数以落盘分片为准。
+		if stored := engine.shardStoreCount(base); stored > result.Total {
+			result.Total = stored
+			result.HasMore = true
+		}
+	}
 	var err error
 	if !catalogDumpNoDiskWrite() {
 		err = engine.writeCatalogDiskLocked()
@@ -421,22 +571,140 @@ func (engine *nativeEngine) snapshotCatalogDiskLocked() nativeCatalogDisk {
 	return disk
 }
 
+type countingWriter struct {
+	writer io.Writer
+	count  int64
+}
+
+func (counter *countingWriter) Write(body []byte) (int, error) {
+	written, err := counter.writer.Write(body)
+	counter.count += int64(written)
+	return written, err
+}
+
+// writeCatalogDiskSnapshot 流式写盘：逐桶 encode 直进 gzip 临时文件，
+// 不再整库 Marshal 成字节数组再 gzip 复制一份（旧峰值是库体积 2 倍+）。
 func (engine *nativeEngine) writeCatalogDiskSnapshot(disk nativeCatalogDisk) error {
 	catalogWriteMu.Lock()
 	defer catalogWriteMu.Unlock()
 	engine.catalogDiskWrites.Add(1)
-	body, err := json.Marshal(disk)
-	if err == nil && int64(len(body)) > nativeCatalogMaxBytes {
-		err = &nativeCatalogLimitError{size: int64(len(body))}
+	err := engine.streamCatalogDisk(disk)
+	return nativeSaveError("剧库", err)
+}
+
+func (engine *nativeEngine) streamCatalogDisk(disk nativeCatalogDisk) error {
+	if err := os.MkdirAll(engine.directory, 0700); err != nil {
+		return err
 	}
-	if err == nil {
-		if compressed, compressErr := gzipBytes(body); compressErr == nil {
-			err = writeNativeCacheFile(filepath.Join(engine.directory, "catalogs.json"), compressed)
-		} else {
-			err = writeNativeCacheFile(filepath.Join(engine.directory, "catalogs.json"), body)
+	if free := nativeFreeSpace(engine.directory); free >= 0 && free < nativeWriteHeadroom {
+		return &nativeSpaceError{need: nativeWriteHeadroom, free: free}
+	}
+	temporary, err := os.CreateTemp(engine.directory, ".cache-write-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temporary.Name())
+	buffered := bufio.NewWriterSize(temporary, 64<<10)
+	gzipWriter, err := gzip.NewWriterLevel(buffered, gzip.BestSpeed)
+	if err != nil {
+		temporary.Close()
+		return err
+	}
+	counter := &countingWriter{writer: gzipWriter}
+	encoder := json.NewEncoder(counter)
+	write := func(text string) error {
+		_, err := io.WriteString(counter, text)
+		return err
+	}
+	encode := func(value any) error { return encoder.Encode(value) }
+	// Encoder.Encode 带换行，JSON 结构里合法。
+	fail := func(err error) error {
+		gzipWriter.Close()
+		temporary.Close()
+		if counter.count > nativeCatalogMaxBytes {
+			return &nativeCatalogLimitError{size: counter.count}
+		}
+		return err
+	}
+	if err := write(`{"version":4,"catalogs":{`); err != nil {
+		return fail(err)
+	}
+	first := true
+	for key, items := range disk.Catalogs {
+		if !first {
+			if err := write(","); err != nil {
+				return fail(err)
+			}
+		}
+		first = false
+		if err := encode(key); err != nil {
+			return fail(err)
+		}
+		if err := write(":"); err != nil {
+			return fail(err)
+		}
+		if items == nil {
+			items = []nativeDrama{}
+		}
+		if err := encode(items); err != nil {
+			return fail(err)
+		}
+		if counter.count > nativeCatalogMaxBytes {
+			return fail(&nativeCatalogLimitError{size: counter.count})
 		}
 	}
-	return nativeSaveError("剧库", err)
+	if err := write(`},"states":`); err != nil {
+		return fail(err)
+	}
+	if err := encode(disk.States); err != nil {
+		return fail(err)
+	}
+	if disk.Categories != nil {
+		if err := write(`,"categories":`); err != nil {
+			return fail(err)
+		}
+		if err := encode(disk.Categories); err != nil {
+			return fail(err)
+		}
+	}
+	if disk.HongguoApp != nil {
+		if err := write(`,"hongguoApp":`); err != nil {
+			return fail(err)
+		}
+		if err := encode(disk.HongguoApp); err != nil {
+			return fail(err)
+		}
+	}
+	if len(disk.Recommendations) > 0 {
+		if err := write(`,"recommendations":`); err != nil {
+			return fail(err)
+		}
+		if err := encode(disk.Recommendations); err != nil {
+			return fail(err)
+		}
+	}
+	if err := write("}"); err != nil {
+		return fail(err)
+	}
+	if counter.count > nativeCatalogMaxBytes {
+		return fail(&nativeCatalogLimitError{size: counter.count})
+	}
+	if err := gzipWriter.Close(); err != nil {
+		temporary.Close()
+		return err
+	}
+	if err := buffered.Flush(); err != nil {
+		temporary.Close()
+		return err
+	}
+	if err := temporary.Sync(); err != nil {
+		temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	return os.Rename(temporary.Name(), filepath.Join(engine.directory, "catalogs.json"))
 }
 
 // writeCatalogDiskLocked 入口/出口都持有 engine.mu，中间放锁写盘。
@@ -512,8 +780,8 @@ func writeNativeCacheFile(path string, data []byte) error {
 }
 
 func (engine *nativeEngine) saveDetailMetadata(drama nativeDrama) error {
+	source, _, _ := splitProviderDramaID(drama.ID)
 	engine.mu.Lock()
-	defer engine.mu.Unlock()
 	changed := false
 	for _, ref := range engine.catalogRefsLocked(drama.ID) {
 		items := engine.catalogs[ref.key]
@@ -522,6 +790,27 @@ func (engine *nativeEngine) saveDetailMetadata(drama nativeDrama) error {
 			changed = true
 		}
 	}
+	if isShardCacheSource(source) {
+		// 分片源详情元数据进 overlay 顶部，防抖落盘：开详情/播放中
+		// 不再同步整库写盘叠加内存峰值。
+		if !changed {
+			if engine.catalogs == nil {
+				engine.catalogs = map[string][]nativeDrama{}
+			}
+			overlay := append([]nativeDrama{drama}, engine.catalogs[source]...)
+			if len(overlay) > shardOverlayCap {
+				overlay = overlay[:shardOverlayCap]
+			}
+			engine.catalogs[source] = overlay
+			changed = true
+		}
+		engine.mu.Unlock()
+		if changed && !catalogDumpNoDiskWrite() {
+			engine.scheduleCatalogDiskWrite()
+		}
+		return nil
+	}
+	defer engine.mu.Unlock()
 	if changed && !catalogDumpNoDiskWrite() {
 		return engine.writeCatalogDiskLocked()
 	}
