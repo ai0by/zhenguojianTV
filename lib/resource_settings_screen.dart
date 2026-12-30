@@ -151,6 +151,7 @@ class _ResourceSettingsScreenState extends State<ResourceSettingsScreen> {
           catalogIntervalMs: _interval,
           downloadConcurrency: _downloads,
           downloadBySource: _folders,
+          blackholeProxyFallback: _settings?.blackholeProxyFallback ?? false,
         ),
       );
       if (!mounted || !_allowed) return;

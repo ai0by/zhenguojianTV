@@ -1720,7 +1720,7 @@ def main():
     for c in candidates:
         cand_by_source.setdefault(c["source"], []).append(c)
     pool, address_lines, cand_no = [], [], 0
-    pool_names = list(sources) + [n for n in cand_by_source if n not in sources]
+    pool_names = [n for n in sources if not n.startswith("_")] + [n for n in cand_by_source if n not in sources]
     for name in pool_names:
         urls = sources.get(name, [])
         direct = [u for u in urls if "{url}" not in u]

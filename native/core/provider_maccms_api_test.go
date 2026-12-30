@@ -42,13 +42,13 @@ func TestSenlinCatalogIncludesAllCategories(t *testing.T) {
 		t.Fatalf("目录失败: %v", err)
 	}
 	if len(items) != 3 || !more {
-		t.Fatalf("森林无分类白名单，应全部保留: %d more=%v", len(items), more)
+		t.Fatalf("分类白名单已删除，应全部保留: %d more=%v", len(items), more)
 	}
 	if items[0].ID != "senlin:101" || items[0].Category != "国产色情" {
 		t.Errorf("映射错误: %+v", items[0])
 	}
 	if _, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceSenlin, 1, "29", ""); err != nil {
-		t.Fatalf("森林分类 29 不应被拒绝: %v", err)
+		t.Fatalf("分类 29 不应再被白名单拒绝: %v", err)
 	}
 }
 
@@ -81,7 +81,7 @@ func TestSenlinSearchAndDetail(t *testing.T) {
 		t.Errorf("详情映射错误: %+v %+v", drama, chapters[0])
 	}
 	if _, chapters, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceSenlin, "102"); err != nil || len(chapters) != 1 {
-		t.Fatalf("森林分类 29 详情不应被拒绝: %v", err)
+		t.Fatalf("分类 29 详情不应被白名单拒绝: %v", err)
 	}
 }
 
@@ -139,7 +139,7 @@ func TestSenlinRegistration(t *testing.T) {
 	if !found || profile.siteBase != "https://senlinzy.com" {
 		t.Fatalf("森林 profile 注册错误: %+v", profile)
 	}
-	// 森林无分类白名单：任意数字分类编码都有效（魔都双源仍保留白名单）。
+	// 分类白名单已删除：任意数字分类编码都有效。
 	for _, id := range []string{"22", "29", "47", "h:720", "22+h:24"} {
 		if !validNativeCategory(sourceSenlin, id) {
 			t.Fatalf("分类 %q 应有效", id)
@@ -188,7 +188,7 @@ func TestCoverDownloadRetriesOnce(t *testing.T) {
 }
 
 func TestNewMaccmsProfilesFilterAndDefaults(t *testing.T) {
-	// 155：无分类/标题内容过滤，搜索不下发 t，按选中分类在本地匹配。
+	// 155：排除分类与违规标题全挡，wd+t 不透传 t。
 	downloader := senlinFixture(t, []string{"https://api.155.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
 		query := request.URL.Query()
 		if query.Get("wd") != "" && query.Get("t") != "" {
@@ -200,7 +200,7 @@ func TestNewMaccmsProfilesFilterAndDefaults(t *testing.T) {
 		 {"vod_id":3,"vod_name":"学生示例丙","type_id":38,"type_name":"女优明星"}]}`), nil
 	})
 	items, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), source155, 1, "38", "示例")
-	// 搜索不下发 t，按选中分类 type_id 在本地匹配；无标题内容过滤，
+	// 搜索不下发 t，按选中分类 type_id 在本地匹配；标题过滤已去掉，
 	// type_id=38 的两条都保留。
 	if err != nil || len(items) != 2 || items[0].ID != "zy155:1" || items[1].ID != "zy155:3" {
 		t.Fatalf("155 搜索分类本地匹配失败: %v %v", items, err)
@@ -218,7 +218,7 @@ func TestNewMaccmsProfilesFilterAndDefaults(t *testing.T) {
 	if err != nil || len(items) != 1 {
 		t.Fatalf("厂长目录失败: %v %v", items, err)
 	}
-	// 奶香香：搜索走 suggest + detail，无分类/标题内容过滤，结果全部保留。
+	// 奶香香：搜索走 suggest + detail 后过滤排除类。
 	downloader = senlinFixture(t, []string{"https://api.nxx.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
 		if strings.Contains(request.URL.Path, "suggest") {
 			return sourceFixtureResponse(request, http.StatusOK, `{"list":[{"id":7},{"id":8}]}`), nil
@@ -231,8 +231,7 @@ func TestNewMaccmsProfilesFilterAndDefaults(t *testing.T) {
 	if err != nil || len(items) != 2 || items[0].ID != "naixx:7" || items[1].ID != "naixx:8" {
 		t.Fatalf("奶香香 suggest 应返回全部结果: %v %v", items, err)
 	}
-	// 默认构建（ALL_SOURCES=false）：厂长/155/奶香香均不进快照；
-	// ALL_SOURCES=true 时 155/奶香香进快照，厂长始终只走在线目录。
+	// 快照源：厂长/155/奶香香在线不进快照（森林/桃花/鲨鱼大库三源进）。
 	for _, source := range CatalogSnapshotSources() {
 		if source == source155 || source == sourceNaixx || source == sourceChangzhang {
 			t.Fatalf("%s 不应进快照", source)
@@ -262,7 +261,7 @@ func TestHeitaoRegistrationAndExcludedCategory(t *testing.T) {
 		t.Fatalf("黑桃 profile 注册错误: %+v", profile)
 	}
 	if !validNativeCategory(sourceHeitao, "64") {
-		t.Fatal("黑桃无分类白名单，分类 64 应有效")
+		t.Fatal("白名单已删，分类 64 应有效")
 	}
 	if canonicalProviderSource("zy.heitaodj.com") != sourceHeitao ||
 		canonicalProviderSource("heitaodj10.com") != sourceHeitao ||
@@ -286,27 +285,26 @@ func TestHeitaoRegistrationAndExcludedCategory(t *testing.T) {
 	if got := rewriteMaccmsAPIMediaHost(sourceHeitao, "https://play.djqiepian.app/vod/t-1/ep-1/index.m3u8"); got != "https://play.djqiepian.app/vod/t-1/ep-1/index.m3u8" {
 		t.Fatalf("已可达域名不应被改写: %q", got)
 	}
-	// 四站内置池只校验结构不变量（非空、条目合法、无重复），并确认保留反代模板
-	// 兜底；不锁定具体条数/顺序——远程配置换域名后同步内置池无需改用例。
-	for _, source := range []string{sourceSenlin, source155, sourceNaixx, sourceChangzhang} {
+	// 四站地址池：官方公布/发布页域名全登记，采集接口在前、兜底在后。
+	// 2026-12-26 大陆实测后排序：森林 senlinzy5+反代在前，155 直连恢复
+	// 排前、反代第三，奶香香只有反代可通排池首、20/2 号次之。
+	for source, want := range map[string]int{
+		sourceSenlin: 3, source155: 22, sourceNaixx: 31, sourceChangzhang: 5,
+	} {
 		pool, ok := maccmsAPIProfileFor(source)
-		if !ok {
-			t.Fatalf("%s profile 未注册", source)
+		if !ok || len(pool.builtins) != want {
+			t.Fatalf("%s 线路池数量错误: %d", source, len(pool.builtins))
 		}
-		assertBuiltinMirrorPool(t, source, pool.builtins)
 	}
-	for _, source := range []string{sourceSenlin, source155, sourceNaixx} {
-		pool, _ := maccmsAPIProfileFor(source)
-		hasProxy := false
-		for _, origin := range pool.builtins {
-			if isMaccmsAPIProxyTemplate(origin) {
-				hasProxy = true
-				break
-			}
-		}
-		if !hasProxy {
-			t.Fatalf("%s 内置池缺少反代模板兜底: %v", source, pool.builtins)
-		}
+	if pool, _ := maccmsAPIProfileFor(sourceSenlin); pool.builtins[0] != "https://senlinzy5.com" {
+		t.Fatalf("森林线路池顺序错误: %v", pool.builtins)
+	}
+	if pool, _ := maccmsAPIProfileFor(source155); pool.builtins[0] != "https://www.155api.com" {
+		t.Fatalf("155 线路池顺序错误: %v", pool.builtins[:3])
+	}
+	if pool, _ := maccmsAPIProfileFor(sourceNaixx); pool.builtins[0] != "https://naixxzy20.com" ||
+		pool.builtins[1] != "https://naixxzy2.com" {
+		t.Fatalf("奶香香线路池顺序错误: %v", pool.builtins[:3])
 	}
 	downloader := senlinFixture(t, []string{"https://api.heitao.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
 		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":2,"list":[{"vod_id":201,"vod_name":"示例短剧甲","type_id":17,"type_name":"都市其他","vod_pic":"https://img.test/a.jpg"},{"vod_id":202,"vod_name":"示例短剧乙","type_id":64,"type_name":"校园爱情","vod_pic":"https://img.test/b.jpg"}]}`), nil
@@ -469,7 +467,7 @@ func Test155CoverRewritesToReachablePlayHost(t *testing.T) {
 	}
 }
 
-func TestMaccmsAPICandidateBasesKeepProxyTemplate(t *testing.T) {
+func TestMaccmsAPICandidateBasesDirectOnly(t *testing.T) {
 	withProviderMirrorCacheForTest(t, map[string][]string{
 		source155: {"https://pz.v88.qzz.io/?url={url}", "https://155api.com"},
 	})
@@ -477,9 +475,9 @@ func TestMaccmsAPICandidateBasesKeepProxyTemplate(t *testing.T) {
 	profile.builtins = []string{"https://155api.com"}
 	d := &Downloader{providerHosts: map[string]string{}}
 	bases := maccmsAPICandidateBases(d, context.Background(), profile)
-	if len(bases) != 2 || bases[0] != "https://pz.v88.qzz.io/?url={url}" ||
-		bases[1] != "https://155api.com/api.php/provide/vod/" {
-		t.Fatalf("反代模板候选顺序错误: %v", bases)
+	// 直连候选不含代理模板：代理只在直连全失败后的代理阶段逐个套用。
+	if len(bases) != 1 || bases[0] != "https://155api.com/api.php/provide/vod/" {
+		t.Fatalf("直连候选错误: %v", bases)
 	}
 }
 
@@ -505,34 +503,19 @@ func TestModuHTTPDirectLineFullChain(t *testing.T) {
 	profile, _ := maccmsAPIProfileFor(sourceModu)
 	d := &Downloader{providerHosts: map[string]string{}}
 	bases := maccmsAPICandidateBases(d, context.Background(), profile)
-	wantPrefix := []string{
+	wantBases := []string{
 		"http://www.mdzyapi.com/api.php/provide/vod/",
 		"https://www.mdzyapi.com/api.php/provide/vod/",
-		"https://pz.v88.qzz.io/?url={url}",
+		"http://caiji.moduapi.cc/api.php/provide/vod/",
+		"https://caiji.moduapi.cc/api.php/provide/vod/",
+		"https://mdzyapi.com/api.php/provide/vod/",
 	}
-	if len(bases) < len(wantPrefix) {
-		t.Fatalf("候选线路不足: %v", bases)
+	if len(bases) != len(wantBases) {
+		t.Fatalf("候选线路错误: %v", bases)
 	}
-	for i := range wantPrefix {
-		if bases[i] != wantPrefix[i] {
+	for i := range wantBases {
+		if bases[i] != wantBases[i] {
 			t.Fatalf("候选第 %d 条错误: %v", i, bases)
-		}
-	}
-	// 远程条目之后用内置池补齐且不重复：逐条按内置池动态推导，不锁死具体域名。
-	seenBase := map[string]bool{}
-	for _, base := range bases {
-		if seenBase[base] {
-			t.Fatalf("候选线路重复: %v", bases)
-		}
-		seenBase[base] = true
-	}
-	for _, builtin := range profile.builtins {
-		want := builtin
-		if !isMaccmsAPIProxyTemplate(builtin) {
-			want = strings.TrimRight(builtin, "/") + profile.apiPath
-		}
-		if !seenBase[want] {
-			t.Fatalf("内置线路 %q 未进入候选: %v", want, bases)
 		}
 	}
 	// http 线请求地址拼接与反代目标源（首条非模板 = http 直连）。
@@ -551,29 +534,17 @@ func TestModuHTTPDirectLineFullChain(t *testing.T) {
 	}
 }
 
-func TestModuProfilesKeepCategoryWhitelistAndR18Default(t *testing.T) {
-	// 仅魔都双源保留分类白名单：动漫只收 1–5 类，里番只收 t=6；
-	// 其余站源无分类过滤。
-	for _, id := range []string{"1", "2", "5", "2+h:168+y:2025+e:1", "h:24"} {
+func TestModuProfilesNoCategoryFilterAndR18Default(t *testing.T) {
+	// 分类白名单已删除：普通源与里番源任意数字分类编码都有效。
+	for _, id := range []string{"6", "39", "2", "h:24"} {
 		if !validNativeCategory(sourceModu, id) {
-			t.Fatalf("魔都动漫分类 %s 应有效", id)
+			t.Fatalf("魔都普通源分类 %s 应有效", id)
 		}
 	}
-	for _, id := range []string{"6", "39", "0"} {
-		if validNativeCategory(sourceModu, id) {
-			t.Fatalf("魔都动漫分类 %s 应被白名单拒绝", id)
+	for _, id := range []string{"6", "2"} {
+		if !validNativeCategory(sourceModuR18, id) {
+			t.Fatalf("魔都里番分类 %s 应有效", id)
 		}
-	}
-	if !validNativeCategory(sourceModuR18, "6") || !validNativeCategory(sourceModuR18, "6+y:2025") {
-		t.Fatal("魔都里番 t=6 应有效")
-	}
-	for _, id := range []string{"1", "2", "39"} {
-		if validNativeCategory(sourceModuR18, id) {
-			t.Fatalf("魔都里番分类 %s 应被白名单拒绝", id)
-		}
-	}
-	if !validNativeCategory(sourceNaixx, "29") || !validNativeCategory(sourceSenlin, "39") {
-		t.Fatal("其他 MacCMS 源不应做分类过滤")
 	}
 	if canonicalProviderSource("caiji.moduapi.cc") != sourceModu ||
 		canonicalProviderSource("魔都里番") != sourceModuR18 ||
@@ -618,51 +589,49 @@ func TestModuProfilesKeepCategoryWhitelistAndR18Default(t *testing.T) {
 		case query.Get("ids") == "11":
 			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":1,"list":[
 			 {"vod_id":"11","vod_name":"示例番剧","type_id":"2","type_name":"日韩动漫","vod_play_url":"第1集$https://cdn.test/a.m3u8#第2集$https://cdn.test/b.m3u8"}]}`), nil
-		case query.Get("t") == "1":
-			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":2,"list":[
-			 {"vod_id":"31","vod_name":"示例国产番","type_id":"1","type_name":"国产动漫","vod_time":"2026-12-28 09:00:00","vod_pic":"https://img.test/c.jpg"},
-			 {"vod_id":"11","vod_name":"示例番剧","type_id":"2","type_name":"日韩动漫","vod_time":"2026-12-28 10:00:00","vod_pic":"https://img.test/a.jpg"}]}`), nil
-		case query.Get("t") == "2":
-			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":2,"list":[
-			 {"vod_id":"14","vod_name":"示例番剧二","type_id":"2","type_name":"日韩动漫","vod_time":"2026-12-28 11:00:00","vod_pic":"https://img.test/d.jpg"},
-			 {"vod_id":"12","vod_name":"示例里番","type_id":"6","type_name":"里番动漫","vod_time":"2026-12-28 12:00:00"}]}`), nil
-		case query.Get("t") == "3" || query.Get("t") == "4" || query.Get("t") == "5":
-			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":0,"list":[]}`), nil
 		case query.Get("t") == "6":
 			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":2,"total":30,"list":[
 			 {"vod_id":"21","vod_name":"示例里番甲","type_id":"6","type_name":"里番动漫","vod_pic":"https://img.test/r.jpg"},
 			 {"vod_id":"22","vod_name":"学生示例乙","type_id":"6","type_name":"里番动漫"},
 			 {"vod_id":"23","vod_name":"示例番剧丙","type_id":"2","type_name":"日韩动漫"}]}`), nil
+		case query.Get("t") == "":
+			// 「全部」单次请求（不带 t）：不再按分类过滤，里番/伦理行都保留。
+			// 首屏少于 20 条会补下一页，补页返回空即停。
+			if query.Get("pg") != "1" {
+				return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":2,"pagecount":3,"total":50,"list":[]}`), nil
+			}
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":3,"total":50,"list":[
+			 {"vod_id":"11","vod_name":"示例番剧","type_id":"2","type_name":"日韩动漫","vod_pic":"https://img.test/a.jpg"},
+			 {"vod_id":"12","vod_name":"示例里番","type_id":"6","type_name":"里番动漫"},
+			 {"vod_id":"13","vod_name":"示例伦理","type_id":"39","type_name":"伦理片"},
+			 {"vod_id":"14","vod_name":"学生示例","type_id":"2","type_name":"日韩动漫"}]}`), nil
 		}
 		t.Fatalf("意外请求 %s", request.URL.RawQuery)
 		return nil, errors.New("unexpected")
 	})
-	// 魔都动漫「全部」逐类并发查询 1–5 类，只保留白名单分类行，按时间倒序。
-	items, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceModu, 1, "", "")
-	if err != nil || len(items) != 3 {
-		t.Fatalf("魔都全部目录应只保留 1–5 类: %v err=%v", items, err)
+	// 「全部」不再逐类并发合并：单次请求不带 t，分类/标题都不过滤。
+	items, more, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceModu, 1, "", "")
+	if err != nil || len(items) != 4 || !more {
+		t.Fatalf("魔都全部目录失败: %d more=%v %v", len(items), more, err)
 	}
-	if items[0].ID != "modu:14" || items[1].ID != "modu:11" || items[2].ID != "modu:31" {
-		t.Fatalf("魔都全部目录排序或过滤错误: %v", items)
+	if items[0].ID != "modu:11" || items[1].ID != "modu:12" || items[2].ID != "modu:13" || items[3].ID != "modu:14" {
+		t.Fatalf("魔都全部应保留全部条目: %v", items)
 	}
-	// 搜索全局 wd 混入里番/伦理，魔都动漫只保留普通动漫类。
+	// 搜索全局 wd 混入里番/伦理，分类白名单已删，全部保留。
 	items, _, err = downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceModu, 1, "", "示例")
-	if err != nil || len(items) != 1 || items[0].ID != "modu:11" {
-		t.Fatalf("魔都搜索应按白名单过滤: %v err=%v", items, err)
+	if err != nil || len(items) != 3 {
+		t.Fatalf("魔都搜索不应按分类过滤: %v %v", items, err)
 	}
-	// 详情：魔都动漫拒绝里番 id，魔都里番拒绝普通番 id。
-	if _, _, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceModu, "12"); !errors.Is(err, errContentExcluded) {
-		t.Fatalf("魔都动漫详情应拒绝里番: %v", err)
+	// 普通源详情不再拒绝里番 id；里番源详情不再拒绝普通番 id。
+	if drama, chapters, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceModu, "12"); err != nil || len(chapters) != 1 || drama.ID != "modu:12" {
+		t.Fatalf("普通源应允许里番详情: %v %v", drama, err)
 	}
-	if _, _, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceModuR18, "11"); !errors.Is(err, errContentExcluded) {
-		t.Fatalf("魔都里番详情应拒绝普通番: %v", err)
+	if _, _, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceModuR18, "11"); err != nil {
+		t.Fatalf("里番源应允许普通番详情: %v", err)
 	}
-	if drama, chapters, err := downloader.fetchMaccmsAPIDetail(context.Background(), sourceModuR18, "12"); err != nil || len(chapters) != 1 || drama.ID != "modu-r18:12" {
-		t.Fatalf("魔都里番详情错误: %v %v", drama, err)
-	}
-	// 魔都里番「全部」钉死 t=6，只保留 type_id=6 的行。
+	// 里番「全部」钉死 t=6，标题过滤已去掉，返回全部 3 条。
 	items, _, err = downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceModuR18, 1, "", "")
-	if err != nil || len(items) != 2 || items[0].ID != "modu-r18:21" || items[1].ID != "modu-r18:22" {
+	if err != nil || len(items) != 3 || items[0].ID != "modu-r18:21" || items[2].ID != "modu-r18:23" {
 		t.Fatalf("魔都里番目录失败: %v %v", items, err)
 	}
 }
@@ -768,12 +737,6 @@ func itoaForTest(value int) string {
 func TestSenlinCoverFallbackChain(t *testing.T) {
 	resetProviderMirrorCaches()
 	t.Cleanup(resetProviderMirrorCaches)
-	// 反代模板从当前生效的池动态取，远程换反代域名后无需改断言。
-	template := proxyTemplateForSource(sourceSenlin)
-	if template == "" {
-		t.Fatal("森林缺少反代模板兜底")
-	}
-	proxyPrefix := strings.TrimSuffix(template, maccmsAPIProxyPlaceholder)
 	for _, dead := range []string{
 		"https://1028.slp261028.top/upload/vod/20261225-1/abc.png",
 		"https://1111.slp261111.top/upload/vod/20260613-1/abc.jpg",
@@ -782,15 +745,11 @@ func TestSenlinCoverFallbackChain(t *testing.T) {
 			t.Fatalf("森林封面死域名未改写到 2604: %q", got)
 		}
 		addresses := coverDownloadAddresses(sourceSenlin, dead)
-		if len(addresses) != 3 ||
+		// 封面不走代理：回退链只有 2604 → 2605 两条直连。
+		if len(addresses) != 2 ||
 			!strings.HasPrefix(addresses[0], "https://2604.senlin2026.com/") ||
-			!strings.HasPrefix(addresses[1], "https://2605.senlin2026.com/") ||
-			!strings.HasPrefix(addresses[2], proxyPrefix) {
+			!strings.HasPrefix(addresses[1], "https://2605.senlin2026.com/") {
 			t.Fatalf("森林封面回退链错误: %v", addresses)
-		}
-		target, err := url.QueryUnescape(strings.TrimPrefix(addresses[2], proxyPrefix))
-		if err != nil || !strings.Contains(target, ".slp26") || !strings.Contains(target, "/upload/vod/") {
-			t.Fatalf("反代兜底目标应为原始死域名封面: %q %v", target, err)
 		}
 		// 旧缓存死地址与改写后地址共用同一缓存 key。
 		rewritten := rewriteMaccmsAPICoverHost(sourceSenlin, dead, "")
@@ -798,7 +757,7 @@ func TestSenlinCoverFallbackChain(t *testing.T) {
 			t.Fatal("森林封面缓存 key 未按原图路径归一")
 		}
 		// 已改写的 2604 地址加载时同样有完整回退链。
-		if got := coverDownloadAddresses(sourceSenlin, rewritten); len(got) != 3 ||
+		if got := coverDownloadAddresses(sourceSenlin, rewritten); len(got) != 2 ||
 			!strings.HasPrefix(got[1], "https://2605.senlin2026.com/") {
 			t.Fatalf("2604 地址回退链错误: %v", got)
 		}
@@ -815,12 +774,6 @@ func TestSenlinCoverFallbackChain(t *testing.T) {
 func TestSenlinCoverDownloadFallsBack(t *testing.T) {
 	resetProviderMirrorCaches()
 	t.Cleanup(resetProviderMirrorCaches)
-	template := proxyTemplateForSource(sourceSenlin)
-	parsedTemplate, parseErr := url.Parse(template)
-	if template == "" || parseErr != nil || parsedTemplate.Hostname() == "" {
-		t.Fatalf("森林缺少反代模板兜底: %q %v", template, parseErr)
-	}
-	proxyHost := parsedTemplate.Hostname()
 	jpeg := "\xff\xd8\xff\xe0synthetic"
 	// 2604 偶发 404 → 换 2605 成功。
 	var hosts []string
@@ -840,32 +793,22 @@ func TestSenlinCoverDownloadFallsBack(t *testing.T) {
 	if err != nil || path == "" || len(hosts) != 2 || hosts[0] != "2604.senlin2026.com" || hosts[1] != "2605.senlin2026.com" {
 		t.Fatalf("森林封面 2604→2605 回退失败: path=%q hosts=%v err=%v", path, hosts, err)
 	}
-	// 2604 404、2605 连接重置 → 套反代模板成功。
+	// 2604 404、2605 连接重置 → 封面不走代理，直接失败且不打代理 host。
 	hosts = nil
 	downloader = sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		hosts = append(hosts, request.URL.Host)
-		switch request.URL.Host {
-		case "2604.senlin2026.com":
+		if request.URL.Host == "2604.senlin2026.com" {
 			return sourceFixtureResponse(request, http.StatusNotFound, "not found"), nil
-		case "2605.senlin2026.com":
-			return nil, errors.New("connection reset by peer")
-		case proxyHost:
-			target, _ := url.QueryUnescape(request.URL.Query().Get("url"))
-			if !strings.HasPrefix(target, "https://1028.slp261028.top/upload/vod/") {
-				t.Errorf("反代封面目标错误: %q", target)
-			}
-			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
-				Body: io.NopCloser(strings.NewReader(jpeg)), ContentLength: int64(len(jpeg)), Request: request}, nil
 		}
-		return nil, errors.New("unexpected host " + request.URL.Host)
+		return nil, errors.New("connection reset by peer")
 	})
 	cache = newNativeCoverCache(t.TempDir(), downloader)
 	path, err = cache.loadAddress(context.Background(), nativeDrama{
 		ID: "senlin:102", Source: sourceSenlin,
 		Cover: "https://1028.slp261028.top/upload/vod/20261225-1/abc.png",
 	}, false)
-	if err != nil || path == "" || len(hosts) != 3 || hosts[2] != proxyHost {
-		t.Fatalf("森林封面反代兜底失败: path=%q hosts=%v wantProxy=%s err=%v", path, hosts, proxyHost, err)
+	if err == nil || len(hosts) != 2 {
+		t.Fatalf("森林封面不应走代理: path=%q hosts=%v err=%v", path, hosts, err)
 	}
 }
 
@@ -934,7 +877,7 @@ func TestNaixxSuggestFallsToNextLine(t *testing.T) {
 }
 
 func TestTaohuaProfileCoverAndAds(t *testing.T) {
-	// 桃花无分类白名单：任意数字分类编码都有效（含原排除类 8/22/23/24）。
+	// 分类白名单已删除：任意数字分类编码都有效（含原排除类 8/22/23/24）。
 	for _, id := range []string{"6", "27", "7", "25", "26", "9", "10", "28", "29", "8", "22", "23", "24", "h:24"} {
 		if !validNativeCategory(sourceTaohua, id) {
 			t.Fatalf("桃花分类 %s 应有效", id)
@@ -1024,7 +967,7 @@ func TestTaohuaProfileCoverAndAds(t *testing.T) {
 }
 
 func Test91MDAndShayuProfiles(t *testing.T) {
-	// 91麻豆：无分类白名单，数字分类编码全部有效；y/e 段仍按 flag 门控。
+	// 91麻豆：分类白名单已删除，数字分类编码全部有效；y/e 段仍按 flag 门控。
 	for _, id := range []string{"1", "23", "10", "27", "24", "6", "7", "4", "3", "2", "30", "5", "20", "22", "8", "9", "21", "25", "26", "29", "h:24", "1+h:168"} {
 		if !validNativeCategory(source91MD, id) {
 			t.Fatalf("91麻豆分类 %s 应有效", id)
@@ -1142,7 +1085,7 @@ func Test91MDAndShayuProfiles(t *testing.T) {
 		!strings.Contains(out, "AES-128") {
 		t.Fatalf("鲨鱼广告剥离错误:\n%s", out)
 	}
-	// 鲨鱼搜索：wd 不下发 t/h，本地按选中分类+时间过滤；无分类白名单与标题内容过滤。
+	// 鲨鱼搜索：wd 不下发 t/h，本地按分类+时间过滤（分类白名单已删，标题过滤已去掉）。
 	downloader := senlinFixture(t, []string{"https://api.shayu.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
 		query := request.URL.Query()
 		if query.Get("wd") == "" || query.Get("t") != "" || query.Get("h") != "" {
@@ -1185,9 +1128,7 @@ func TestTaohuaPlayHostRewrite(t *testing.T) {
 		"https://thm3u8.vip/20261201/x/index.m3u8": "https://thm3u8.co/20261201/x/index.m3u8",
 		"https://thm3u8.org/20261201/x/index.m3u8": "https://thm3u8.org/20261201/x/index.m3u8",
 		"https://thm3u8.co/20261201/x/index.m3u8":  "https://thm3u8.co/20261201/x/index.m3u8",
-		// 2026-12-29 实测 thts4.top 慢域换快域，统一重写到 thm3u8.co
-		// （与 config/domain_rewrites.json revision 202612291500 一致）。
-		"https://thts4.top/20261201/x/seg.ts": "https://thm3u8.co/20261201/x/seg.ts",
+		"https://thts4.top/20261201/x/seg.ts":      "https://thts4.top/20261201/x/seg.ts",
 	}
 	for in, want := range cases {
 		if got := rewriteMaccmsAPIMediaHost(sourceTaohua, in); got != want {

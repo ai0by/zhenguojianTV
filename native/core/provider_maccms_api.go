@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -18,8 +17,8 @@ import (
 // api.php/provide/vod 接口（ac=list/detail、t 分类、pg 分页、
 // wd 搜索、ids 详情），与 provider_maccms.go 抓前端 HTML 是两条路。
 // 参数化站源 id / 名称 / 接口候选，厂长、ikun 等同类采集站后续只需加一份 profile。
-// 除魔都动漫/魔都里番保留静态分类白名单外，分类菜单直接取接口 class 全量
-// （含父子分类），目录/搜索/详情不做分类或标题过滤。
+// 分类菜单直接取接口 class 全量（含父子分类），不再在各站源维护静态分类白名单；
+// 目录/搜索/详情不再按分类或标题过滤。
 //
 // 森林资源（senlin）：纯成人向，黑洞默认不展示；总量约 26.9 万条，
 // 与桃花/鲨鱼同为大库快照源，采集走 pagesize=100 + ac=detail
@@ -47,15 +46,6 @@ type maccmsAPIProfile struct {
 	siteBase string
 	apiPath  string
 	builtins []string
-	// categories：分类白名单（仅魔都动漫/魔都里番保留）。魔都双源共用
-	// 同一采集接口，魔都动漫只接普通动漫五类、魔都里番只接 t=6，
-	// 避免全站分类（里番/伦理等）在目录、搜索、详情、快照采集里互串。
-	// 其他站源留空表示不过滤分类。
-	categories []nativeCategory
-	// mergeAllCategories：「全部」不带 t 会混入未收录大类（魔都全站含
-	// 电影/连续剧/伦理/里番），改为逐个允许分类同页查询后按更新时间合并。
-	// 仅魔都动漫使用。
-	mergeAllCategories bool
 	// defaultTypeID：目录/搜索未选分类时向站方查询的父分类；留空表示
 	// 全部类型（厂长 2026-12 起 43 个分类全接，不再钉死短剧 t=5）。
 	defaultTypeID string
@@ -97,39 +87,6 @@ type maccmsAPIProfile struct {
 	// 0 表示不带参数走站方默认（其余站不变：部分站 pagesize 过大异常；
 	// 搜索原有固定 100 的行为保留，见 fetchMaccmsAPICatalogPage）。
 	catalogPageSize int
-}
-
-// allowedCategory 判断 type_id 是否在分类白名单内。未配置白名单的站源
-// 不做分类过滤，直接放行。
-func (p maccmsAPIProfile) allowedCategory(id int) bool {
-	return p.allowedCategoryID(strconv.Itoa(id))
-}
-
-func (p maccmsAPIProfile) allowedCategoryID(text string) bool {
-	if len(p.categories) == 0 || strings.TrimSpace(text) == "" {
-		return true
-	}
-	for _, entry := range p.categories {
-		if entry.ID == text {
-			return true
-		}
-	}
-	return false
-}
-
-// categoryNameAllowed 按分类名判断白名单（本地剧库条目只存分类名，
-// 没有 type_id 可用）；未配置白名单的站源直接放行。
-func (p maccmsAPIProfile) categoryNameAllowed(name string) bool {
-	if len(p.categories) == 0 {
-		return true
-	}
-	name = strings.TrimSpace(name)
-	for _, entry := range p.categories {
-		if entry.Name == name {
-			return true
-		}
-	}
-	return false
 }
 
 // rewriteMaccmsAPIMediaHost 走通用域名改写表（provider_domain_rewrites.go，
@@ -251,12 +208,7 @@ func coverDownloadAddresses(source, raw string) []string {
 			httpCandidate.Scheme = "http"
 			httpCandidate.Host = "un.shayu260522.top"
 			addresses := []string{httpCandidate.String()}
-			// http 直连在部分大陆网络被重置时走镜像池反代兜底，
-			// 与森林封面回退链同制；https 该域名无有效 TLS，放最后。
-			if template := proxyTemplateForSource(sourceShayu); template != "" {
-				addresses = append(addresses,
-					strings.ReplaceAll(template, maccmsAPIProxyPlaceholder, url.QueryEscape(httpCandidate.String())))
-			}
+			// 封面不走代理（代理只套接口 JSON），https 该域名无有效 TLS，放最后。
 			httpsCandidate := *parsed
 			httpsCandidate.Scheme = "https"
 			httpsCandidate.Host = "un.shayu260522.top"
@@ -337,12 +289,7 @@ func coverDownloadAddresses(source, raw string) []string {
 		candidate.Host = host
 		addresses = append(addresses, candidate.String())
 	}
-	if template := proxyTemplateForSource(sourceSenlin); template != "" {
-		target := *parsed
-		target.Host = "1028.slp261028.top"
-		addresses = append(addresses,
-			strings.ReplaceAll(template, maccmsAPIProxyPlaceholder, url.QueryEscape(target.String())))
-	}
+	// 封面不走代理（代理只套接口 JSON）。
 	return addresses
 }
 
@@ -497,7 +444,7 @@ func expandCompactPlayURL(raw string) string {
 	return strings.Join(parts, "#")
 }
 
-// errContentExcluded 内容被分类白名单明确拒绝（非网络失败，仅魔都双源会触发）：
+// errContentExcluded 内容被分类/标题规则明确拒绝（非网络失败）：
 // 本地 PlayURL 兜底与缓存回落必须识别它，不能放行。
 var errContentExcluded = errors.New("该内容不在本站源收录范围内")
 
@@ -510,22 +457,6 @@ var moduBuiltins = []string{
 	"https://www.mdzyapi.com",
 	"https://caiji.moduapi.cc",
 	"https://mdzyapi.com",
-	"https://corsproxy.link/?url={url}",
-	"https://corsproxy.site/?url={url}",
-}
-
-// moduCategories 是魔都动漫保留的分类过滤：只接普通动漫五类，里番 t=6、
-// 伦理 t=39 等全站大类不进目录/搜索/详情/快照采集。
-var moduCategories = []nativeCategory{
-	{ID: "1", Name: "国产动漫"},
-	{ID: "2", Name: "日韩动漫"},
-	{ID: "3", Name: "欧美动漫"},
-	{ID: "4", Name: "港台动漫"},
-	{ID: "5", Name: "动漫电影"},
-}
-
-var moduR18Categories = []nativeCategory{
-	{ID: "6", Name: "里番动漫"},
 }
 
 var maccmsAPIProfiles = map[string]maccmsAPIProfile{
@@ -539,8 +470,6 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 与 config/source_mirrors.json 远程池保持一致。
 		builtins: []string{
 			"https://senlinzy5.com",
-			"https://corsproxy.link/?url={url}",
-			"https://corsproxy.site/?url={url}",
 			"https://slapibf.com",
 			"https://beiyong.slapibf.com",
 		},
@@ -558,8 +487,7 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 仍 closed 降池尾。与 config/source_mirrors.json 远程池保持一致。
 		builtins: []string{
 			"https://www.155api.com", "https://155api.com",
-			"https://corsproxy.link/?url={url}",
-			"https://corsproxy.site/?url={url}", "https://155zy.com",
+			"https://155zy.com",
 			"https://155zy1.com", "https://155zy2.com", "https://155zy3.com",
 			"https://155zy4.com", "https://155zy5.com", "https://155zy6.com",
 			"https://155zy7.com", "https://155zy8.com", "https://155zy10.com",
@@ -581,8 +509,6 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 探针间歇活的 20/2 号次之，其余降池尾；与远程池保持一致。
 		// 地址发布页 nxxzyuan.cc/.vip 只列旧子集且 API 404，不进池。
 		builtins: []string{
-			"https://corsproxy.link/?url={url}",
-			"https://corsproxy.site/?url={url}",
 			"https://naixxzy20.com", "https://naixxzy2.com",
 			"https://naixxzy.com", "https://www.naixxzy.com", "https://naixxzy1.com",
 			"https://naixxzy.cc", "https://naixxzy3.com",
@@ -642,12 +568,9 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		apiPath: "/api.php/provide/vod/",
 		// 2026-12 实测三主机同后端、接口全 200（日韩 total=4533 一致）；
 		// ac=list 不带封面，目录走 ac=detail；h 时间参数实测有效。
-		// 保留过滤（其他站源已全部去掉分类/标题过滤）：只接普通动漫
-		// 五类，里番 t=6 与伦理 t=39 等全站大类靠白名单在目录/搜索/
-		// 详情/快照采集全挡，「全部」逐类合并避免混入。
-		builtins: moduBuiltins, categories: moduCategories,
+		// 普通动漫源：分类菜单直接取接口 class 列表，不再维护白名单。
+		builtins:      moduBuiltins,
 		detailCatalog: true, timeFilter: true, yearFilter: true, isendFilter: true,
-		mergeAllCategories: true,
 		// 进远端快照采集：目录行带全部分集地址，详情在线失败时本地兜底。
 		// 长番分集多，encodeMaccmsAPIPlayURL 对长列表做紧凑编码防快照超限。
 		storeEpisodeURLs: true,
@@ -655,8 +578,8 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 	sourceModuR18: {
 		source: sourceModuR18, name: "魔都里番", siteBase: "https://www.mdzyapi.com",
 		apiPath: "/api.php/provide/vod/",
-		// 「全部」钉死 t=6；保留魔都系过滤，只接里番分类。
-		builtins: moduBuiltins, categories: moduR18Categories,
+		// 「全部」钉死 t=6。
+		builtins:      moduBuiltins,
 		detailCatalog: true, timeFilter: true, yearFilter: true, isendFilter: true,
 		defaultTypeID:    "6",
 		storeEpisodeURLs: true,
@@ -696,7 +619,7 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 兜底、裸域垫底；大陆顺序待用户实测后调整。
 		// ac=list 无封面/hits，目录走 ac=detail（30 条/页）；h 真、
 		// wd+t/h 真叠加；year 数据假、isend 数据假、by 全假，不声明。
-		// 「全部」直查补翻页，不逐类合并；分类/标题均不过滤。
+		// 「全部」直查补翻页，不逐类合并；分类不设白名单，标题边界词过滤。
 		// hits/day/week/month 单调为站方口径热度；score 合成不展示；
 		// remarks 为时长 mm:ss。单集直链无拼接广告。进远端快照
 		// （约 2 万条估算约 10MB，未超单文件上限）。
@@ -708,8 +631,6 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 优先、反代第二、裸域与 91cg 垫底，bt4/https 全删。
 		builtins: []string{
 			"http://www.9191md.me",
-			"https://corsproxy.link/?url={url}",
-			"https://corsproxy.site/?url={url}",
 			"http://9191md.me", "http://www.91cg.pw", "http://91md.me",
 		},
 		detailCatalog: true,
@@ -735,8 +656,6 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 池序：实测活线→反代→zy 编号别名→旧线垫底。
 		builtins: []string{
 			"http://www.shayuzy1.com",
-			"https://corsproxy.link/?url={url}",
-			"https://corsproxy.site/?url={url}",
 			"http://shayuzy1.com", "http://www.shayuzy2.com",
 			"http://shayuapi.com", "http://www.shayuzy.com",
 		},
@@ -1107,7 +1026,7 @@ func (d *Downloader) rememberedProviderHost(source string) string {
 func (d *Downloader) maccmsAPIFirstScreenRequest(ctx context.Context, profile maccmsAPIProfile, values url.Values) (maccmsAPIPage, error) {
 	bases := maccmsAPICandidateBases(d, ctx, profile)
 	slim := selectMaccmsFirstScreenBases(bases, d.rememberedProviderHost(profile.source), profile.apiPath)
-	page, err := d.maccmsAPIRequestWithBases(ctx, profile, values, slim)
+	page, err := d.maccmsAPIRequestWithBasesProxy(ctx, profile, values, slim, false)
 	if err == nil || len(slim) >= len(bases) || ctx.Err() != nil {
 		return page, err
 	}
@@ -1121,11 +1040,16 @@ func (d *Downloader) maccmsAPIFirstScreenRequest(ctx context.Context, profile ma
 			rest = append(rest, base)
 		}
 	}
-	return d.maccmsAPIRequestWithBases(ctx, profile, values, rest)
+	return d.maccmsAPIRequestWithBasesProxy(ctx, profile, values, rest, true)
 }
 
-// maccmsAPIRequestWithBases 在给定线路顺序上对冲竞速（首条优先）。
+// maccmsAPIRequestWithBases 在给定线路顺序上对冲竞速（首条优先），
+// 直连全失败后进入代理阶段（黑洞源且开关开启时）。
 func (d *Downloader) maccmsAPIRequestWithBases(ctx context.Context, profile maccmsAPIProfile, values url.Values, bases []string) (maccmsAPIPage, error) {
+	return d.maccmsAPIRequestWithBasesProxy(ctx, profile, values, bases, true)
+}
+
+func (d *Downloader) maccmsAPIRequestWithBasesProxy(ctx context.Context, profile maccmsAPIProfile, values url.Values, bases []string, allowProxy bool) (maccmsAPIPage, error) {
 	if len(bases) == 0 {
 		return maccmsAPIPage{}, errors.New(profile.name + " 接口地址无效")
 	}
@@ -1148,7 +1072,7 @@ func (d *Downloader) maccmsAPIRequestWithBases(ctx context.Context, profile macc
 		}
 		started++
 		go func() {
-			page, err := d.maccmsAPIRequestOnce(attemptCtx, profile, base, targetOrigin, values)
+			page, err := d.maccmsAPIRequestOnce(withoutProxyFallback(attemptCtx), profile, base, targetOrigin, values)
 			results <- outcome{base: base, page: page, err: err}
 		}()
 	}
@@ -1169,9 +1093,7 @@ func (d *Downloader) maccmsAPIRequestWithBases(ctx context.Context, profile macc
 				// 胜出线路记住排首（含反代模板原文）：下次首屏直接打
 				// 上次通的线。模板只在 maccms 候选构造里原样保留，
 				// 媒体 rehost 读取点已加模板守卫，不会拼成无效地址。
-				if isMaccmsAPIProxyTemplate(result.base) {
-					d.rememberProviderHost(profile.source, result.base)
-				} else if parsed, parseErr := url.Parse(result.base); parseErr == nil && parsed.Host != "" {
+				if parsed, parseErr := url.Parse(result.base); parseErr == nil && parsed.Host != "" && !isMaccmsAPIProxyTemplate(result.base) {
 					d.rememberProviderHost(profile.source, parsed.Scheme+"://"+parsed.Host)
 				}
 				d.stashMaccmsClasses(profile, result.page.Class)
@@ -1189,6 +1111,20 @@ func (d *Downloader) maccmsAPIRequestWithBases(ctx context.Context, profile macc
 			return maccmsAPIPage{}, ctx.Err()
 		}
 	}
+	// 直连轮询全失败：黑洞源且开关开启时逐个套代理池重试原接口地址。
+	if allowProxy && proxyFallbackAllowed(profile.source) && ctx.Err() == nil {
+		for _, template := range d.proxyPool(ctx) {
+			page, err := d.maccmsAPIRequestOnce(withoutProxyFallback(ctx), profile, template, targetOrigin, values)
+			if err == nil {
+				d.stashMaccmsClasses(profile, page.Class)
+				return page, nil
+			}
+			lastErr = err
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	}
 	return maccmsAPIPage{}, lastErr
 }
 
@@ -1202,7 +1138,9 @@ func (d *Downloader) maccmsAPIRequestOnce(ctx context.Context, profile maccmsAPI
 		return maccmsAPIPage{}, errors.New("无法创建" + profile.name + "请求")
 	}
 	site := base
-	if parsed, parseErr := url.Parse(base); parseErr == nil && parsed.Host != "" {
+	if isMaccmsAPIProxyTemplate(base) {
+		site = targetOrigin
+	} else if parsed, parseErr := url.Parse(base); parseErr == nil && parsed.Host != "" {
 		site = parsed.Scheme + "://" + parsed.Host
 	}
 	request.Header.Set("Accept", "application/json, text/plain, */*")
@@ -1334,7 +1272,7 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 		return nil, false, errors.New(profile.name + "搜索关键词过长")
 	}
 	filter, valid := parseSenlinCategory(category)
-	if !valid || !profile.filterAllowed(filter) || !profile.allowedCategoryID(filter.typeID) {
+	if !valid || !profile.filterAllowed(filter) {
 		return nil, false, errors.New(profile.name + "分类无效")
 	}
 	if query != "" && profile.searchSuggest {
@@ -1344,11 +1282,8 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 	if typeID == "" && profile.defaultTypeID != "" {
 		typeID = profile.defaultTypeID
 	}
-	if typeID == "" && query == "" && profile.mergeAllCategories {
-		return d.fetchMaccmsAPIMergedAllPage(ctx, profile, page, filter)
-	}
-	// 魔都双源保留分类白名单过滤；其他站源已去掉分类/标题过滤，
-	// 选中分类或搜索只按请求参数/本地匹配过滤。
+	// 「全部」直接单次请求（不带 t），不再逐分类并发合并，也不再按
+	// 分类/标题后过滤；选中分类或搜索按请求参数/本地匹配过滤。
 	var items []Drama
 	seen := map[maccmsFlexInt]bool{}
 	hasMore := false
@@ -1404,9 +1339,6 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 			if row.ID <= 0 || seen[row.ID] || strings.TrimSpace(row.Name) == "" {
 				continue
 			}
-			if !profile.allowedCategory(int(row.TypeID)) {
-				continue
-			}
 			if query != "" && profile.searchNoType && filter.typeID != "" &&
 				strconv.Itoa(int(row.TypeID)) != filter.typeID {
 				continue
@@ -1419,86 +1351,11 @@ func (d *Downloader) fetchMaccmsAPICatalogPage(ctx context.Context, source strin
 			items = append(items, profile.dramaFromRow(row))
 		}
 		hasMore = maccmsAPIHasMore(payload, current)
-		// 按分类/时间/关键词筛选后一页可能只剩个位数（155 首屏实测 7 条），
+		// 「全部」过滤后一页可能只剩个位数（155 首屏实测 7 条），
 		// 继续向后翻补到一屏，避免看起来像没数据；分类页通常一页满。
 		if len(items) >= 20 || !hasMore || attempt > 0 && len(items) == before {
 			break
 		}
-	}
-	return items, hasMore, nil
-}
-
-// fetchMaccmsAPIMergedAllPage 魔都动漫「全部」：逐个允许分类同页并行查询，
-// 合并去重后按 vod_time 倒序。任一分类失败不拖垮整页，全部失败才报错。
-// 保留过滤：魔都接口全站分类含里番/伦理，直接查「全部」会混入未收录大类，
-// 因此只查白名单五类（采集快照同样走这里，只产出普通动漫）。
-func (d *Downloader) fetchMaccmsAPIMergedAllPage(ctx context.Context, profile maccmsAPIProfile, page int, filter maccmsCategoryFilter) ([]Drama, bool, error) {
-	type outcome struct {
-		payload maccmsAPIPage
-		err     error
-	}
-	firstScreen := page == 1 && !catalogDumpNoDiskWrite()
-	results := make(chan outcome, len(profile.categories))
-	for _, category := range profile.categories {
-		go func(typeID string) {
-			values := url.Values{"ac": {"detail"}, "pg": {strconv.Itoa(page)}, "t": {typeID}}
-			if profile.catalogPageSize > 0 {
-				values.Set("pagesize", strconv.Itoa(profile.catalogPageSize))
-			}
-			if filter.hours != "" {
-				values.Set("h", filter.hours)
-			}
-			if filter.year != "" {
-				values.Set("year", filter.year)
-			}
-			if filter.isend != "" {
-				values.Set("isend", filter.isend)
-			}
-			var (
-				payload maccmsAPIPage
-				err     error
-			)
-			if firstScreen {
-				payload, err = d.maccmsAPIFirstScreenRequest(ctx, profile, values)
-			} else {
-				payload, err = d.maccmsAPIRequest(ctx, profile, values)
-			}
-			results <- outcome{payload: payload, err: err}
-		}(category.ID)
-	}
-	var rows []maccmsAPIRow
-	seen := map[maccmsFlexInt]bool{}
-	hasMore := false
-	var lastErr error
-	succeeded := 0
-	for range profile.categories {
-		result := <-results
-		if result.err != nil {
-			lastErr = result.err
-			continue
-		}
-		succeeded++
-		if maccmsAPIHasMore(result.payload, page) {
-			hasMore = true
-		}
-		for _, row := range result.payload.List {
-			if row.ID <= 0 || seen[row.ID] || strings.TrimSpace(row.Name) == "" {
-				continue
-			}
-			if !profile.allowedCategory(int(row.TypeID)) {
-				continue
-			}
-			seen[row.ID] = true
-			rows = append(rows, row)
-		}
-	}
-	if succeeded == 0 {
-		return nil, false, lastErr
-	}
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Time > rows[j].Time })
-	items := make([]Drama, 0, len(rows))
-	for _, row := range rows {
-		items = append(items, profile.dramaFromRow(row))
 	}
 	return items, hasMore, nil
 }
@@ -1586,11 +1443,6 @@ func (d *Downloader) fetchMaccmsAPIDetail(ctx context.Context, source, sourceID 
 	for _, row := range payload.List {
 		if strconv.FormatInt(int64(row.ID), 10) != sourceID {
 			continue
-		}
-		// 魔都双源保留分类过滤：非白名单分类（里番/伦理等）拒绝详情，
-		// 避免旧缓存或跨源 ID 混入；其他站源未配置白名单，恒放行。
-		if !profile.allowedCategory(int(row.TypeID)) {
-			return Drama{}, nil, errContentExcluded
 		}
 		chapters := parseMaccmsAPIPlayURL(row.PlayURL)
 		if len(chapters) == 0 {
@@ -1694,7 +1546,7 @@ func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAP
 		}
 		started++
 		go func() {
-			ids, err := d.maccmsSuggestOnce(attemptCtx, profile, base, targetOrigin, query)
+			ids, err := d.maccmsSuggestOnce(withoutProxyFallback(attemptCtx), profile, base, targetOrigin, query)
 			results <- outcome{base: base, ids: ids, err: err}
 		}()
 	}
@@ -1718,9 +1570,7 @@ func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAP
 			case result.err == nil && len(result.ids) > 0:
 				ids = result.ids
 				winningBase = result.base
-				if isMaccmsAPIProxyTemplate(result.base) {
-					d.rememberProviderHost(profile.source, result.base)
-				} else if parsed, parseErr := url.Parse(result.base); parseErr == nil && parsed.Host != "" {
+				if parsed, parseErr := url.Parse(result.base); parseErr == nil && parsed.Host != "" && !isMaccmsAPIProxyTemplate(result.base) {
 					d.rememberProviderHost(profile.source, parsed.Scheme+"://"+parsed.Host)
 				}
 			case result.err == nil:
@@ -1736,6 +1586,23 @@ func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAP
 		}
 	}
 	cancel()
+	if ids == nil && !sawEmpty && proxyFallbackAllowed(profile.source) && ctx.Err() == nil {
+		// 直连竞速全失败：逐个套代理池重试 suggest。
+		for _, template := range d.proxyPool(ctx) {
+			proxyIDs, err := d.maccmsSuggestOnce(withoutProxyFallback(ctx), profile, template, targetOrigin, query)
+			if err == nil && len(proxyIDs) > 0 {
+				ids = proxyIDs
+				winningBase = template
+				break
+			}
+			if err != nil {
+				lastErr = err
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	}
 	if ids == nil {
 		if sawEmpty {
 			return nil, false, nil
@@ -1764,9 +1631,6 @@ func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAP
 	}
 	var items []Drama
 	for _, row := range detail.List {
-		if !profile.allowedCategory(int(row.TypeID)) {
-			continue
-		}
 		// suggest 接口不认 year/isend 参数：年份按详情行 vod_year
 		// 本地后过滤；isend 未开（profile.isendFilter=false，编码层
 		// 已拒绝 e 段），这里不处理。

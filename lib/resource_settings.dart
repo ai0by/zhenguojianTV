@@ -14,12 +14,16 @@ class ResourceSettings {
     this.catalogIntervalMs = 250,
     this.downloadConcurrency = 2,
     this.downloadBySource = false,
+    this.blackholeProxyFallback = false,
     this.warning = '',
     this.systemProxyStatus = '',
   });
   final String proxyMode, proxyUrl, warning, systemProxyStatus;
   final int catalogConcurrency, catalogIntervalMs, downloadConcurrency;
   final bool downloadBySource;
+
+  /// 黑洞站源代理兜底，默认关；普通站源永远不走代理。
+  final bool blackholeProxyFallback;
 
   factory ResourceSettings.fromJson(Map<String, dynamic> data) =>
       ResourceSettings(
@@ -29,6 +33,7 @@ class ResourceSettings {
         catalogIntervalMs: intValue(data['catalogIntervalMs']),
         downloadConcurrency: intValue(data['downloadConcurrency']),
         downloadBySource: data['downloadBySource'] == true,
+        blackholeProxyFallback: data['blackholeProxyFallback'] == true,
         warning: data['warning'] as String? ?? '',
         systemProxyStatus: data['systemProxyStatus'] as String? ?? '',
       );
@@ -40,6 +45,7 @@ class ResourceSettings {
     'catalogIntervalMs': catalogIntervalMs,
     'downloadConcurrency': downloadConcurrency,
     'downloadBySource': downloadBySource,
+    'blackholeProxyFallback': blackholeProxyFallback,
   };
 }
 
@@ -82,4 +88,20 @@ class SystemProxyMonitor with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) unawaited(refresh());
   }
+}
+
+extension ResourceSettingsCopy on ResourceSettings {
+  ResourceSettings copyWith({bool? blackholeProxyFallback}) =>
+      ResourceSettings(
+        proxyMode: proxyMode,
+        proxyUrl: proxyUrl,
+        catalogConcurrency: catalogConcurrency,
+        catalogIntervalMs: catalogIntervalMs,
+        downloadConcurrency: downloadConcurrency,
+        downloadBySource: downloadBySource,
+        blackholeProxyFallback:
+            blackholeProxyFallback ?? this.blackholeProxyFallback,
+        warning: warning,
+        systemProxyStatus: systemProxyStatus,
+      );
 }

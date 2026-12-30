@@ -204,7 +204,7 @@ func (d *Downloader) playletRequest(ctx context.Context, source, route string, v
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		data, err := d.playletRequestOnce(ctx, base, route, values)
+		data, err := d.playletRequestOnce(withoutProxyFallback(ctx), base, route, values)
 		if err == nil {
 			if parsed, parseErr := url.Parse(base); parseErr == nil && parsed.Host != "" {
 				d.rememberProviderHost(source, parsed.Scheme+"://"+parsed.Host)
@@ -213,12 +213,35 @@ func (d *Downloader) playletRequest(ctx context.Context, source, route string, v
 		}
 		lastErr = err
 	}
+	// 直连轮询全失败：黑洞源且开关开启时逐个套代理池重试原接口地址。
+	if proxyFallbackAllowed(source) && ctx.Err() == nil {
+		for _, template := range d.proxyPool(ctx) {
+			for _, base := range bases {
+				data, err := d.playletRequestAddress(withoutProxyFallback(ctx),
+					expandProxyTemplate(template, strings.TrimRight(base, "/")+route),
+					base, route, values)
+				if err == nil {
+					return data, nil
+				}
+				lastErr = err
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	}
 	return nil, lastErr
 }
 
 func (d *Downloader) playletRequestOnce(ctx context.Context, base, route string, values url.Values) (json.RawMessage, error) {
+	return d.playletRequestAddress(ctx, strings.TrimRight(base, "/")+route, base, route, values)
+}
+
+// playletRequestAddress 对完整地址发一次请求；base 只用于 Origin/Referer
+// （代理阶段传原直连 base，地址是套了模板的代理地址）。
+func (d *Downloader) playletRequestAddress(ctx context.Context, address, base, route string, values url.Values) (json.RawMessage, error) {
 	base = strings.TrimRight(base, "/")
-	if base == "" || !isProviderHTTPMediaURL(base) {
+	if base == "" || address == "" {
 		return nil, errors.New("站源接口地址无效")
 	}
 	form := url.Values{
@@ -233,7 +256,7 @@ func (d *Downloader) playletRequestOnce(ctx context.Context, base, route string,
 			form.Add(key, value)
 		}
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, base+route,
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, address,
 		strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, errors.New("无法创建站源请求")

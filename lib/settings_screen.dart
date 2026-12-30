@@ -19,6 +19,7 @@ import 'app_build.dart';
 import 'sources_screen.dart';
 import 'signing_config.dart';
 import 'widgets.dart';
+import 'resource_settings.dart';
 import 'resource_settings_screen.dart';
 import 'lan_screen.dart';
 
@@ -46,6 +47,29 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _busy = false;
   String? _message;
+  bool _blackholeProxyFallback = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.repository.resourceSettings().then((settings) {
+      if (mounted) {
+        setState(
+          () => _blackholeProxyFallback = settings.blackholeProxyFallback,
+        );
+      }
+    }).catchError((_) {});
+  }
+
+  Future<void> _setBlackholeProxyFallback(bool value) async {
+    final settings = await widget.repository.resourceSettings();
+    final saved = await widget.repository.saveResourceSettings(
+      settings.copyWith(blackholeProxyFallback: value),
+    );
+    if (mounted) {
+      setState(() => _blackholeProxyFallback = saved.blackholeProxyFallback);
+    }
+  }
 
   /// 红果取源签名：显示当前档 + 一键从 CDN 拉取新配置（手机 / TV 通用）。
   Future<void> _openSigningSheet() async {
@@ -288,6 +312,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     : (value) => saveUserChange(
                         context,
                         () => widget.store.setTvCompatMode(value),
+                      ),
+              ),
+              SwitchListTile(
+                key: const ValueKey('setting-blackhole-proxy-fallback'),
+                value: _blackholeProxyFallback,
+                secondary: const Icon(Icons.alt_route_outlined),
+                title: const Text('黑洞站源代理兜底'),
+                subtitle: const Text(
+                  '默认关闭。开启后仍先走普通地址，全部不通才走代理池重试接口；'
+                  '普通站源不走代理，播放与封面不走代理。',
+                ),
+                onChanged: _busy
+                    ? null
+                    : (value) => saveUserChange(
+                        context,
+                        () => _setBlackholeProxyFallback(value),
                       ),
               ),
               // 0.9.0：黑洞站源入口从设置页**移除**，改由首页站源弹窗里

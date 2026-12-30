@@ -424,9 +424,31 @@ func (d *Downloader) doPreparedCatalogRequest(request *http.Request, timeout tim
 		}
 	}
 	if err != nil {
+		// 黑洞源代理兜底：直连失败且不在多线路轮询中时，逐个套代理池
+		// 重试原接口地址；普通源/开关关/轮询中一律不触发。
+		if base.Err() == nil && !proxyFallbackSuppressed(base) {
+			if proxied := d.proxyFallbackResponse(request.Clone(base), timeout); proxied != nil {
+				cancel()
+				release()
+				return proxied, nil
+			}
+		}
 		cancel()
 		release()
 		return nil, err
+	}
+	if (response.StatusCode == http.StatusForbidden ||
+		response.StatusCode == http.StatusTooManyRequests ||
+		response.StatusCode == http.StatusRequestTimeout ||
+		response.StatusCode >= 500) &&
+		base.Err() == nil && !proxyFallbackSuppressed(base) {
+		if proxied := d.proxyFallbackResponse(request.Clone(base), timeout); proxied != nil {
+			io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
+			response.Body.Close()
+			cancel()
+			release()
+			return proxied, nil
+		}
 	}
 	// 红果 App 接口的 4xx 是签名失配，不是封禁，不能计入 host 退避
 	// （见 skipCatalogObserveKey 的说明）。

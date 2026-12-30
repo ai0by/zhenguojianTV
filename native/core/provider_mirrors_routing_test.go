@@ -41,7 +41,7 @@ func TestValidProviderMirrorOriginRejectsUnsafeAddresses(t *testing.T) {
 		"https://mirror.example/?q=1":            "",
 		"https://mirror.example/#fragment":       "",
 		"https://proxy.example/?url={url}":       "https://proxy.example/?url={url}",
-		"https://proxy.example/x?url={url}":      "",
+		"https://proxy.example/x?url={url}":      "https://proxy.example/x?url={url}",
 		"https://proxy.example/?url=https://a.b": "",
 	}
 	for input, want := range cases {
@@ -241,19 +241,14 @@ func TestProviderBaseCandidatesKeepsLiveAndProxyAheadOfStaleRemote(t *testing.T)
 		sourceShayu: {"http://shayuapi.com", "http://www.shayuzy.com"},
 	})
 	d := &Downloader{providerHosts: map[string]string{}}
-	for _, source := range []string{source91MD, sourceShayu} {
+	for source, want := range map[string][]string{
+		source91MD:  {"http://www.9191md.me", "http://9191md.me"},
+		sourceShayu: {"http://www.shayuzy1.com", "http://shayuzy1.com"},
+	} {
 		profile, _ := maccmsAPIProfileFor(source)
-		// 内置池前两条（实测活线 + 反代兜底）必须排在过期远程线路之前；
-		// 具体域名从内置池动态取，远程换域名同步内置池时无需改用例。
 		got := d.providerBaseCandidates(context.Background(), source, profile.builtins)
-		want := profile.builtins[:min(2, len(profile.builtins))]
-		if len(got) < len(want) || len(want) < 2 {
-			t.Fatalf("%s 候选不足: %#v builtins=%#v", source, got, profile.builtins)
-		}
-		for i := range want {
-			if got[i] != want[i] {
-				t.Fatalf("%s 候选第 %d 条 = %#v, want %#v", source, i, got, want)
-			}
+		if len(got) < 2 || got[0] != want[0] || got[1] != want[1] {
+			t.Fatalf("%s 候选前两条 = %#v, want %#v", source, got, want)
 		}
 	}
 }

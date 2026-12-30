@@ -95,15 +95,11 @@ var (
 	// momodrift.top / zuzuspot.top / zuzucast.top / glowcanvas.cc 已经连 DNS
 	// 记录都没有（NXDOMAIN / 无 A 记录，阿里与腾讯 DoH 复核一致），直连与代理
 	// 全失败，已从池子里删掉；剩下的按「直连+代理都能通」优先排前面。
-	// 2026-12-29/30 同步远程配置：纳入 jalnblps.cc / mxxjvcbh.cc / sgnvprls.cc /
-	// vu8ps5tv8r.cc 新族，iwgsqufx.cc 仍作默认兜底基址。
 	huangdouBaseMirrors = []string{
-		"https://jalnblps.cc",
-		"https://mxxjvcbh.cc",
-		"https://sgnvprls.cc",
-		"https://vu8ps5tv8r.cc",
 		"https://iwgsqufx.cc",
+		"https://roufquunbu.cc",
 		"https://lzlukvca.cc",
+		"https://xqjurgek.top",
 		"https://eyeonneb.cc",
 	}
 
@@ -239,18 +235,13 @@ func canonicalProviderSource(source string) string {
 		huangjuAPICloudFrontHost, huangjuMediaCloudFrontHost:
 		return sourceHuangju
 	case "51duanju", "51短剧", "51dj", "blue.xdrgcewe.cc", "dq8n1stgzdrm7.cloudfront.net",
-		"6d65.wuhhzagg.cc", "aa.wuhhzagg.cc", "271.kdmfsywgq.cc", "51.jlvjggjtg.cc",
 		"51djapp.com", "51dj44.com", "civrcshe.cc", "qhcywnvu.cc":
 		return sourceDuanju51
-	case "yeguo", "野果", "野果短剧",
-		"22e8d4.zkhypxsi.cc", "api.zkhypxsi.cc", "as.zkhypxsi.cc", "blue.zkhypxsi.cc", "www.zkhypxsi.cc",
-		"ygdj41.com", "www.ygdj41.com",
-		"api.bqjduioa.cc", "22e8d4.bqjduioa.cc", "as.bqjduioa.cc", "blue.bqjduioa.cc", "www.bqjduioa.cc",
-		"22e8d4.nmaebrfd.cc", "as.nmaebrfd.cc", "blue.nmaebrfd.cc", "www.nmaebrfd.cc", "api.nmaebrfd.cc",
-		"ygdj40.com", "www.ygdj40.com", "yeguodj.com", "www.yeguodj.com",
-		"blue.ekzhadks.cc", "api.ekzhadks.cc",
+	case "yeguo", "野果", "野果短剧", "blue.ekzhadks.cc", "api.ekzhadks.cc",
+		"22e8d4.jihhwozu.cc", "as.jihhwozu.cc", "api.jihhwozu.cc",
 		"22e8d4.hcyhkokt.cc", "as.hcyhkokt.cc", "api.hcyhkokt.cc",
-		"22e8d4.jihhwozu.cc", "as.jihhwozu.cc", "api.jihhwozu.cc":
+		"22e8d4.nmaebrfd.cc", "as.nmaebrfd.cc", "blue.nmaebrfd.cc", "www.nmaebrfd.cc", "api.nmaebrfd.cc",
+		"ygdj40.com", "www.ygdj40.com", "yeguodj.com", "www.yeguodj.com":
 		return sourceYeguo
 	case "xiangjiao", "香蕉", "香蕉短剧", "xiangjiaoai.ai", "xiangjiao01.com":
 		return sourceXiangjiao
@@ -674,7 +665,7 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 				// 默认 12 秒会把可用站源误判成超时；实测留到 25 秒能稳定拿到 200。
 				timeout = 25 * time.Second
 			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, candidate, nil)
+			req, err := http.NewRequestWithContext(withoutProxyFallback(ctx), http.MethodGet, candidate, nil)
 			if err != nil {
 				return "", err
 			}
@@ -720,16 +711,47 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 				if resp.Request != nil {
 					effectiveURL = resp.Request.URL
 				}
-				d.providerMu.Lock()
-				d.providerHosts[source] = effectiveURL.Scheme + "://" + effectiveURL.Host
-				d.providerMu.Unlock()
+				if !isProxyPoolHost(effectiveURL.Host) {
+					d.providerMu.Lock()
+					d.providerHosts[source] = effectiveURL.Scheme + "://" + effectiveURL.Host
+					d.providerMu.Unlock()
+				}
 			}
 			rememberPlaybackResponseURL(ctx, rawURL, resp)
 			return string(body), nil
 		}
 	}
+	// 直连轮询全失败：黑洞源且开关开启时逐个套代理池重试原地址。
+	if body, err := d.fetchProviderTextViaProxy(ctx, rawURL, referer); err == nil {
+		return body, nil
+	}
 	if len(candidates) > 1 && lastErr != nil {
 		return "", fmt.Errorf("黄果来源请求失败：已尝试 %d 个域名，最后错误：%w", tried, lastErr)
+	}
+	return "", lastErr
+}
+
+// fetchProviderTextViaProxy 代理阶段：逐个模板套原地址抓取。
+func (d *Downloader) fetchProviderTextViaProxy(ctx context.Context, rawURL, referer string) (string, error) {
+	source := providerSourceForURL(rawURL)
+	if !proxyFallbackAllowed(source) || ctx.Err() != nil {
+		return "", errProxyFallbackUnavailable
+	}
+	var lastErr error
+	for _, template := range d.proxyPool(ctx) {
+		body, err := d.fetchProviderTextTimeout(
+			withoutProxyFallback(ctx), rawURL,
+			expandProxyTemplate(template, rawURL), referer, providerTimeout)
+		if err == nil && body != "" {
+			return body, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if lastErr == nil {
+		lastErr = errProxyFallbackUnavailable
 	}
 	return "", lastErr
 }
@@ -783,6 +805,9 @@ func (d *Downloader) fetchProviderTextRacing(ctx context.Context, rawURL, refere
 		}
 		lastErr = err
 	}
+	if body, err := d.fetchProviderTextViaProxy(ctx, rawURL, referer); err == nil {
+		return body, nil
+	}
 	return "", lastErr
 }
 
@@ -819,7 +844,7 @@ func (d *Downloader) raceProviderCandidates(ctx context.Context, rawURL, referer
 	results := make(chan raceResult, total)
 	launch := func(target string, direct bool) {
 		go func() {
-			targetCtx := context.WithValue(raceCtx, skipCatalogGateKey{}, true)
+			targetCtx := withoutProxyFallback(context.WithValue(raceCtx, skipCatalogGateKey{}, true))
 			if direct {
 				targetCtx = context.WithValue(targetCtx, forceDirectKey{}, true)
 			}
@@ -887,7 +912,7 @@ func (d *Downloader) fetchProviderTextTimeout(ctx context.Context, rawURL, candi
 	if referer == "" {
 		referer = rawURL
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, candidate, nil)
+	req, err := http.NewRequestWithContext(withoutProxyFallback(ctx), http.MethodGet, candidate, nil)
 	if err != nil {
 		return "", err
 	}

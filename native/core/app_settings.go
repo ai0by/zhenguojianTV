@@ -20,8 +20,10 @@ type nativeResourceSettings struct {
 	CatalogIntervalMS   int    `json:"catalogIntervalMs"`
 	DownloadConcurrency int    `json:"downloadConcurrency"`
 	DownloadBySource    bool   `json:"downloadBySource"`
-	Warning             string `json:"warning,omitempty"`
-	SystemProxyStatus   string `json:"systemProxyStatus,omitempty"`
+	// BlackholeProxyFallback 黑洞站源代理兜底开关，默认关。
+	BlackholeProxyFallback bool   `json:"blackholeProxyFallback"`
+	Warning                string `json:"warning,omitempty"`
+	SystemProxyStatus      string `json:"systemProxyStatus,omitempty"`
 }
 
 func defaultResourceSettings() nativeResourceSettings {
@@ -149,6 +151,7 @@ func (engine *nativeEngine) resourceSettings() nativeResourceSettings {
 }
 
 func (engine *nativeEngine) applyResourceSettings(settings nativeResourceSettings) {
+	setBlackholeProxyFallbackEnabled(settings.BlackholeProxyFallback)
 	router := engine.downloader.proxyRouter
 	manual, _ := url.Parse(settings.ProxyURL)
 	router.mu.Lock()

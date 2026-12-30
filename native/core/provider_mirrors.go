@@ -77,25 +77,24 @@ func providerMirrorKey() [32]byte {
 	return sha256.Sum256([]byte(providerMirrorSecret))
 }
 
-// decryptRemoteEnvelope 解开 version=2 AES-256-GCM 加密信封，返回明文 JSON。
-// 远程站源池与域名改写表共用同一信封格式，只是密钥各自独立；任何格式不符
-// （含旧版 version=1 明文）都返回错误，调用方换线路或退回内置规则。
-func decryptRemoteEnvelope(body []byte, secret, label string) ([]byte, error) {
+// decryptProviderMirrorDocument 解开 version=2 加密信封，返回明文 JSON。
+// 任何格式不符（含旧版 version=1 明文）都返回错误，调用方换线路或退回内置池。
+func decryptProviderMirrorDocument(body []byte) ([]byte, error) {
 	if len(body) == 0 || len(body) > 64<<10 {
-		return nil, errors.New(label + "为空或过大")
+		return nil, errors.New("远程站源配置为空或过大")
 	}
 	var envelope providerMirrorEnvelope
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, errors.New(label + "不是合法 JSON")
+		return nil, errors.New("远程站源配置不是合法 JSON")
 	}
 	if envelope.Version != providerMirrorDocumentVersion || envelope.Algorithm != providerMirrorAlgorithm || envelope.Data == "" {
-		return nil, errors.New(label + "版本不受支持")
+		return nil, errors.New("远程站源配置版本不受支持")
 	}
 	blob, err := base64.StdEncoding.DecodeString(envelope.Data)
 	if err != nil {
-		return nil, errors.New(label + "密文无效")
+		return nil, errors.New("远程站源配置密文无效")
 	}
-	key := sha256.Sum256([]byte(secret))
+	key := providerMirrorKey()
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
 		return nil, err
@@ -106,24 +105,20 @@ func decryptRemoteEnvelope(body []byte, secret, label string) ([]byte, error) {
 	}
 	nonceSize := aead.NonceSize()
 	if len(blob) <= nonceSize {
-		return nil, errors.New(label + "密文过短")
+		return nil, errors.New("远程站源配置密文过短")
 	}
 	plain, err := aead.Open(nil, blob[:nonceSize], blob[nonceSize:], nil)
 	if err != nil {
-		return nil, errors.New(label + "解密失败")
+		return nil, errors.New("远程站源配置解密失败")
 	}
 	return plain, nil
-}
-
-// decryptProviderMirrorDocument 解开 version=2 加密信封，返回明文 JSON。
-func decryptProviderMirrorDocument(body []byte) ([]byte, error) {
-	return decryptRemoteEnvelope(body, providerMirrorSecret, "远程站源配置")
 }
 
 var providerMirrorCache struct {
 	sync.Mutex
 	expires time.Time
 	sources map[string][]string
+	proxies []string
 }
 
 // providerSourceOrigins 记录"镜像域名 → 站源"的映射。
@@ -189,6 +184,7 @@ func resetProviderMirrorCaches() {
 	providerMirrorCache.Lock()
 	providerMirrorCache.expires = time.Time{}
 	providerMirrorCache.sources = nil
+	providerMirrorCache.proxies = nil
 	providerMirrorCache.Unlock()
 	providerSourceOrigins.Lock()
 	providerSourceOrigins.hosts = nil
@@ -206,13 +202,14 @@ func validProviderMirrorOrigin(raw string) string {
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
 		return ""
 	}
-	// 反代模板 `https://proxy.example/?url={url}`：允许作为镜像条目登记
-	// （155 接口域名全被阻断，靠公共反代取数据；远程配置可热更新替换）。
-	if parsed.Scheme == "https" && parsed.RawQuery == "url={url}" && (parsed.Path == "" || parsed.Path == "/") {
-		if len(parsed.Host) > 253 {
-			return ""
-		}
-		return parsed.Scheme + "://" + parsed.Host + "/?url={url}"
+	// 反代模板：任意前缀 + {url}（?url= / ?quest= / ?link= / ? / 路径）。
+	// 代理池存 _proxy_pool 组；旧的每源模板条目仍可解析，但候选构造会
+	// 把模板从直连轮询里剔掉，只在代理阶段使用。
+	if template := validProxyTemplate(raw); template != "" {
+		return template
+	}
+	if strings.Contains(raw, "{url}") {
+		return ""
 	}
 	if parsed.RawQuery != "" {
 		return ""
@@ -227,20 +224,44 @@ func validProviderMirrorOrigin(raw string) string {
 }
 
 func parseProviderMirrorDocument(body []byte) (map[string][]string, time.Duration, int64) {
+	sources, _, ttl, revision := parseProviderMirrorDocumentFull(body)
+	return sources, ttl, revision
+}
+
+// parseProviderMirrorDocumentFull 额外抽出 _proxy_pool 代理池模板组：
+// 它不是站源，不进 sources、不登记域名归属，只供代理兜底阶段使用。
+func parseProviderMirrorDocumentFull(body []byte) (map[string][]string, []string, time.Duration, int64) {
 	plain, err := decryptProviderMirrorDocument(body)
 	if err != nil || len(plain) == 0 || len(plain) > 64<<10 {
-		return nil, 0, 0
+		return nil, nil, 0, 0
 	}
 	var doc providerMirrorDocument
 	if json.Unmarshal(plain, &doc) != nil {
-		return nil, 0, 0
+		return nil, nil, 0, 0
 	}
 	ttl := time.Duration(doc.TTLSeconds) * time.Second
 	if ttl < 10*time.Minute || ttl > 24*time.Hour {
 		ttl = 6 * time.Hour
 	}
 	sources := make(map[string][]string)
+	var proxies []string
 	for source, values := range doc.Sources {
+		if source == proxyPoolGroupKey {
+			seen := map[string]bool{}
+			for _, raw := range values {
+				if template := validProxyTemplate(raw); template != "" && !seen[template] {
+					seen[template] = true
+					proxies = append(proxies, template)
+					if len(proxies) >= 32 {
+						break
+					}
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(source, "_") {
+			continue
+		}
 		if len(source) == 0 || len(source) > 64 {
 			continue
 		}
@@ -252,14 +273,12 @@ func parseProviderMirrorDocument(body []byte) (map[string][]string, time.Duratio
 			}
 			seen[origin] = true
 			sources[source] = append(sources[source], origin)
-			// 单源上限 64：奶香香等大站官方域名+反代模板已到 33 条，
-			// 原上限 32 会把池尾线路静默截掉（与内置池/配置不一致）。
-			if len(sources[source]) >= 64 {
+			if len(sources[source]) >= 32 {
 				break
 			}
 		}
 	}
-	return sources, ttl, doc.Revision
+	return sources, proxies, ttl, doc.Revision
 }
 
 func (d *Downloader) remoteProviderMirrors(ctx context.Context) map[string][]string {
@@ -281,17 +300,19 @@ func (d *Downloader) remoteProviderMirrors(ctx context.Context) map[string][]str
 	defer cancel()
 	type mirrorOutcome struct {
 		sources  map[string][]string
+		proxies  []string
 		ttl      time.Duration
 		revision int64
 	}
 	outcomes := make(chan mirrorOutcome, len(providerMirrorConfigURLs))
 	for _, endpoint := range providerMirrorConfigURLs {
 		go func(endpoint string) {
-			fetched, fetchedTTL, fetchedRevision := d.fetchProviderMirrorDocument(fetchCtx, endpoint)
-			outcomes <- mirrorOutcome{sources: fetched, ttl: fetchedTTL, revision: fetchedRevision}
+			fetched, fetchedProxies, fetchedTTL, fetchedRevision := d.fetchProviderMirrorDocument(fetchCtx, endpoint)
+			outcomes <- mirrorOutcome{sources: fetched, proxies: fetchedProxies, ttl: fetchedTTL, revision: fetchedRevision}
 		}(endpoint)
 	}
 	var sources map[string][]string
+	var proxies []string
 	var ttl time.Duration
 	bestRevision := int64(-1)
 	best := -1
@@ -307,7 +328,7 @@ func (d *Downloader) remoteProviderMirrors(ctx context.Context) map[string][]str
 		if len(outcome.sources) > 0 && (outcome.revision > bestRevision || outcome.revision == bestRevision && total > best) {
 			bestRevision = outcome.revision
 			best = total
-			sources, ttl = outcome.sources, outcome.ttl
+			sources, proxies, ttl = outcome.sources, outcome.proxies, outcome.ttl
 		}
 	}
 	if len(sources) == 0 {
@@ -319,6 +340,7 @@ func (d *Downloader) remoteProviderMirrors(ctx context.Context) map[string][]str
 	rememberProviderOrigins(sources)
 	providerMirrorCache.Lock()
 	providerMirrorCache.sources = sources
+	providerMirrorCache.proxies = proxies
 	providerMirrorCache.expires = now.Add(ttl)
 	providerMirrorCache.Unlock()
 	return sources
@@ -326,10 +348,10 @@ func (d *Downloader) remoteProviderMirrors(ctx context.Context) map[string][]str
 
 // fetchProviderMirrorDocument 从单条 CDN 线路拉取并解析镜像文档。
 // 任何失败（连不上、非 2xx、内容非法）都返回 nil，由调用方换线路。
-func (d *Downloader) fetchProviderMirrorDocument(ctx context.Context, endpoint string) (map[string][]string, time.Duration, int64) {
+func (d *Downloader) fetchProviderMirrorDocument(ctx context.Context, endpoint string) (map[string][]string, []string, time.Duration, int64) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, 0, 0
+		return nil, nil, 0, 0
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", userAgent)
@@ -339,21 +361,21 @@ func (d *Downloader) fetchProviderMirrorDocument(ctx context.Context, endpoint s
 	// 文档只有 1~2 KB，1.5 秒足够；给太长会让「被墙线路」把首屏拖住。
 	resp, err := d.doCatalogRequestWithTimeout(req, 1500*time.Millisecond)
 	if err != nil {
-		return nil, 0, 0
+		return nil, nil, 0, 0
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, 0, 0
+		return nil, nil, 0, 0
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1))
 	if err != nil || len(body) > 64<<10 {
-		return nil, 0, 0
+		return nil, nil, 0, 0
 	}
-	sources, ttl, revision := parseProviderMirrorDocument(body)
+	sources, proxies, ttl, revision := parseProviderMirrorDocumentFull(body)
 	if len(sources) == 0 {
-		return nil, 0, 0
+		return nil, nil, 0, 0
 	}
-	return sources, ttl, revision
+	return sources, proxies, ttl, revision
 }
 
 // cachedProviderMirrorOrigin 只读取已缓存的远程镜像，不触发网络请求。
@@ -386,18 +408,14 @@ func cachedProviderMirrorOrigins(source string) []string {
 	return append([]string(nil), providerMirrorCache.sources[source]...)
 }
 
-// proxyTemplateForSource 取该源镜像池里的反代模板（远程缓存优先，
-// 内置池兜底），供封面回退等非接口请求套用；远程换反代可热更新。
+// proxyTemplateForSource 取代理池首条模板；仅黑洞源且开关开启时返回，
+// 普通源与开关关闭时恒为空。封面/播放不走代理，调用方只应套接口地址。
 func proxyTemplateForSource(source string) string {
-	canonical := canonicalProviderSource(source)
-	origins := cachedProviderMirrorOrigins(canonical)
-	if profile, found := maccmsAPIProfileFor(canonical); found {
-		origins = append(origins, profile.builtins...)
+	if !proxyFallbackAllowed(source) {
+		return ""
 	}
-	for _, origin := range origins {
-		if isMaccmsAPIProxyTemplate(origin) {
-			return origin
-		}
+	if pool := cachedProxyPool(); len(pool) > 0 {
+		return pool[0]
 	}
 	return ""
 }
@@ -407,7 +425,9 @@ func (d *Downloader) providerBaseCandidates(ctx context.Context, source string, 
 	result := make([]string, 0, len(builtins)+8)
 	add := func(raw string) {
 		origin := validProviderMirrorOrigin(raw)
-		if origin == "" || seen[origin] {
+		// 直连轮询只放普通地址：代理模板一律剔掉，轮询全失败后
+		// 才由代理阶段逐个套用（普通源则永远不进代理阶段）。
+		if origin == "" || seen[origin] || strings.Contains(origin, "{url}") {
 			return
 		}
 		seen[origin] = true
@@ -423,13 +443,13 @@ func (d *Downloader) providerBaseCandidates(ctx context.Context, source string, 
 			add(origin)
 		}
 	}
-	// 2026-12-23/29：野果换域名族（jihhwozu.cc → nmaebrfd.cc → zkhypxsi.cc），
-	// 若设备上缓存着旧的 source_mirrors.json（TTL 1 小时），远程配置会把旧族排在
-	// 内置新域名前，首页 / payload 竞速把整个请求预算耗尽，表现就是「获取集数失败」。
-	// 这里把新域名族提到远程配置之前；新域名失效时会继续落到远程配置热更新。
+	// 2026-12-23：野果旧域名 jihhwozu.cc 已整体失效，若设备上缓存着旧的
+	// source_mirrors.json（TTL 1 小时），远程配置会把失效域名排在内置新域名前，
+	// 首页 / payload 竞速把整个请求预算耗尽，表现就是「获取集数失败」。
+	// 这里把新域名提到远程配置之前；新域名失效时会继续落到远程配置热更新。
 	if canonicalProviderSource(source) == sourceYeguo {
 		add(yeguoBaseURL)
-		add("https://as.zkhypxsi.cc")
+		add("https://as.nmaebrfd.cc")
 	}
 	// 91/鲨鱼内置首线是用户大陆实测活线、第二条是反代。远程文档被
 	// jsDelivr 旧边缘污染时，旧池死线会把这两条埋到第 10/16 位，

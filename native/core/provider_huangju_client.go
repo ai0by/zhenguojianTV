@@ -191,6 +191,30 @@ func (client *huangjuAPIClient) request(ctx context.Context, method, route strin
 		}
 		lastErr = err
 	}
+	// 直连轮询全失败：黑洞源且开关开启时逐个套代理池重试原接口地址。
+	if proxyFallbackAllowed(sourceHuangju) && ctx.Err() == nil {
+		for _, template := range client.downloader.proxyPool(ctx) {
+			for _, base := range bases {
+				address := strings.TrimRight(base, "/") + route
+				if len(query) > 0 {
+					address += "?" + query.Encode()
+				}
+				response, err := client.requestAddress(ctx,
+					expandProxyTemplate(template, address),
+					method, body, token, retryAuth, limit, false)
+				if err == nil {
+					return response, nil
+				}
+				if errors.Is(err, errHuangjuGuestExpired) {
+					return huangjuAPIResponse{}, err
+				}
+				lastErr = err
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	}
 	return huangjuAPIResponse{}, lastErr
 }
 
@@ -199,16 +223,22 @@ func (client *huangjuAPIClient) requestBase(ctx context.Context, baseAddress, me
 	if err != nil || !isProviderHTTPMediaURL(baseAddress) || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
 		return huangjuAPIResponse{}, errors.New("黄剧接口地址无效")
 	}
+	address := strings.TrimRight(baseAddress, "/") + route
+	if len(query) > 0 {
+		address += "?" + query.Encode()
+	}
+	return client.requestAddress(ctx, address, method, body, token, retryAuth, limit, true)
+}
+
+// requestAddress 对完整地址发一次请求；hostOverride 只给直连线路
+// （CloudFront 分发域要写 api.huangju.net 的 Host），代理阶段不写。
+func (client *huangjuAPIClient) requestAddress(ctx context.Context, address, method string, body []byte, token string, retryAuth bool, limit int64, hostOverride bool) (huangjuAPIResponse, error) {
 	timeout := 15 * time.Second
 	if background, _ := ctx.Value(backgroundCatalogKey{}).(bool); background {
 		timeout = 8 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	address := strings.TrimRight(baseAddress, "/") + route
-	if len(query) > 0 {
-		address += "?" + query.Encode()
-	}
 	request, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(body))
 	if err != nil {
 		return huangjuAPIResponse{}, errors.New("无法创建黄剧请求")
@@ -224,7 +254,9 @@ func (client *huangjuAPIClient) requestBase(ctx context.Context, baseAddress, me
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
-	applyHuangjuHostOverride(request)
+	if hostOverride {
+		applyHuangjuHostOverride(request)
+	}
 	d := client.downloader
 	if d.limiter != nil {
 		release, err := d.limiter.acquire(ctx, request)
@@ -237,10 +269,12 @@ func (client *huangjuAPIClient) requestBase(ctx context.Context, baseAddress, me
 	transport.Jar = nil
 	previousRedirect := transport.CheckRedirect
 	transport.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-		if len(via) >= 5 || providerMediaOrigin(next.URL) != providerMediaOrigin(base) {
+		if len(via) >= 5 || hostOverride && providerMediaOrigin(next.URL) != providerMediaOrigin(request.URL) {
 			return errors.New("黄剧接口重定向地址异常")
 		}
-		applyHuangjuHostOverride(next)
+		if hostOverride {
+			applyHuangjuHostOverride(next)
+		}
 		if previousRedirect != nil {
 			return previousRedirect(next, via)
 		}
@@ -249,8 +283,10 @@ func (client *huangjuAPIClient) requestBase(ctx context.Context, baseAddress, me
 	response, err := transport.Do(request)
 	if err != nil && ctx.Err() == nil {
 		// 与目录请求一致：代理连不上时强制直连重试一次（用户开 VPN 也要能用）。
-		if proxy, proxyErr := d.proxyRouter.proxy(request); proxyErr == nil && proxy != nil {
-			response, err = transport.Do(request.Clone(context.WithValue(ctx, forceDirectKey{}, true)))
+		if d.proxyRouter != nil {
+			if proxy, proxyErr := d.proxyRouter.proxy(request); proxyErr == nil && proxy != nil {
+				response, err = transport.Do(request.Clone(context.WithValue(ctx, forceDirectKey{}, true)))
+			}
 		}
 	}
 	if err != nil {
