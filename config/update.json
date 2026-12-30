@@ -5,25 +5,25 @@
     "version": "0.9.4-rc.13",
     "build": 167,
     "tag": "v0.9.4-rc.13",
-    "notes": "0.9.4 · 封面域名替换与改写表加密（rc.13）",
+    "notes": "0.9.4 · 大库崩溃修复（rc.13）",
     "assets": [
       {
         "abi": "all",
         "name": "zhenguojianTV-0.9.4+167-all.apk",
-        "size": 74062586,
-        "sha256": "0bd29fbbbbf98c5a47f478aafc79ac5e3f2c37eb4e8897f2eb5df31ac49c4cd9"
+        "size": 74131935,
+        "sha256": "16d40f9ec99077894b762a49a61c34aae7d0e5a5c90358706b35a82bfb32cbbe"
       },
       {
         "abi": "arm64-v8a",
         "name": "zhenguojianTV-0.9.4+167-arm64-v8a.apk",
-        "size": 33553791,
-        "sha256": "cf1a8f4c67e11a15f3c146236348abbff8bb27cb5799f69ae9111dad08ce0829"
+        "size": 33587532,
+        "sha256": "3f55f55eaf7621f10566945b244f99f28bafd22ce597134ecce2f0b9b3450c35"
       },
       {
         "abi": "armeabi-v7a",
         "name": "zhenguojianTV-0.9.4+167-armeabi-v7a.apk",
-        "size": 42146134,
-        "sha256": "f7d3c2a85bdc6b46dd452e7ab177bcef264544a2838f73366f5584446dece62f"
+        "size": 42181749,
+        "sha256": "f45b85c8027fffa6c203139aa26188932bad0b0c802838674eee11ac9a9fcd8b"
       }
     ]
   },
