@@ -58,7 +58,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           () => _blackholeProxyFallback = settings.blackholeProxyFallback,
         );
       }
-    }).catchError((_) {});
+    }).catchError((_) => const ResourceSettings());
   }
 
   Future<void> _setBlackholeProxyFallback(bool value) async {
