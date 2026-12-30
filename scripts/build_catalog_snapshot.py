@@ -10,7 +10,7 @@
     sources/<source>.json.enc  `[12 字节 nonce][AES-256-GCM 密文]`
 
 index version=2：小源保持上面的单文件格式不变（旧客户端兼容）；大源
-（明文 > 24 MiB，或 senlin / taohua / shayu / zy155 / naixx 这类注定长大的源）改走分片：
+（明文 > 24 MiB，或 senlin / taohua / shayu / zy155 / naixx / 91md / 2048ai 这类注定长大的源）改走分片：
 按分类分组切成 `sources/<source>/p001.json.enc` 等多个 part，每片明文
 `{source, part, label, items}` 先 gzip（mtime=0）再加密，索引条目
 `file` 留空（旧客户端跳过该源不崩）、带 `encoding: "gzip"` 与 `parts`
@@ -54,7 +54,7 @@ NONCE_SIZE = 12
 MAX_SOURCE_BYTES = 24 << 20
 # 注定长大的源直接分片，哪怕本轮明文还没到上限 —— 免得哪天跨过阈值时
 # 客户端那边才第一次见到分片格式。
-PARTED_SOURCES = frozenset({"senlin", "taohua", "shayu", "zy155", "naixx"})
+PARTED_SOURCES = frozenset({"senlin", "taohua", "shayu", "zy155", "naixx", "91md", "2048ai"})
 # 分片先按明文约 32 MiB 切块，压缩后目标 <= 8 MiB；压缩后仍超 10 MiB
 # 的块对半递归切，保证单片（加密后）不超过 10 MiB（单条 item 本身
 # 超限时除外，那种只能整条发）。

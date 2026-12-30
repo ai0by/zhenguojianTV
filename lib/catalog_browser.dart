@@ -50,24 +50,31 @@ class _CatalogSession {
 /// 所以不在这个集合里（搜索仍走在线）。没有在线搜索能力的站源（黄豆 /
 /// 网果 / 黄果剧场 / 黄果旧版）保留离线搜索，本地剧库条目照关键词匹配。
 ///
-/// 森林（senlin）/ 桃花（taohua）/ 鲨鱼（shayu）/ 155（zy155）/ 奶香香（naixx）
-/// 已移出本集合，改本地优先
-/// 筛选：这五站的目录走分片快照缓存（同步时可按片勾选），本机剧库里
+/// 森林（senlin）/ 桃花（taohua）/ 鲨鱼（shayu）/ 155（zy155）/ 奶香香（naixx）/
+/// 91麻豆（91md）/ 2048AI（2048ai）已移出本集合，改本地优先
+/// 筛选：这七站的目录走分片快照缓存（同步时可按片勾选），本机剧库里
 /// 有整片数据，分类直接从本地条目生成、本地条目可补充分类结果，筛选
 /// 优先吃本地分片数据；新数据由原生层 / auto updater 在后台刷新，
-/// 不靠筛选请求顺带拉取。搜索仍走在线（这五站都有在线搜索能力，
+/// 不靠筛选请求顺带拉取。搜索仍走在线（这七站都有在线搜索能力，
 /// `snapshot()` 不把本地条目混进关键词结果）。
 const onlineFilterSources = {
   'changzhang',
   'modu',
   'modu-r18',
-  '91md',
   'giri',
 };
 
 /// 大库分片站源（原生 shard-store 单槽驻留索引）。多选加载时这几个源必须
 /// 串行：并发请求会让单槽索引互相顶掉、反复从磁盘重建，首屏抖动。
-const _shardCacheSources = {'senlin', 'taohua', 'shayu', 'zy155', 'naixx'};
+const _shardCacheSources = {
+  'senlin',
+  'taohua',
+  'shayu',
+  'zy155',
+  'naixx',
+  '91md',
+  '2048ai',
+};
 
 bool _serialSources(Iterable<String> ids) =>
     ids.any(_shardCacheSources.contains);
