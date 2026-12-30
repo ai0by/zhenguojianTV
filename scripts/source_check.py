@@ -1,0 +1,762 @@
+#!/usr/bin/env python3
+"""真果鉴TV站源巡检（脚本版，只报告不改池）。
+
+与 AI 巡检对齐的口径：
+- 远程加密池解密；全部直连地址不跟随跳转探活（非只前2条），
+  跳池外新域名族=换址信号，子域名与池内同名时映射补全候选族
+  （野果 22e8d4/as/blue/www/api.bqjduioa.cc），随机轮换子域名只列实测到的
+  （热浪 egbmtvtu.cc）。
+- 发布页结构化解析（不裸抓域名，避免广告/模板域名误报）：
+  91/热浪回家的路 SSR 标签（最新/永久）、51 official 入口卡+apiBase、
+  野果 official 最新/永久+弹窗国内地址、2048 site-settings 明文 JSON、
+  黄豆 hdaisp AES-GCM 清单解密、奶香香/桃花弹窗播放/图片域名替换、
+  macrep 最新公告日期、91麻豆7000入口。通用发布页只取 href 且滤广告，
+  连续两轮出现才报。
+- 播放/封面 host 抽样：MacCMS 源抽最新条目详情的 playlist/封面域名，
+  与 domain_rewrites + 上次状态对比。
+- 候选接口路径验证：playlet 源 POST exploreList、51 /ranks/hot/、
+  MacCMS ac=list，其余根路径；报告里带验证状态。
+- 黑桃等全组主线全探；全灭=异常，部分失败单列 partial。
+- 状态 source_check_state.json，只报差异；signals_all 恒列当前全部信号
+  （含已报过的），new_signals 才是本轮新出现。HATCH_HOOK_DRY_RUN=1 时
+  不写状态（dry_run 不消费检测）。
+- 只报告不改池，候选等用户大陆实测批准。
+- 报告含 pool/address_list：每源当前池首（反代模板另给首条直连）+
+  候选新地址全局编号，每日照贴，无变化也贴。
+"""
+from __future__ import annotations
+
+import base64
+import concurrent.futures
+import html as htmlmod
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from urllib.parse import urlparse
+
+BASE = Path(__file__).resolve().parent
+REPO = BASE / "repo-enc-check"
+sys.path.insert(0, str(BASE / "pylibs"))
+sys.path.insert(0, str(REPO / "scripts"))
+
+STATE_PATH = BASE / "source_check_state.json"
+REPORT_PATH = BASE / "source_check_report.json"
+DRY = os.environ.get("HATCH_HOOK_DRY_RUN") == "1"
+
+POOL_URLS = [
+    "https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@main/config/source_mirrors.json",
+    "https://raw.githubusercontent.com/ai0by/zhenguojianTV/main/config/source_mirrors.json",
+]
+REWRITES_URL = "https://cdn.jsdelivr.net/gh/ai0by/zhenguojianTV@main/config/domain_rewrites.json"
+SETTINGS_2048 = "https://mdaiapi.2346dv1m.work/api/v1/site-settings?productId=1"
+
+PUBLISH_PAGES = {
+    "senlin": "https://senlinzy5.com/index.php/macrep.html",
+    "zy155": "https://155zy.com/index.php/macrep.html",
+    "shayu": "http://www.shayuzy1.com/index.php/macrep.html",
+    "taohua": "https://thzy.me/",
+    "naixx": "https://naixxzy.com/",
+    "91md": "https://www.7000.me/",
+    "51duanju": "https://51djweb.com/official/",
+    "huangguo": "https://huangguo-publish.com/",
+    "huangguoai": "https://hgai65.com/",
+    "91dj": "https://91dj1.com/home-road/",
+    "huangdou": "https://hdaisp.com/",
+    "yeguo": "https://yeguodj.com/official/",
+    "2048ai": "https://2048ai.vip/homeward",
+    "relang": "https://relang66.com/home-road/",
+    "huangju": "https://huangju.net/home",
+    "modu": "https://www.mdzyapi.com/gonggao/",
+    "heitao": "https://zy.heitaodj.com/index.php/label/help.html",
+    "jinguo": "https://jinguoduanju.app/",
+}
+MACREP_SOURCES = {"senlin", "zy155", "shayu"}
+PLAYLET_SOURCES = {"yeguo", "relang", "91dj"}
+# 媒体 host 抽样的 MacCMS 接口基址（池首常为反代/图片域，不能直接用）
+MEDIA_BASES = {
+    "senlin": "https://senlinzy5.com", "zy155": "https://155zy.com",
+    "naixx": "https://naixxzy.com", "changzhang": "https://www.changzhang.tv",
+    "heitao": "https://zy.heitaodj.com", "modu": "https://www.mdzyapi.com",
+    "taohua": "https://thzy.me", "91md": "http://www.9191md.me",
+    "shayu": "http://www.shayuzy1.com",
+}
+MEDIA_FALLBACK = {"zy155": ["https://www.155api.com", "https://155api.com"],
+                  "senlin": ["https://slapibf.com"], "changzhang": ["https://api.changzhang.tv"]}
+UA = {"User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36",
+      "Accept-Language": "zh-CN,zh;q=0.9"}
+DOMAIN_RE = re.compile(
+    r"(?<![\w.-])((?:[a-z0-9-]+\.)+(?:com|net|org|cc|me|vip|top|app|io|xyz|co|bar|cyou|ai|pw|site|work|dev))(?![\w.-])", re.I)
+# 广告/模板/统计/社交域名：通用抓取时过滤（结构化解析本就不取这些）
+AD_HOSTS = {
+    "bossv8.com", "macv10mb.com", "www.iqmbg.com", "iqmbg.com", "jxjkjqlmnx.com",
+    "ldddh.com", "ppxzs.com", "jp98.vip", "ckzyjpg.top", "98jpg1.vip", "jp98jpg5.bar",
+    "t.me", "telegram.me", "x.com", "www.youtube.com", "www.tiktok.com", "gmail.com",
+    "schema.org", "www.w3.org", "fonts.googleapis.com", "www.googletagmanager.com",
+    "www.google-analytics.com", "static.cloudflareinsights.com", "cdn.jsdelivr.net",
+    "fastly.jsdelivr.net", "gcore.jsdelivr.net", "cdn.statically.io", "gitlab.com",
+    "github.com", "raw.githubusercontent.com", "example.com", "godaddy.com",
+    "www.godaddy.com", "yandex.me", "dns.alidns.com", "www.feifeicms.org",
+    "www.seacms.net", "www.zanpiancms.com", "v.qq.com", "www.iqiyi.com",
+}
+AD_SUFFIX = (".js", ".css", ".png", ".jpg", ".gif", ".svg", ".ico", ".json", ".m3u8", ".ts", ".app")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def fetch(url, timeout=12, limit=800_000, method="GET", data=None, headers=None):
+    """(status, location, body, error)。不跟随跳转；IncompleteRead 保留 partial 正文。"""
+    h = dict(UA)
+    if headers:
+        h.update(headers)
+    req = urllib.request.Request(url, headers=h, method=method, data=data)
+    try:
+        with OPENER.open(req, timeout=timeout) as r:
+            return r.status, r.headers.get("Location"), r.read(limit), None
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read(limit)
+        except Exception as ex:  # IncompleteRead 等
+            body = getattr(ex, "partial", b"") or b""
+        return e.code, e.headers.get("Location") if e.headers else None, body, None
+    except Exception as e:  # noqa: BLE001
+        partial = getattr(e, "partial", b"") or b""
+        return None, None, partial, f"{type(e).__name__}: {e}"[:160]
+
+
+def fetch_page(url, timeout=25):
+    """发布页用 curl：chunked 截断时 urllib 丢正文（91/热浪 SSR），curl 能拿到。跟随跳转。"""
+    try:
+        r = subprocess.run(
+            ["curl", "-sL", "--max-time", str(timeout), "-A", UA["User-Agent"],
+             "-w", "\n__HTTP__%{http_code} %{url_effective}", url],
+            capture_output=True, timeout=timeout + 10)
+        out = r.stdout
+        m = re.search(rb"\n__HTTP__(\d{3}) (\S+)\s*$", out)
+        status, final = (int(m.group(1)), m.group(2).decode()) if m else (None, url)
+        body = out[:m.start()] if m else out
+        err = None if status else (r.stderr.decode("utf-8", "ignore")[:160] or "curl failed")
+        return status or None, final, body, err
+    except Exception as e:  # noqa: BLE001
+        s, loc, body, err = fetch(url, timeout=timeout)
+        return s, loc or url, body, err or str(e)[:160]
+
+
+def host_of(url):
+    try:
+        return (urlparse(url if "://" in str(url) else "https://" + str(url)).hostname or "").lower()
+    except Exception:
+        return ""
+
+
+def family(host):
+    parts = host.split(".")
+    return ".".join(parts[-2:]) if len(parts) >= 2 else host
+
+
+def load_pool():
+    import source_mirrors_crypto as crypto
+    last_err = None
+    for url in POOL_URLS:
+        status, _l, body, err = fetch(url, timeout=20)
+        if status == 200 and body:
+            try:
+                doc = crypto.decrypt_document(json.loads(body.decode("utf-8")))
+                return doc.get("sources", {}), int(doc.get("revision") or 0)
+            except Exception as e:  # noqa: BLE001
+                last_err = str(e)
+        else:
+            last_err = err or f"HTTP {status}"
+    doc = crypto.load_document(REPO / "config" / "source_mirrors.json")
+    print(f"warn: remote pool failed ({last_err}), using local clone", file=sys.stderr)
+    return doc.get("sources", {}), int(doc.get("revision") or 0)
+
+
+def rewrite_rules():
+    status, _l, body, _e = fetch(REWRITES_URL, timeout=15)
+    if status == 200 and body:
+        try:
+            return json.loads(body.decode("utf-8")).get("rules", [])
+        except Exception:
+            pass
+    try:
+        return json.loads((REPO / "config/domain_rewrites.json").read_text()).get("rules", [])
+    except Exception:
+        return []
+
+
+# ---------- 全池探活 + 跳转族 ----------
+def probe_pool(sources):
+    pool_hosts = {host_of(u) for urls in sources.values() for u in urls if "{url}" not in u}
+    jobs = [(name, u) for name, urls in sorted(sources.items())
+            for u in urls if "{url}" not in u]
+
+    def run(job):
+        name, url = job
+        status, loc, _b, err = fetch(url.rstrip("/") + "/", timeout=10, limit=4096)
+        return name, {"url": url, "status": status, "location": loc, "error": err}
+
+    results = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
+        for name, row in ex.map(run, jobs):
+            results.setdefault(name, []).append(row)
+
+    anomalies, partial, redirects = {}, {}, {}
+    for name, rows in results.items():
+        alive = [r for r in rows if r["status"] is not None]
+        dead = [r for r in rows if r["status"] is None]
+        if rows and not alive:
+            anomalies[name] = rows
+        elif dead:
+            partial[name] = {"dead": [r["url"] for r in dead], "alive": len(alive), "total": len(rows)}
+        for r in rows:
+            if r["location"]:
+                h = host_of(r["location"])
+                if h and h not in pool_hosts:
+                    redirects.setdefault(name, []).append(
+                        {"from": r["url"], "to": r["location"], "host": h, "family": family(h)})
+    return anomalies, partial, redirects, results
+
+
+def redirect_candidates(sources, redirects):
+    """跳转族候选：实测到的 host 必列；子域名与池内同名时映射补全整族。"""
+    out = []
+    for name, rows in redirects.items():
+        fams = {}
+        for r in rows:
+            fams.setdefault(r["family"], set()).add(r["host"])
+        pool_subs = {}
+        for u in sources.get(name, []):
+            h = host_of(u)
+            if h and "." in h:
+                pool_subs.setdefault(family(h), set()).add(h[: -len(family(h)) - 1])
+        for fam, hosts in fams.items():
+            cand = set(hosts)
+            observed_subs = {h[: -len(fam) - 1] for h in hosts if h.endswith("." + fam)}
+            # 有同名子域名迁移证据（如野果22e8d4/as）才映射池内其余子域名+api
+            for subs in pool_subs.values():
+                if observed_subs & subs:
+                    cand |= {f"{s}.{fam}" for s in subs if s and s != "www"}
+                    cand.add(f"www.{fam}")
+                    cand.add(f"api.{fam}")
+            for h in sorted(cand):
+                out.append({"source": name, "kind": "redirect_family", "host": h,
+                            "url": f"https://{h}/", "family": fam,
+                            "observed": h in hosts})
+    return out
+
+
+# ---------- 发布页结构化解析 ----------
+def clean_text(raw):
+    t = raw.replace("\\u002f", "/").replace("\\/", "/")
+    t = htmlmod.unescape(t)
+    return re.sub(r"<[^>]+>", " ", t)
+
+
+def entry(source, kind, label, url=None, host=None, frm=None, to=None):
+    h = host or host_of(url or to or "")
+    return {"source": source, "kind": kind, "label": label,
+            "url": url or (f"https://{h}/" if h else None), "host": h,
+            "from": frm, "to": to}
+
+
+def parse_homeroad(source, text):
+    """91/热浪/野果 SSR：data-export-address + 最新/永久标签上下文。"""
+    out, seen = [], set()
+    flat = clean_text(text)
+    for label, pat in [
+        ("latest", r"(?:最新地址|最新入口)[^\w]{0,12}(?:NEW\s*)?(https?://[a-z0-9.-]+\.[a-z]{2,})"),
+        ("permanent", r"永久(?:入口|地址)[^\w]{0,12}(?:永久\s*)?(https?://[a-z0-9.-]+\.[a-z]{2,})"),
+        ("latest", r"最新地址[：:]\s*(https?://[a-z0-9.-]+\.[a-z]{2,})"),
+        ("permanent", r"永久入口[：:]\s*(https?://[a-z0-9.-]+\.[a-z]{2,})"),
+    ]:
+        for m in re.finditer(pat, flat, re.I):
+            u = m.group(1).rstrip("/")
+            if (label, u) not in seen:
+                seen.add((label, u))
+                out.append(entry(source, "publish_" + label, label, url=u + "/"))
+    for m in re.finditer(r'data-export-address="(https?://[^"]+)"', text):
+        u = m.group(1)
+        h = host_of(u)
+        if h and h not in AD_HOSTS and not any(e["host"] == h for e in out):
+            out.append(entry(source, "publish_export", "export", url=u))
+    return out
+
+
+def parse_51(text):
+    out = []
+    for m in re.finditer(r'hg-official-entry__card[^>]*href="(https?://[^"]+)"', text):
+        out.append(entry("51duanju", "publish_latest", "official_card", url=m.group(1)))
+    flat = clean_text(text)
+    for label, pat in [("backup", r"备用入口\s*([a-z0-9.-]+\.[a-z]{2,})"),
+                       ("publish", r"地址发布入口\s*(https?://[a-z0-9.-]+\.[a-z]{2,})")]:
+        for m in re.finditer(pat, flat, re.I):
+            v = m.group(1)
+            out.append(entry("51duanju", "publish_" + label, label,
+                             url=v if v.startswith("http") else f"https://{v}/"))
+    m = re.search(r'__cloudfrontCompat=\{[^}]*"apiBase"\s*:\s*"(https?://[^"]+)"', text)
+    if m:
+        out.append(entry("51duanju", "publish_api_base", "apiBase", url=m.group(1) + "/"))
+    m = re.search(r'"imageOrigin"\s*:\s*"(https?://[^"]+)"', text)
+    if m:
+        out.append(entry("51duanju", "publish_image", "imageOrigin", url=m.group(1) + "/"))
+    # 去重保序
+    seen, ded = set(), []
+    for e in out:
+        k=(e["kind"],e["host"])
+        if k not in seen:
+            seen.add(k); ded.append(e)
+    return ded
+
+
+def parse_yeguo(text):
+    out = parse_homeroad("yeguo", text)
+    flat = clean_text(text)
+    # 弹窗「最新地址（国内能看）」后的第一个 href
+    norm = (text.replace("\\u002F", "/").replace("\\u002f", "/")
+            .replace("\\u003C", "<").replace("\\u003E", ">").replace('\\"', '"'))
+    m = re.search(r"最新地址（国内能看）(.{0,600})", norm, re.S)
+    if m:
+        h = re.search(r'href="(https?://[a-z0-9.-]+\.[a-z]{2,})', m.group(1))
+        if h and not any(e["host"] == host_of(h.group(1)) for e in out):
+            out.append(entry("yeguo", "publish_popup", "popup_domestic", url=h.group(1) + "/"))
+    return out
+
+
+def parse_naixx(text):
+    out, flat = [], clean_text(text)
+    for kind, label, pat in [
+        ("play_replace", "播放域名", r"播放域名[：:]\s*([a-z0-9.-]+\.[a-z]{2,})\s*替换为\s*([a-z0-9.-]+\.[a-z]{2,})"),
+        ("cover_replace", "图片域名", r"图片域名[：:]\s*([a-z0-9.-]+\.[a-z]{2,})\s*替换为\s*([a-z0-9.-]+\.[a-z]{2,})"),
+    ]:
+        m = re.search(pat, flat, re.I)
+        if m:
+            out.append(entry("naixx", kind, label, frm=m.group(1).lower(), to=m.group(2).lower()))
+    return out
+
+
+def parse_taohua(text):
+    out, flat = [], clean_text(text)
+    m = re.search(r"正在使用(?:的)?图片域名[：:]\s*([a-z0-9.-]+\.[a-z]{2,})", flat, re.I)
+    if m:
+        out.append(entry("taohua", "cover_current", "正在使用图片域名", host=m.group(1).lower()))
+    m = re.search(r'TP_IMG\s*=\s*"https?://([^/"]+)', text)
+    if m and not any(e["host"] == m.group(1).lower() for e in out):
+        out.append(entry("taohua", "cover_current", "TP_IMG", host=m.group(1).lower()))
+    for m in re.finditer(r"旧\s*([a-z0-9.-]+\.[a-z]{2,})\s*→\s*新\s*([a-z0-9.-]+\.[a-z]{2,})", flat, re.I):
+        out.append(entry("taohua", "play_replace", "播放域名", frm=m.group(1).lower(), to=m.group(2).lower()))
+    return out
+
+
+def parse_macrep(source, text):
+    dates = sorted(set(re.findall(r"20\d\d-\d\d-\d\d", text)))
+    hosts = sorted({d.lower() for d in DOMAIN_RE.findall(text)
+                    if d.lower() not in AD_HOSTS and not d.lower().endswith(AD_SUFFIX)})
+    return {"latest_date": dates[-1] if dates else None, "dates": dates[-5:], "hosts": hosts}
+
+
+def parse_2048():
+    status, _l, body, err = fetch_page(SETTINGS_2048, timeout=20)
+    out, meta = [], {"status": status, "error": err}
+    if status == 200 and body:
+        try:
+            doc = json.loads(body.decode("utf-8"))
+            cfg_raw = (doc.get("data") or {}).get("site.homeward.config", "")
+            cfg = json.loads(cfg_raw) if isinstance(cfg_raw, str) else cfg_raw
+            meta["updated_at"] = cfg.get("updatedAt")
+            for key, val in cfg.items():
+                vals = val if isinstance(val, list) else [val]
+                for v in vals:
+                    if isinstance(v, str) and "://" in v and host_of(v) not in AD_HOSTS:
+                        out.append(entry("2048ai", "publish_settings", key, url=v.rstrip("/") + "/"))
+        except Exception as e:  # noqa: BLE001
+            meta["error"] = str(e)[:160]
+    return out, meta
+
+
+def parse_huangdou(text):
+    """hdaisp 页面脚本含 FILE_SOURCES + KEY_HEX，拉 d.txt AES-GCM 解密域名清单。"""
+    meta = {"status": None, "error": None, "domains": []}
+    key_m = re.search(r'KEY_HEX\s*=\s*"([0-9a-fA-F]{64})"', text)
+    srcs = re.findall(r'"(https?://[^"]+/d\.txt[^"]*)"', text)
+    if not key_m or not srcs:
+        meta["error"] = "page script missing KEY_HEX/FILE_SOURCES"
+        return [], meta
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except Exception as e:  # noqa: BLE001
+        meta["error"] = f"cryptography unavailable: {e}"
+        return [], meta
+    key = bytes.fromhex(key_m.group(1))  # 页面公开下发，非秘密；不写入报告
+    for url in srcs[:4]:
+        status, _l, body, err = fetch(url, timeout=15)
+        if status != 200 or not body:
+            meta["error"] = err or f"HTTP {status} {url}"
+            continue
+        try:
+            raw = base64.b64decode(body.strip())
+            plain = AESGCM(key).decrypt(raw[:12], raw[12:], None).decode("utf-8")
+            domains = sorted({d.lower() for d in DOMAIN_RE.findall(plain)} - AD_HOSTS)
+            meta.update(status=200, error=None, domains=domains, source_url=url)
+            return [entry("huangdou", "publish_decrypted", "AES清单", host=d) for d in domains], meta
+        except Exception as e:  # noqa: BLE001
+            meta["error"] = f"decrypt failed: {e}"[:160]
+    return [], meta
+
+
+def generic_href_hosts(text):
+    hosts = set()
+    for m in re.finditer(r'href=["\'](https?://[^"\']+)', text, re.I):
+        h = host_of(m.group(1))
+        if h and h not in AD_HOSTS and not h.endswith(AD_SUFFIX):
+            hosts.add(h)
+    return sorted(hosts)
+
+
+def publish_structured():
+    """返回 (pages_status, structured_entries, macrep_info, generic_hosts)"""
+    def run(item):
+        name, url = item
+        status, final, body, err = fetch_page(url)
+        return name, url, status, final, body.decode("utf-8", "ignore"), err
+
+    pages, entries, macrep, generic = {}, [], {}, {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        rows = list(ex.map(run, PUBLISH_PAGES.items()))
+    for name, url, status, final, text, err in rows:
+        pages[name] = {"url": url, "status": status, "final": final,
+                       "bytes": len(text), "error": err}
+        if not text:
+            continue
+        if name in MACREP_SOURCES:
+            macrep[name] = parse_macrep(name, text)
+        elif name in ("91dj", "relang"):
+            entries += parse_homeroad(name, text)
+        elif name == "yeguo":
+            entries += parse_yeguo(text)
+        elif name == "51duanju":
+            entries += parse_51(text)
+        elif name == "naixx":
+            entries += parse_naixx(text)
+        elif name == "taohua":
+            entries += parse_taohua(text)
+        elif name == "huangdou":
+            ents, meta = parse_huangdou(text)
+            entries += ents
+            pages[name]["huangdou_decrypt"] = {k: v for k, v in meta.items()}
+        elif name == "2048ai":
+            pass  # 走 site-settings 接口，见下
+        else:
+            generic[name] = generic_href_hosts(text)
+    ents, meta = parse_2048()
+    entries += ents
+    ded = {}
+    for e in entries:
+        k = (e["source"], e["kind"], e["host"], e.get("from"))
+        if k not in ded or (e["url"] or "").startswith("https://"):
+            ded[k] = e
+    entries = list(ded.values())
+    pages["2048ai"]["site_settings"] = meta
+    return pages, entries, macrep, generic
+
+
+# ---------- 媒体 host 抽样 ----------
+def media_hosts():
+    def run(item):
+        name, base = item
+        status, _l, body, err = fetch_page(base + "/api.php/provide/vod/?ac=list&pg=1", timeout=15)
+        for alt in MEDIA_FALLBACK.get(name, []):
+            try:
+                if json.loads(body.decode("utf-8")).get("list"):
+                    break
+            except Exception:
+                pass
+            base = alt
+            status, _l, body, err = fetch_page(base + "/api.php/provide/vod/?ac=list&pg=1", timeout=15)
+        info = {"base": base, "status": status, "error": err, "cover_hosts": [], "play_hosts": []}
+        try:
+            row = json.loads(body.decode("utf-8"))["list"][0]
+        except Exception:
+            return name, info
+        pic = row.get("vod_pic") or ""
+        if host_of(pic):
+            info["cover_hosts"] = [host_of(pic)]
+        vid = row.get("vod_id")
+        if vid is not None:
+            s2, _l2, b2, e2 = fetch_page(f"{base}/api.php/provide/vod/?ac=detail&ids={vid}", timeout=15)
+            info["detail_status"] = s2
+            try:
+                play = json.loads(b2.decode("utf-8"))["list"][0].get("vod_play_url") or ""
+                info["play_hosts"] = sorted({host_of(u) for u in re.findall(r"https?://[^\s$#]+", play)} - {""})[:5]
+                pic2 = json.loads(b2.decode("utf-8"))["list"][0].get("vod_pic") or ""
+                if host_of(pic2) and host_of(pic2) not in info["cover_hosts"]:
+                    info["cover_hosts"].append(host_of(pic2))
+            except Exception:
+                info["error"] = e2
+        return name, info
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        return dict(ex.map(run, MEDIA_BASES.items()))
+
+
+# ---------- 候选接口验证 ----------
+def validate_candidate(cand):
+    source, url = cand["source"], cand["url"]
+    base = url.rstrip("/")
+    root_status, root_loc, _b, root_err = fetch(base + "/", timeout=10, limit=4096)
+    api = {"path": None, "status": None, "ok": None}
+    if source in PLAYLET_SOURCES:
+        form = urllib.parse.urlencode(
+            {"bundleId": "com.pwa.mater", "version": "1.3.2", "oauth_type": "web",
+             "language": "zh", "via": "pwa", "page": "1", "limit": "1"}).encode()
+        for path in ("/api/theater/exploreList", "/api.php/api/theater/exploreList"):
+            # urllib POST 对这类站常被断，curl 可通（AI巡检同法）
+            try:
+                r = subprocess.run(
+                    ["curl", "-s", "--max-time", "25", "-X", "POST", "-d", form.decode(),
+                     "-H", "Content-Type: application/x-www-form-urlencoded",
+                     "-H", f"Origin: {base}", "-H", f"Referer: {base}/",
+                     "-w", "\n__HTTP__%{http_code}", base + path],
+                    capture_output=True, timeout=35)
+                m = re.search(rb"\n__HTTP__(\d{3})\s*$", r.stdout)
+                s = int(m.group(1)) if m else None
+                body = r.stdout[:m.start()] if m else r.stdout
+            except Exception:
+                s, body = None, b""
+            api = {"path": path, "status": s, "ok": s == 200 and len(body) > 20}
+            if api["ok"]:
+                break
+    elif source == "51duanju":
+        s, _l, _b, _e = fetch(base + "/ranks/hot/", timeout=12, limit=4096)
+        api = {"path": "/ranks/hot/", "status": s, "ok": s == 200}
+    elif cand["kind"] in ("redirect_family", "publish_latest", "publish_backup") and source in MEDIA_BASES:
+        s, _l, body, _e = fetch(base + "/api.php/provide/vod/?ac=list&pg=1", timeout=12)
+        ok = False
+        try:
+            ok = s == 200 and bool(json.loads(body.decode("utf-8")).get("list"))
+        except Exception:
+            pass
+        api = {"path": "/api.php/provide/vod/?ac=list&pg=1", "status": s, "ok": ok}
+    return {**cand, "root_status": root_status, "root_location": root_loc,
+            "root_error": root_err, "api": api}
+
+
+def main():
+    started = time.time()
+    sources, revision = load_pool()
+    pool_hosts = {host_of(u) for urls in sources.values() for u in urls if "{url}" not in u}
+    rules = rewrite_rules()
+    rewrite_hosts = {str(r.get(k, "")).lower() for r in rules for k in ("hostFrom", "hostTo")} - {""}
+    publish_hosts = {host_of(u) for u in PUBLISH_PAGES.values()}
+    known = pool_hosts | rewrite_hosts | publish_hosts
+
+    anomalies, partial, redirects, _results = probe_pool(sources)
+    pages, structured, macrep, generic = publish_structured()
+    media = media_hosts()
+
+    # 当前全部信号（与 AI 报告对齐口径）
+    signals = []
+    for c in redirect_candidates(sources, redirects):
+        signals.append({**c, "in_pool": False, "signal": True})
+    for e in structured:
+        in_pool = e["host"] in known
+        # 替换类：新域名未被改写表覆盖才算信号；公布类：池外才算
+        if e["kind"].endswith("_replace"):
+            covered = any(r.get("source") == e["source"] and r.get("hostFrom") == e["from"]
+                          and r.get("hostTo") == e["to"] for r in rules)
+            in_effect = e["kind"] == "cover_replace" and e["to"] in media.get(e["source"], {}).get("cover_hosts", [])
+            signals.append({**e, "in_pool": in_pool, "rewrite_covered": covered,
+                            "in_effect": in_effect, "signal": not covered and not in_effect})
+        else:
+            signals.append({**e, "in_pool": in_pool, "signal": not in_pool and e["kind"] != "publish_image"})
+    for name, info in macrep.items():
+        signals.append({"source": name, "kind": "macrep", "label": "macrep最新公告",
+                        "host": host_of(PUBLISH_PAGES[name]), "url": PUBLISH_PAGES[name],
+                        "latest_date": info["latest_date"], "hosts": info["hosts"],
+                        "in_pool": True, "signal": False})
+    for name, info in media.items():
+        for kind, hosts in (("cover", info["cover_hosts"]), ("play", info["play_hosts"])):
+            for h in hosts:
+                signals.append({"source": name, "kind": f"media_{kind}", "label": f"{kind} host抽样",
+                                "host": h, "url": f"https://{h}/",
+                                "in_pool": h in known, "signal": False})
+
+    prev = {}
+    if STATE_PATH.exists():
+        try:
+            prev = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            prev = {}
+    first_run = not prev
+
+    def sig_key(s):
+        return f"{s['source']}|{s['kind']}|{s.get('from') or ''}->{s.get('host') or ''}|{s.get('latest_date') or ''}"
+
+    prev_keys = set(prev.get("signal_keys", []))
+    # 旧版状态无 signal_keys：结构化/媒体信号视为新（升级首轮对齐 AI 报告），
+    # 跳转族按旧 redirects 的族去重，避免重复报已报过的换族。
+    if prev and not prev_keys:
+        for name, rows in prev.get("redirects", {}).items():
+            for r in rows:
+                prev_keys.add(f"{name}|redirect_family|->{r.get('host')}")
+        # 族级：同族任一 host 已报过则整族不算新
+        prev_fams = {(k.split("|")[0], family(k.split("->")[-1])) for k in prev_keys}
+    else:
+        # 跳转族按族diff：热浪子域名每次轮换，同族已报过不算新
+        prev_fams = {(k.split("|")[0], family(k.split("->")[-1].split("|")[0]))
+                     for k in prev_keys if "|redirect_family|" in k}
+    new_signals = []
+    for s in signals:
+        if not s.get("signal"):
+            continue
+        if sig_key(s) in prev_keys:
+            continue
+        if s["kind"] == "redirect_family" and (s["source"], s.get("family")) in prev_fams:
+            continue
+        new_signals.append(s)
+    # macrep 日期变新也算新信号
+    for s in signals:
+        if s["kind"] == "macrep" and s.get("latest_date"):
+            old = (prev.get("macrep") or {}).get(s["source"], {}).get("latest_date")
+            if old and s["latest_date"] > old:
+                new_signals.append({**s, "signal": True, "label": f"macrep新公告{s['latest_date']}"})
+    # 媒体 host 新出现（上次抽样没有且不在改写表）
+    prev_media = prev.get("media_hosts", {})
+    new_media = {}
+    for name, info in media.items():
+        old_hosts = set((prev_media.get(name) or {}).get("cover_hosts", [])) | \
+            set((prev_media.get(name) or {}).get("play_hosts", []))
+        cur = set(info["cover_hosts"]) | set(info["play_hosts"])
+        fresh = sorted(h for h in cur - old_hosts if h not in rewrite_hosts) if old_hosts else []
+        if fresh:
+            new_media[name] = fresh
+
+    # 通用发布页新域名：连续两轮才报（滤广告轮换）
+    generic_extra = {n: [h for h in hosts if h not in known] for n, hosts in generic.items()}
+    generic_extra = {n: v for n, v in generic_extra.items() if v}
+    prev_pending = prev.get("publish_pending", {})
+    prev_generic = prev.get("generic_extra", {})
+    new_generic, publish_pending = {}, {}
+    for name, hosts in generic_extra.items():
+        fresh = [h for h in hosts if h not in prev_generic.get(name, [])]
+        confirmed = [h for h in fresh if h in prev_pending.get(name, [])]
+        pending = [h for h in fresh if h not in confirmed]
+        if confirmed:
+            new_generic[name] = confirmed
+        if pending:
+            publish_pending[name] = pending
+
+    new_anomalies = {k: v for k, v in anomalies.items() if k not in prev.get("anomalies", {})}
+    recovered = sorted(set(prev.get("anomalies", {})) - set(anomalies))
+    revision_changed = bool(prev) and prev.get("revision") != revision
+
+    # 候选 = 新信号 + 当前信号中的换址/公布类（去重），逐个接口验证
+    cand_map = {}
+    for s in signals:
+        if s.get("signal") and s["kind"] not in ("macrep",) and not s["kind"].startswith("media_"):
+            cand_map[(s["source"], s["host"])] = {
+                "source": s["source"], "kind": s["kind"], "url": s["url"], "host": s["host"],
+                "label": s.get("label"), "from": s.get("from"), "to": s.get("to"),
+                "is_new": s in new_signals}
+    for name, hosts in new_generic.items():
+        for h in hosts:
+            cand_map[(name, h)] = {"source": name, "kind": "publish_generic",
+                                   "url": f"https://{h}/", "host": h, "is_new": True}
+    cand_list = list(cand_map.values())[:40]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        candidates = list(ex.map(validate_candidate, cand_list)) if cand_list else []
+
+    changed = bool(not first_run and (new_anomalies or recovered or new_signals
+                                       or new_generic or new_media or revision_changed))
+
+    # 每日地址列表：每源当前池首 + 候选新地址（全局编号、可点击）。
+    # 池首若是反代模板（{url}）不可点击，另给 head_direct 首条直连。
+    cand_by_source = {}
+    for c in candidates:
+        cand_by_source.setdefault(c["source"], []).append(c)
+    pool, address_lines, cand_no = [], [], 0
+    pool_names = list(sources) + [n for n in cand_by_source if n not in sources]
+    for name in pool_names:
+        urls = sources.get(name, [])
+        direct = [u for u in urls if "{url}" not in u]
+        entry_cands = []
+        for c in cand_by_source.get(name, []):
+            cand_no += 1
+            entry_cands.append({
+                "no": cand_no, "url": c["url"], "host": c["host"],
+                "kind": c["kind"], "label": c.get("label"),
+                "from": c.get("from"), "to": c.get("to"),
+                "is_new": bool(c.get("is_new")),
+                "root_status": c.get("root_status"),
+                "api_status": (c.get("api") or {}).get("status"),
+                "api_ok": (c.get("api") or {}).get("ok"),
+            })
+        head_direct = direct[0] if direct else None
+        pool.append({
+            "source": name,
+            "head": urls[0] if urls else None,
+            "head_is_proxy": bool(urls and "{url}" in urls[0]),
+            "head_direct": head_direct,
+            "count": len(urls),
+            "anomaly": name in anomalies,
+            "partial_failure": partial.get(name),
+            "candidates": entry_cands,
+        })
+        line = f"{name} 池首 {head_direct or '（无直连）'}（共{len(urls)}条）"
+        if pool[-1]["head_is_proxy"]:
+            line += "［池首为反代模板］"
+        if pool[-1]["anomaly"]:
+            line += "［异常］"
+        address_lines.append(line)
+        for c in entry_cands:
+            tag = "新" if c["is_new"] else "候选"
+            api = f" 接口{c['api_status']}" if c["api_status"] is not None else ""
+            address_lines.append(f"  {c['no']}. [{tag}] {c['url']}（根{c['root_status']}{api}）")
+
+    report = {
+        "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "elapsed_secs": round(time.time() - started, 1),
+        "pool_revision": revision, "pool_groups": len(sources),
+        "first_run_baseline": first_run, "changed": changed,
+        "revision_changed": revision_changed,
+        "new_anomalies": new_anomalies, "recovered": recovered,
+        "anomalies_all": sorted(anomalies), "partial_failures": partial,
+        "redirects": redirects,
+        "signals_all": signals, "new_signals": new_signals,
+        "new_media_hosts": new_media, "media_hosts": media,
+        "macrep": macrep, "publish_pages": pages,
+        "new_publish_domains": new_generic,
+        "candidates": candidates,
+        "pool": pool,
+        "address_list": address_lines,
+        "note": "只报告不改池；候选等用户大陆实测批准。服务器网络不代表大陆可用。pool为每源池首+候选新地址（编号可点击），address_list为其文本版，每日照贴；signals_all为当前全部信号，new_signals为本轮新出现。",
+    }
+    if not DRY:
+        STATE_PATH.write_text(json.dumps({
+            "revision": revision, "anomalies": anomalies, "partial": partial,
+            "redirects": redirects, "signal_keys": sorted({sig_key(s) for s in signals}),
+            "macrep": macrep, "media_hosts": media,
+            "generic_extra": generic_extra, "publish_pending": publish_pending,
+            "checked_at": report["checked_at"],
+        }, ensure_ascii=False, indent=1), encoding="utf-8")
+    REPORT_PATH.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(json.dumps({k: report[k] for k in
+                      ("checked_at", "elapsed_secs", "pool_revision", "changed",
+                       "anomalies_all", "new_signals", "candidates")}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
