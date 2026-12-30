@@ -38,10 +38,13 @@ import argparse
 import gzip
 import hashlib
 import json
+import re
 import shutil
 import sys
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 SECRET = "zhenguojianTV/catalog-snapshot/v1"
 ALGORITHM = "aes-256-gcm"
@@ -292,6 +295,62 @@ def load_previous_items(output_dir: Path, source: str, key: bytes) -> list:
         return []
 
 
+def _normalize_title(value) -> str:
+    """标题归一化：NFKC 全半角统一、去空白、转小写。"""
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    return re.sub(r"\s+", "", text).lower()
+
+
+def _strip_query(url: str) -> str:
+    url = url.strip()
+    if not url:
+        return ""
+    try:
+        parts = urlsplit(url)
+        return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, "", ""))
+    except ValueError:
+        return url.split("?", 1)[0].split("#", 1)[0].strip().lower()
+
+
+def _normalize_play(value) -> str:
+    """播放地址归一化：逐集取 URL，去掉 query/fragment，拼成稳定键。"""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if "#" in raw or "$" in raw:
+        episodes = []
+        for segment in raw.split("#"):
+            segment = segment.strip()
+            if not segment:
+                continue
+            if "$" in segment:
+                segment = segment.split("$", 1)[1]
+            normalized = _strip_query(segment)
+            if normalized:
+                episodes.append(normalized)
+        if episodes:
+            return "|".join(episodes)
+    return _strip_query(raw)
+
+
+def _merge_category_into_tags(target: dict, category) -> None:
+    """合并同片不同 id 时，把被合并条目的分类名并入目标 tags，保留多分类归属。"""
+    name = str(category or "").strip()
+    if not name or name == "全部":
+        return
+    existing = str(target.get("category") or "").strip()
+    tags = target.get("tags")
+    if isinstance(tags, str):
+        tags = [part.strip() for part in re.split(r"[|,]", tags) if part.strip()]
+    elif isinstance(tags, list):
+        tags = [str(part).strip() for part in tags if str(part).strip()]
+    else:
+        tags = []
+    if name != existing and name not in tags:
+        tags.append(name)
+        target["tags"] = tags
+
+
 def dedupe_items(source: str, items: list) -> list:
     """发布前的最后一道保险：按 id 去重，并检查 id 前缀是否属于这个站源。
 
@@ -302,12 +361,21 @@ def dedupe_items(source: str, items: list) -> list:
     导出工具（`catalogdump`）本身已经按 id 去过重，这里是兜底：它哪天回归了，
     也不该让残缺文件流到客户端。去重只保留先出现的那条，顺序不变，所以
     "内容不变则产物逐字节不变"照样成立。
+
+    2026-12-30 增加业务键去重：站源里同一部片常存在多个不同 id（实测鲨鱼
+    中文字幕一片 1.3 万条里有 10 组同标题不同 id、封面/播放地址完全相同），
+    只按 id 去重挡不住，会按分类分到不同 part 在多个分类重复出现。这里按
+    「归一化标题 + 归一化播放地址」判同片：同片合并到先到者并把被合并条目的
+    分类名并入 tags（多分类归属）；同名但播放地址/封面不同的保留两条
+    （不同版本或不同片，避免误杀）。
     """
     seen: set[str] = set()
+    business: dict[tuple[str, str], dict] = {}
     kept: list = []
     duplicated = 0
     foreign = 0
     malformed = 0
+    merged = 0
     for item in items:
         ident = str(item.get("id") or "").strip()
         if not ident:
@@ -325,10 +393,24 @@ def dedupe_items(source: str, items: list) -> list:
         seen.add(ident)
         if prefix != source:
             foreign += 1
+        title_key = _normalize_title(item.get("title"))
+        play_key = _normalize_play(item.get("playUrl")) or _normalize_play(item.get("cover"))
+        key = (title_key, play_key) if title_key and play_key else None
+        if key is not None and key in business:
+            _merge_category_into_tags(business[key], item.get("category"))
+            merged += 1
+            continue
+        if key is not None:
+            business[key] = item
         kept.append(item)
     if duplicated:
         print(
             f"[warn] {source}: 文件里有 {duplicated} 条重复 id，已按 id 去重",
+            file=sys.stderr,
+        )
+    if merged:
+        print(
+            f"[warn] {source}: 有 {merged} 条同片不同 id（标题+播放地址相同）已合并并保留多分类标签",
             file=sys.stderr,
         )
     if malformed:

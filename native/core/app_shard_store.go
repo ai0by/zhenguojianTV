@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // 分片源落盘存储（P1 根治，2026-12-30）：森林/桃花/鲨鱼/155/奶香香
@@ -38,8 +39,11 @@ type shardLight struct {
 	ReleaseStatus string `json:"e,omitempty"`
 	Tags          string `json:"a,omitempty"`
 	Part          string `json:"-"`
-	Episodes      int32  `json:"n,omitempty"`
-	VIP           int8   `json:"p,omitempty"` // 0 未知 1 是 -1 否
+	// Ordinal 是本条在该分片全量文件里的 1-based 位置（0=旧索引没有），
+	// 详情按 id 读整片时可提前停；不改 gzip 结构，旧数据安全回落全扫。
+	Ordinal  int32 `json:"o,omitempty"`
+	Episodes int32 `json:"n,omitempty"`
+	VIP      int8  `json:"p,omitempty"` // 0 未知 1 是 -1 否
 }
 
 func shardLightFromDrama(item nativeDrama, part string) shardLight {
@@ -83,10 +87,157 @@ func (light shardLight) drama(source string) nativeDrama {
 	return drama
 }
 
+// shardIndexCache 是一个站源的轻量索引与内存二级下标（2026-12-30）。
+// entries 与下标构建完成后只读；换片/清片时整对象替换，读侧持有旧指针
+// 也能安全读完旧数据。byCategory 把分类名与 tags（MacCMS 的 vod_class，
+// 同一部片可属多个分类）都纳入，分类筛选不必再全表扫描。
 type shardIndexCache struct {
-	source  string
-	entries []shardLight
-	byID    map[string]int
+	source         string
+	entries        []shardLight
+	byID           map[string]int32
+	byCategory     map[string][]int32
+	categoryCounts map[string]int
+	orderMu        sync.Mutex
+	orders         map[string][]int32
+}
+
+// shardCategoryNames 取一条索引条目的分类归属名：主分类 + 标签（去空、
+// 去重、去首尾空白）。MacCMS 条目的 tags 来自 vod_class，本身就是分类名；
+// 发布脚本把同片不同 id 合并后也会把被合并分类名并入 tags，靠它保留多分类。
+func shardCategoryNames(entry shardLight) []string {
+	names := make([]string, 0, 4)
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		for _, existing := range names {
+			if existing == name {
+				return
+			}
+		}
+		names = append(names, name)
+	}
+	add(entry.Category)
+	if entry.Tags != "" {
+		for _, tag := range strings.Split(entry.Tags, "\x1f") {
+			add(tag)
+		}
+	}
+	return names
+}
+
+func shardLightInCategory(light *shardLight, category string) bool {
+	if category == "" {
+		return true
+	}
+	if strings.TrimSpace(light.Category) == category {
+		return true
+	}
+	if light.Tags == "" {
+		return false
+	}
+	for _, tag := range strings.Split(light.Tags, "\x1f") {
+		if strings.TrimSpace(tag) == category {
+			return true
+		}
+	}
+	return false
+}
+
+func newShardIndexCache(source string, entries []shardLight) *shardIndexCache {
+	cache := &shardIndexCache{
+		source:         source,
+		entries:        entries,
+		byID:           make(map[string]int32, len(entries)),
+		byCategory:     make(map[string][]int32, 32),
+		categoryCounts: make(map[string]int, 32),
+	}
+	for index := range entries {
+		entry := &entries[index]
+		if entry.ID != "" {
+			if _, exists := cache.byID[entry.ID]; !exists {
+				cache.byID[entry.ID] = int32(index)
+			}
+		}
+		for _, name := range shardCategoryNames(*entry) {
+			cache.byCategory[name] = append(cache.byCategory[name], int32(index))
+			cache.categoryCounts[name]++
+		}
+	}
+	return cache
+}
+
+// shardSortKey 把排序名归一成四种比较键；"date" 与空/默认同序（与旧
+// localShardCatalog 的 switch 完全一致，保证新旧实现逐条同序）。
+func shardSortKey(sortName string) string {
+	switch sortName {
+	case "views", "heat":
+		return "views"
+	case "score":
+		return "score"
+	case "name":
+		return "name"
+	default:
+		return "date"
+	}
+}
+
+func shardSortLess(left, right shardLight, key string) bool {
+	switch key {
+	case "views":
+		return left.Views > right.Views
+	case "score":
+		return left.Score > right.Score
+	case "name":
+		return left.Title < right.Title
+	default:
+		return left.OnlineDate > right.OnlineDate
+	}
+}
+
+// sortedOrder 全量条目的排序下标（稳定，同键按原下标升序），懒构建缓存。
+func (cache *shardIndexCache) sortedOrder(key string) []int32 {
+	return cache.cachedOrder("all|"+key, key, func() []int32 {
+		order := make([]int32, len(cache.entries))
+		for index := range order {
+			order[index] = int32(index)
+		}
+		return order
+	})
+}
+
+// categoryOrder 某个分类（含 tags 归属）的排序下标，懒构建缓存。
+func (cache *shardIndexCache) categoryOrder(key, category string) []int32 {
+	indices := cache.byCategory[category]
+	if len(indices) == 0 {
+		return nil
+	}
+	return cache.cachedOrder("c:"+category+"|"+key, key, func() []int32 {
+		return append([]int32(nil), indices...)
+	})
+}
+
+func (cache *shardIndexCache) cachedOrder(orderKey, key string, build func() []int32) []int32 {
+	cache.orderMu.Lock()
+	defer cache.orderMu.Unlock()
+	if cache.orders == nil {
+		cache.orders = make(map[string][]int32, 4)
+	}
+	if order, found := cache.orders[orderKey]; found {
+		return order
+	}
+	order := build()
+	entries := cache.entries
+	sort.SliceStable(order, func(i, j int) bool {
+		return shardSortLess(entries[order[i]], entries[order[j]], key)
+	})
+	// 排序缓存有上限：分类组合很多时整体丢弃重建，避免长驻膨胀。
+	if len(cache.orders) >= 12 {
+		cache.orders = make(map[string][]int32, 4)
+	}
+	cache.orders[orderKey] = order
+	return order
 }
 
 type shardStoreMeta struct {
@@ -236,6 +387,7 @@ func (writer *shardPartWriter) write(item nativeDrama) error {
 		return err
 	}
 	light := shardLightFromDrama(item, writer.part)
+	light.Ordinal = int32(writer.count + 1)
 	body, err = json.Marshal(light)
 	if err != nil {
 		return err
@@ -302,15 +454,16 @@ func (writer *shardPartWriter) finish() error {
 	meta.Parts[writer.part] = writer.count
 	engine.saveShardMetaLocked(writer.source, meta)
 	if engine.shardCache != nil && engine.shardCache.source == writer.source {
-		// 拷贝而非原地 splice：同步期间 UI 可能正在读旧索引切片。
+		// 整对象替换：拷贝而非原地 splice，同步期间 UI 可能正在读旧索引切片
+		// 与旧下标；旧对象只读，读完即可被回收。
 		kept := make([]shardLight, 0, len(engine.shardCache.entries)+len(writer.lights))
 		for _, entry := range engine.shardCache.entries {
 			if entry.Part != writer.part {
 				kept = append(kept, entry)
 			}
 		}
-		engine.shardCache.entries = append(kept, writer.lights...)
-		engine.shardCache.byID = nil
+		kept = append(kept, writer.lights...)
+		engine.shardCache = newShardIndexCache(writer.source, kept)
 	}
 	return nil
 }
@@ -404,6 +557,15 @@ func (engine *nativeEngine) applyShardPartStream(source, part string, plain []by
 // loadShardIndex 载入某源轻量索引并驻留（只留一个源，切源淘汰旧的）。
 // 返回的 entries 切片在下一次同源换片/切源前有效，调用方只读。
 func (engine *nativeEngine) loadShardIndex(source string) []shardLight {
+	if cache := engine.shardIndexFor(source); cache != nil {
+		return cache.entries
+	}
+	return nil
+}
+
+// shardIndexFor 返回某源驻留的索引对象（含二级下标），必要时从磁盘载入。
+// 只驻留一个源：切源即整对象替换，旧对象被读侧持有也安全。
+func (engine *nativeEngine) shardIndexFor(source string) *shardIndexCache {
 	source = canonicalProviderSource(source)
 	if engine.directory == "" || !isShardCacheSource(source) {
 		return nil
@@ -411,23 +573,13 @@ func (engine *nativeEngine) loadShardIndex(source string) []shardLight {
 	engine.shardMu.Lock()
 	defer engine.shardMu.Unlock()
 	if engine.shardCache != nil && engine.shardCache.source == source {
-		return engine.shardCache.entries
+		return engine.shardCache
 	}
-	dir := engine.shardStoreDir(source)
-	files, err := filepath.Glob(filepath.Join(dir, "*.idx.json.gz"))
-	if err != nil || len(files) == 0 {
+	files := engine.shardIndexFiles(source)
+	if len(files) == 0 {
 		engine.shardCache = nil
 		return nil
 	}
-	// 真分片优先于 legacy 迁移片，同 id 去重保留先到者。
-	sort.Slice(files, func(i, j int) bool {
-		legacyI := strings.HasSuffix(files[i], shardLegacyPart+".idx.json.gz")
-		legacyJ := strings.HasSuffix(files[j], shardLegacyPart+".idx.json.gz")
-		if legacyI != legacyJ {
-			return legacyJ
-		}
-		return files[i] < files[j]
-	})
 	meta := engine.loadShardMetaLocked(source)
 	total := 0
 	for _, count := range meta.Parts {
@@ -437,15 +589,7 @@ func (engine *nativeEngine) loadShardIndex(source string) []shardLight {
 	seen := make(map[string]bool, total)
 	categories := map[string]string{}
 	for _, file := range files {
-		part := strings.TrimSuffix(filepath.Base(file), ".idx.json.gz")
-		part = strings.TrimSuffix(part, ".idx")
-		part = strings.TrimSuffix(part, ".json")
-		part = strings.TrimSuffix(part, ".gz")
-		// 文件名形如 p001.idx.json.gz，上面的 TrimSuffix 链只剥一层；
-		// 直接按 ".idx." 切最稳。
-		if index := strings.Index(filepath.Base(file), ".idx."); index > 0 {
-			part = filepath.Base(file)[:index]
-		}
+		part := shardPartFromIdxFile(file)
 		streamShardLightFile(file, func(light shardLight) {
 			if light.ID == "" || seen[light.ID] {
 				return
@@ -464,8 +608,86 @@ func (engine *nativeEngine) loadShardIndex(source string) []shardLight {
 		engine.shardCache = nil
 		return nil
 	}
-	engine.shardCache = &shardIndexCache{source: source, entries: entries}
-	return entries
+	cache := newShardIndexCache(source, entries)
+	engine.shardCache = cache
+	return cache
+}
+
+// residentShardIndex 只读返回当前驻留且同源的索引对象，不触发载入、不
+// 淘汰别的源（流式搜索用）。
+func (engine *nativeEngine) residentShardIndex(source string) *shardIndexCache {
+	source = canonicalProviderSource(source)
+	engine.shardMu.Lock()
+	defer engine.shardMu.Unlock()
+	if engine.shardCache != nil && engine.shardCache.source == source {
+		return engine.shardCache
+	}
+	return nil
+}
+
+// shardIndexFiles 列出某源全部分片索引文件：真分片优先于 legacy 迁移片，
+// 同组按文件名升序（顺序确定，新旧路径必须一致）。
+func (engine *nativeEngine) shardIndexFiles(source string) []string {
+	dir := engine.shardStoreDir(source)
+	files, err := filepath.Glob(filepath.Join(dir, "*.idx.json.gz"))
+	if err != nil || len(files) == 0 {
+		return nil
+	}
+	sort.Slice(files, func(i, j int) bool {
+		legacyI := strings.HasSuffix(files[i], shardLegacyPart+".idx.json.gz")
+		legacyJ := strings.HasSuffix(files[j], shardLegacyPart+".idx.json.gz")
+		if legacyI != legacyJ {
+			return legacyJ
+		}
+		return files[i] < files[j]
+	})
+	return files
+}
+
+func shardPartFromIdxFile(file string) string {
+	base := filepath.Base(file)
+	if index := strings.Index(base, ".idx."); index > 0 {
+		return base[:index]
+	}
+	return strings.TrimSuffix(base, ".idx.json.gz")
+}
+
+// streamShardIndex 流式扫描某源索引文件而不驻留、不碰 shardCache（搜索用，
+// 多源并发/轮流搜索时不互相顶掉浏览缓存，也不拉高常驻内存）。文件顺序与
+// loadShardIndex 完全一致；只有存在 legacy 迁移片时才建去重表（正常分片
+// 在发布侧已按 id 去重）。
+func (engine *nativeEngine) streamShardIndex(source string, visit func(shardLight)) {
+	files := engine.shardIndexFiles(source)
+	if len(files) == 0 {
+		return
+	}
+	hasLegacy := false
+	for _, file := range files {
+		if shardPartFromIdxFile(file) == shardLegacyPart {
+			hasLegacy = true
+			break
+		}
+	}
+	var seen map[string]bool
+	if hasLegacy {
+		seen = make(map[string]bool, 1024)
+	}
+	for _, file := range files {
+		part := shardPartFromIdxFile(file)
+		streamShardLightFile(file, func(light shardLight) {
+			if light.ID == "" {
+				return
+			}
+			if seen != nil {
+				if seen[light.ID] {
+					return
+				}
+				seen[light.ID] = true
+			}
+			light.Part = part
+			visit(light)
+		})
+	}
 }
 
 func streamShardLightFile(path string, visit func(shardLight)) {
@@ -493,29 +715,22 @@ func streamShardLightFile(path string, visit func(shardLight)) {
 }
 
 // shardLookupDrama 按 id 从分片全量文件流式取一条（简介/分集齐全）。
+// 索引带 Ordinal 时解到目标位置即停，旧索引（Ordinal=0）安全回落全扫。
 func (engine *nativeEngine) shardLookupDrama(id string) (nativeDrama, bool) {
 	source, _, valid := splitProviderDramaID(id)
 	if !valid || !isShardCacheSource(source) {
 		return nativeDrama{}, false
 	}
-	entries := engine.loadShardIndex(source)
-	if len(entries) == 0 {
+	cache := engine.shardIndexFor(source)
+	if cache == nil || len(cache.entries) == 0 {
 		return nativeDrama{}, false
 	}
-	engine.shardMu.Lock()
-	part := ""
-	if engine.shardCache != nil && engine.shardCache.source == source {
-		if engine.shardCache.byID == nil {
-			engine.shardCache.byID = make(map[string]int, len(entries))
-			for index, entry := range entries {
-				engine.shardCache.byID[entry.ID] = index
-			}
-		}
-		if index, found := engine.shardCache.byID[id]; found {
-			part = entries[index].Part
-		}
+	index, found := cache.byID[id]
+	if !found {
+		return nativeDrama{}, false
 	}
-	engine.shardMu.Unlock()
+	entry := cache.entries[index]
+	part := entry.Part
 	if part == "" {
 		return nativeDrama{}, false
 	}
@@ -534,13 +749,20 @@ func (engine *nativeEngine) shardLookupDrama(id string) (nativeDrama, bool) {
 	if token, err := decoder.Token(); err != nil || token != json.Delim('[') {
 		return nativeDrama{}, false
 	}
+	position := int32(0)
 	for decoder.More() {
 		var item nativeDrama
 		if err := decoder.Decode(&item); err != nil {
 			return nativeDrama{}, false
 		}
+		position++
 		if item.ID == id {
 			return migrateNativeDrama(item), true
+		}
+		if entry.Ordinal > 0 && position >= entry.Ordinal {
+			// 已越过索引标注的位置还没见到目标：索引与全量文件不一致，
+			// 继续扫下去也不会命中，直接失败让调用方走在线兜底。
+			return nativeDrama{}, false
 		}
 	}
 	return nativeDrama{}, false
@@ -583,7 +805,10 @@ func (engine *nativeEngine) dropShardPartsExcept(source, keep string) {
 				kept = append(kept, entry)
 			}
 		}
-		engine.shardCache.entries = kept
-		engine.shardCache.byID = nil
+		if len(kept) == 0 {
+			engine.shardCache = nil
+		} else {
+			engine.shardCache = newShardIndexCache(source, kept)
+		}
 	}
 }

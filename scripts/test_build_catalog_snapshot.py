@@ -167,6 +167,76 @@ class CatalogSnapshotBuildTests(unittest.TestCase):
         self.assertIn('重复 id', output)
         self.assertIn('前缀不是本战源', output)
 
+    def test_dedupe_items_merges_same_title_and_play_across_ids(self):
+        """同一部片不同 id（标题+播放地址相同）合并为一条，并把分类名并入 tags。"""
+        items = [
+            {
+                'id': 'shayu:101',
+                'title': '我的老板是女帝',
+                'category': '中文字幕',
+                'playUrl': '第1集$https://cdn.example.com/101/1.m3u8?token=a',
+                'cover': 'https://img.example.com/101.jpg',
+            },
+            {
+                'id': 'shayu:202',
+                'title': ' 我的老板是女帝 ',
+                'category': '都市爽文',
+                'playUrl': '第1集$https://cdn.example.com/101/1.m3u8?token=b',
+            },
+            {
+                'id': 'shayu:303',
+                'title': '另一部',
+                'category': '中文字幕',
+                'playUrl': '第1集$https://cdn.example.com/303/1.m3u8',
+            },
+        ]
+        buffer = io.StringIO()
+        with contextlib.redirect_stderr(buffer):
+            kept = dedupe_items('shayu', items)
+        self.assertEqual([item['id'] for item in kept], ['shayu:101', 'shayu:303'])
+        self.assertEqual(kept[0]['category'], '中文字幕')
+        self.assertEqual(kept[0]['tags'], ['都市爽文'])
+        self.assertIn('同片不同 id', buffer.getvalue())
+
+    def test_dedupe_items_keeps_same_title_with_different_play(self):
+        """同名但播放地址不同（不同版本/不同片）必须都保留，不能误杀。"""
+        items = [
+            {
+                'id': 'shayu:1',
+                'title': '同名短剧',
+                'category': '中文字幕',
+                'playUrl': '第1集$https://cdn.example.com/a/1.m3u8',
+            },
+            {
+                'id': 'shayu:2',
+                'title': '同名短剧',
+                'category': '中文字幕',
+                'playUrl': '第1集$https://cdn.example.com/b/1.m3u8',
+            },
+        ]
+        kept = dedupe_items('shayu', items)
+        self.assertEqual([item['id'] for item in kept], ['shayu:1', 'shayu:2'])
+        self.assertNotIn('tags', kept[0])
+
+    def test_dedupe_items_business_key_is_idempotent(self):
+        items = [
+            {
+                'id': 'shayu:1',
+                'title': '剧名',
+                'category': '分类A',
+                'playUrl': '第1集$https://cdn.example.com/x/1.m3u8',
+            },
+            {
+                'id': 'shayu:2',
+                'title': '剧名',
+                'category': '分类B',
+                'playUrl': '第1集$https://cdn.example.com/x/1.m3u8',
+            },
+        ]
+        once = dedupe_items('shayu', items)
+        twice = dedupe_items('shayu', once)
+        self.assertEqual(once, twice)
+
     def test_unchanged_content_keeps_generated_at(self):
         """内容没变时不许换 generatedAt —— 客户端靠它判断要不要重新下载。"""
         with tempfile.TemporaryDirectory() as temporary:

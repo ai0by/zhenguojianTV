@@ -1951,6 +1951,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         force: force,
         cacheOnly: cacheOnly,
         onCached: (result) => accept(result, cached: true),
+        onProgress: group.sources.length > 1
+            ? (result) => accept(result, cached: true)
+            : null,
       );
       accept(result, cached: cacheOnly);
       if (!cacheOnly && generation == _generation) _maybeAutoContinue();

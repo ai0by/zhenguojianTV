@@ -65,6 +65,13 @@ const onlineFilterSources = {
   'giri',
 };
 
+/// 大库分片站源（原生 shard-store 单槽驻留索引）。多选加载时这几个源必须
+/// 串行：并发请求会让单槽索引互相顶掉、反复从磁盘重建，首屏抖动。
+const _shardCacheSources = {'senlin', 'taohua', 'shayu', 'zy155', 'naixx'};
+
+bool _serialSources(Iterable<String> ids) =>
+    ids.any(_shardCacheSources.contains);
+
 class CatalogBrowser {
   CatalogBrowser(this.repository);
   final AppRepository repository;
@@ -175,7 +182,12 @@ class CatalogBrowser {
     if (updates.isNotEmpty) _revision++;
   }
 
-  Future<void> _each<T>(List<T> entries, Future<void> Function(T) visit) async {
+  Future<void> _each<T>(
+    List<T> entries,
+    Future<void> Function(T) visit, {
+    bool serial = false,
+  }) async {
+    if (entries.isEmpty) return;
     var index = 0;
     Future<void> worker() async {
       while (index < entries.length) {
@@ -184,7 +196,8 @@ class CatalogBrowser {
       }
     }
 
-    await Future.wait(List.generate(min(2, entries.length), (_) => worker()));
+    final workers = serial ? 1 : min(2, entries.length);
+    await Future.wait(List.generate(workers, (_) => worker()));
   }
 
   Future<String?> loadCategories(
@@ -194,38 +207,42 @@ class CatalogBrowser {
     void Function()? onCached,
   }) async {
     final failures = <String>[];
-    await _each(group.sources, (source) async {
-      try {
-        // 0.9.3：本地剧库已经有这个站源的数据时不再重复 `cached`。
-        // 首屏 `_load(useCache: true)` 刚拿过同一份整桶缓存，这里再取一次
-        // 等于同样的整桶克隆 + 跨 isolate 调用白做一遍。
-        if (_library[source.id]?.isNotEmpty != true) {
-          final cached = await repository.cached(source.id);
-          _remember(source.id, cached.items);
+    await _each(
+      group.sources,
+      (source) async {
+        try {
+          // 0.9.3：本地剧库已经有这个站源的数据时不再重复 `cached`。
+          // 首屏 `_load(useCache: true)` 刚拿过同一份整桶缓存，这里再取一次
+          // 等于同样的整桶克隆 + 跨 isolate 调用白做一遍。
+          if (_library[source.id]?.isNotEmpty != true) {
+            final cached = await repository.cached(source.id);
+            _remember(source.id, cached.items);
+          }
+        } catch (_) {}
+        // 缓存先行：整桶缓存进库后立刻通知建舞台，不等菜单网络回来。
+        onCached?.call();
+        if (cacheOnly) return;
+        try {
+          final menu = await repository.categories(source.id, force: force);
+          _menus[source.id] = menu;
+          _revision++;
+        } catch (_) {
+          // 菜单拉失败但本地剧库有分类可兜底建卡时不报错断首页；
+          // _buildChoices 会为该源生成 local: 分类，舞台照常建。
+          _revision++;
+          final hasLocalFallback =
+              (_library[source.id]?.values ?? const <Drama>[]).any(
+                (item) =>
+                    item.category.trim().isNotEmpty &&
+                    item.category.trim() != '未分类',
+              );
+          if (!hasLocalFallback && _menus[source.id] == null) {
+            failures.add(source.groupName);
+          }
         }
-      } catch (_) {}
-      // 缓存先行：整桶缓存进库后立刻通知建舞台，不等菜单网络回来。
-      onCached?.call();
-      if (cacheOnly) return;
-      try {
-        final menu = await repository.categories(source.id, force: force);
-        _menus[source.id] = menu;
-        _revision++;
-      } catch (_) {
-        // 菜单拉失败但本地剧库有分类可兜底建卡时不报错断首页；
-        // _buildChoices 会为该源生成 local: 分类，舞台照常建。
-        _revision++;
-        final hasLocalFallback =
-            (_library[source.id]?.values ?? const <Drama>[]).any(
-              (item) =>
-                  item.category.trim().isNotEmpty &&
-                  item.category.trim() != '未分类',
-            );
-        if (!hasLocalFallback && _menus[source.id] == null) {
-          failures.add(source.groupName);
-        }
-      }
-    });
+      },
+      serial: _serialSources(group.sources.map((source) => source.id)),
+    );
     return failures.isEmpty ? null : '部分分类暂未加载，点击重试';
   }
 
@@ -400,6 +417,7 @@ class CatalogBrowser {
     bool useCache = false,
     bool cacheOnly = false,
     void Function(CatalogPage)? onCached,
+    void Function(CatalogPage)? onProgress,
   }) async {
     if (cacheOnly && (more || force || query.trim().isNotEmpty)) {
       throw AppFailure('缓存读取不能同时请求搜索或续页');
@@ -427,6 +445,7 @@ class CatalogBrowser {
     final generation = ++session.generation;
     final failures = <String, String>{};
     final sourceOrder = requests.keys.toList();
+    final serial = _serialSources(sourceOrder);
     for (final source in sourceOrder) {
       session.entries.putIfAbsent(source, _CatalogEntry.new);
     }
@@ -503,7 +522,7 @@ class CatalogBrowser {
         } catch (error) {
           if (cacheOnly) failures[source] = error.toString();
         }
-      });
+      }, serial: serial);
       if (generation != session.generation) return snapshot();
       final cached = snapshot();
       if (cached.items.isNotEmpty) onCached?.call(cached);
@@ -564,7 +583,14 @@ class CatalogBrowser {
         entry.fresh = false;
         failures[source] = error.toString();
       }
-    });
+      // 多源动态出结果：每完成一个站源就把当前聚合快照推给界面，
+      // 配合大源串行加载，用户先看到已返回站源的结果而不是干等全部。
+      if (onProgress != null &&
+          sourceOrder.length > 1 &&
+          generation == session.generation) {
+        onProgress(snapshot());
+      }
+    }, serial: serial);
     final result = snapshot();
     if (result.items.isEmpty && failures.isNotEmpty) {
       throw AppFailure(result.warning);

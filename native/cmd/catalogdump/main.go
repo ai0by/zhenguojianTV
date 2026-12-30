@@ -13,6 +13,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -159,8 +160,8 @@ func main() {
 		}
 		if truncated {
 			fmt.Fprintf(os.Stderr,
-				"[warn] %s: 翻到第 %d 页上限还没到底（已抓 %d 条），快照不完整 —— 把 -pages 调大\n",
-				source, sourcePages, len(items))
+				"[warn] %s: 已抓 %d 条但有翻页/分类未完整（原因见上方 [warn]），快照不完整 —— 把 -pages 调大\n",
+				source, len(items))
 			truncatedSources = append(truncatedSources, source)
 		}
 		// Giri 目录行不带播放地址，快照分集只能采集时回查详情补齐；
@@ -240,16 +241,24 @@ var bigCatalogSources = map[string]bool{
 }
 
 // effectivePages 大库源全量采集时自动放宽翻页上限：CI 全量传
-// -pages 2000（或本地默认 6）对三源都不够（鲨鱼主排序就要 2965 页），
-// 撞上限只会产出 truncated 快照被下游沿用旧的。pages 恰为默认值
-// 6/2000 且开分类枚举（全量口径）时放宽到 4000，覆盖三源估算并留
-// 增长余量；显式传其它值（如手动 -pages 100 试抓）尊重原值，
-// 增量（不开分类枚举）不放宽。truncated 标记逻辑照旧。
+// -pages 2000（或本地默认 6）对大库源都不够（2026-12-29 实测五源全部
+// 撞到 4000 页仍未到底，已抓 16~30 万条）。pages 恰为默认值 6/2000 且
+// 开分类枚举（全量口径）时放宽到 10000 页，覆盖增长余量；显式传其它值
+// （如手动 -pages 100 试抓）尊重原值，增量（不开分类枚举）不放宽。
 func effectivePages(source string, pages int, enumerateCategories bool) int {
 	if enumerateCategories && bigCatalogSources[source] && (pages == 6 || pages == 2000) {
-		return 4000
+		return 10000
 	}
 	return pages
+}
+
+// errEmptyCategory 表示分类（或主排序）第 1 页就没有任何条目：空父分类、
+// 空站属于正常情况，不采集、不置 truncated、不告警。
+var errEmptyCategory = errors.New("空分类")
+
+// isEmptyCategoryError 识别站源对空分类返回的「站源暂未返回剧集」错误。
+func isEmptyCategoryError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "站源暂未返回剧集")
 }
 
 // catalogCollector 是主排序与并发分类枚举共享的去重收集器：
@@ -298,11 +307,13 @@ func dumpSourceWith(fetch catalogFetcher, listCategories func(string) ([]string,
 	// 第一阶段：主排序（不带 category）串行翻完，先拿到全站最新序的
 	// 主体，分类枚举只补主排序流量上限之外的部分。
 	more, err := dumpCatalogPagesCollector(fetch, source, "", pages, collector)
-	if err != nil {
+	if err != nil && !errors.Is(err, errEmptyCategory) {
 		return nil, false, err
 	}
-	if more {
+	if err == nil && more {
 		truncated = true
+		fmt.Fprintf(os.Stderr, "[warn] %s: 主排序翻到第 %d 页上限还没到底（已抓 %d 条）\n",
+			source, pages, collector.count())
 	}
 
 	// 增量模式到此为止：它要的是"最新几部剧"，主排序前几页就是全部新剧；
@@ -341,6 +352,11 @@ func dumpSourceWith(fetch catalogFetcher, listCategories func(string) ([]string,
 			for category := range jobs {
 				more, err := dumpCatalogPagesCollector(fetch, source, category, pages, collector)
 				if err == nil && !more {
+					continue
+				}
+				// 空分类（第 1 页就没有条目 / 站源回「暂未返回剧集」）属于
+				// 正常情况：跳过、不告警、不置 truncated。
+				if errors.Is(err, errEmptyCategory) {
 					continue
 				}
 				// 单个分类失败/撞上限不毁掉整站：主排序结果已拿到，
@@ -467,6 +483,10 @@ func dumpCatalogPagesCollector(fetch catalogFetcher, source, category string, pa
 	for page := 1; page <= pages; page++ {
 		result, err := fetchCatalogPageWithRetry(fetch, source, category, page)
 		if err != nil {
+			// 第 1 页就空/站源回「暂未返回剧集」= 空分类，不算失败。
+			if page == 1 && isEmptyCategoryError(err) {
+				return false, errEmptyCategory
+			}
 			// **翻到一半失败必须当成失败**（0.8.20）。
 			//
 			// 原先只要抓到过一页就把已有条目当成功返回，于是「第 1 页成功、
@@ -478,6 +498,10 @@ func dumpCatalogPagesCollector(fetch catalogFetcher, source, category string, pa
 					"%s第 %d 页失败（已抓到 %d 条，视为不完整）：%w", catalogScope(category), page, collector.count(), err)
 			}
 			return true, err
+		}
+		// 第 1 页就是空列表：空分类，直接跳过（有数据的单页分类照常收集）。
+		if page == 1 && len(result.Items) == 0 {
+			return false, errEmptyCategory
 		}
 		pageIDs := map[string]bool{}
 		for _, item := range result.Items {

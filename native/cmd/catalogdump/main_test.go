@@ -175,11 +175,12 @@ func TestCatalogPagePaceOnlyFor51(t *testing.T) {
 }
 
 func TestEffectivePagesBigSources(t *testing.T) {
-	// 大库三源全量（开分类枚举）+ pages 为默认值 6/2000 ⇒ 放宽 4000。
+	// 大库五源全量（开分类枚举）+ pages 为默认值 6/2000 ⇒ 放宽 10000
+	// （2026-12-29 实测五源全部撞 4000 页未到底）。
 	for _, source := range []string{"senlin", "taohua", "shayu", "zy155", "naixx"} {
-		if effectivePages(source, 6, true) != 4000 ||
-			effectivePages(source, 2000, true) != 4000 {
-			t.Fatalf("%s 全量应放宽到 4000 页", source)
+		if effectivePages(source, 6, true) != 10000 ||
+			effectivePages(source, 2000, true) != 10000 {
+			t.Fatalf("%s 全量应放宽到 10000 页", source)
 		}
 		// 增量不开分类枚举不放宽；显式传其它值尊重原值。
 		if effectivePages(source, 6, false) != 6 ||
@@ -191,6 +192,36 @@ func TestEffectivePagesBigSources(t *testing.T) {
 	if effectivePages("modu", 2000, true) != 2000 ||
 		effectivePages("hongguo", 6, true) != 6 {
 		t.Fatal("非大库源不应放宽")
+	}
+}
+
+func TestDumpSourceSkipsEmptyCategories(t *testing.T) {
+	// 空分类（第 1 页空列表，或站源回「暂未返回剧集」）不采集、不置 truncated；
+	// 有数据的分类照常收集。
+	fetch := func(source, category string, page int) (catalogPage, error) {
+		switch category {
+		case "":
+			return pageOf(false, "main"), nil
+		case "empty-list":
+			return catalogPage{Items: nil, HasMore: false, Page: 1}, nil
+		case "no-episode":
+			return catalogPage{}, fmt.Errorf("站源暂未返回剧集，请稍后刷新")
+		default:
+			return pageOf(false, "cat-"+category), nil
+		}
+	}
+	categories := func(string) ([]string, error) {
+		return []string{"empty-list", "no-episode", "good"}, nil
+	}
+	items, truncated, err := dumpSourceWith(fetch, categories, "shayu", 3, true, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if truncated {
+		t.Fatal("空分类不应置 truncated")
+	}
+	if len(items) != 2 {
+		t.Fatalf("应只保留主排序+有数据分类 2 条，实际 %d", len(items))
 	}
 }
 

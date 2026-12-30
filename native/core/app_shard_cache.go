@@ -100,7 +100,10 @@ func (engine *nativeEngine) shardViewFor(source string) *shardView {
 	engine.mu.Lock()
 	overlayItems := append([]nativeDrama{}, engine.catalogs[source]...)
 	engine.mu.Unlock()
-	entries := engine.loadShardIndex(source)
+	var entries []shardLight
+	if cache := engine.shardIndexFor(source); cache != nil {
+		entries = cache.entries
+	}
 	if len(entries) == 0 && len(overlayItems) == 0 {
 		return nil
 	}
@@ -116,21 +119,10 @@ func (engine *nativeEngine) shardViewFor(source string) *shardView {
 	return view
 }
 
-// localShardCatalog 从轻量索引按分类/时间/年份/完结/搜索过滤分页。
-// 返回 ok=false 表示本地无可用数据，调用方回落在线。搜索匹配标题/
-// 分类/标签（简介已剥离不驻留，在线搜索仍可命中简介）。
-func (engine *nativeEngine) localShardCatalog(source, category, query, sortName string, page int) (nativeCatalogResult, bool) {
-	source = canonicalProviderSource(source)
-	engine.mu.Lock()
-	categories := append([]nativeCategory{}, engine.categoryOptions[source]...)
-	engine.mu.Unlock()
-	view := engine.shardViewFor(source)
-	if view == nil {
-		return nativeCatalogResult{}, false
-	}
-	categoryName := ""
-	var hours, year int
-	isend := -1
+// shardParseCategoryFilter 把目录分类编码（分类 ID / local:名 / h:y:e: 复合
+// 筛选）解析成分类名与筛选值，口径与原实现一致。
+func shardParseCategoryFilter(category string, categories []nativeCategory) (categoryName string, hours, year, isend int) {
+	isend = -1
 	for _, segment := range strings.Split(category, "+") {
 		switch {
 		case strings.HasPrefix(segment, "h:"):
@@ -151,24 +143,97 @@ func (engine *nativeEngine) localShardCatalog(source, category, query, sortName 
 		}
 	}
 	// local: 前缀是本地兜底菜单的分类名编码。
-	categoryName = strings.TrimPrefix(categoryName, "local:")
+	categoryName = strings.TrimSpace(strings.TrimPrefix(categoryName, "local:"))
+	return
+}
+
+func shardPageResult(view *shardView, indices []int32, page int, localSearch bool) nativeCatalogResult {
+	const pageSize = 60
+	page = max(1, page)
+	start := (page - 1) * pageSize
+	result := nativeCatalogResult{
+		Items: []nativeDrama{}, Total: len(indices), Page: page,
+		LocalSearch: localSearch, Fresh: true,
+	}
+	if start >= len(indices) {
+		return result
+	}
+	end := min(start+pageSize, len(indices))
+	result.Items = make([]nativeDrama, 0, end-start)
+	for _, index := range indices[start:end] {
+		result.Items = append(result.Items, view.at(index).drama(view.source))
+	}
+	result.HasMore = end < len(indices)
+	return result
+}
+
+// localShardCatalog 从轻量索引按分类/时间/年份/完结/搜索过滤分页。
+// 返回 ok=false 表示本地无可用数据，调用方回落在线。
+//
+// 2026-12-30 索引优化：
+//   - 分类/年份/时间/完结筛选走内存二级下标（分类名 + tags 多分类归属），
+//     不再每次全量扫描 20~30 万条；
+//   - 无筛选的浏览按懒构建的排序下标直接合并输出，分页不再重复整表排序；
+//   - 搜索走独立流式扫描（未驻留时只读 .idx.json.gz，不顶掉浏览缓存），
+//     本地有分片数据时以本地为准，搜不到就返回空、不回落在线拖慢多源搜索。
+func (engine *nativeEngine) localShardCatalog(source, category, query, sortName string, page int) (nativeCatalogResult, bool) {
+	source = canonicalProviderSource(source)
+	engine.mu.Lock()
+	categories := append([]nativeCategory{}, engine.categoryOptions[source]...)
+	overlayItems := append([]nativeDrama{}, engine.catalogs[source]...)
+	engine.mu.Unlock()
+	categoryName, hours, year, isend := shardParseCategoryFilter(category, categories)
 	cutoff := ""
 	if hours > 0 {
 		cutoff = time.Now().Add(-time.Duration(hours) * time.Hour).
 			Format("2006-01-02 15:04:05")
 	}
 	words := strings.Fields(strings.ToLower(query))
-	overlayIDs := make(map[string]bool, len(view.overlay))
-	for _, item := range view.overlay {
-		overlayIDs[item.ID] = true
+	if len(words) > 0 {
+		return engine.localShardSearch(source, categoryName, year, cutoff, isend, words, sortName, page, overlayItems)
 	}
-	filtered := make([]int32, 0, 1024)
-	for index := 0; index < view.len(); index++ {
-		item := view.at(int32(index))
-		if index >= len(view.overlay) && overlayIDs[item.ID] {
+	cache := engine.shardIndexFor(source)
+	var entries []shardLight
+	if cache != nil {
+		entries = cache.entries
+	}
+	if cache == nil && len(overlayItems) == 0 {
+		return nativeCatalogResult{}, false
+	}
+	overlay := make([]shardLight, 0, len(overlayItems))
+	overlayIDs := make(map[string]bool, len(overlayItems))
+	for _, item := range overlayItems {
+		if item.ID == "" || overlayIDs[item.ID] {
 			continue
 		}
-		if categoryName != "" && item.Category != categoryName {
+		overlayIDs[item.ID] = true
+		overlay = append(overlay, shardLightFromDrama(item, ""))
+	}
+	view := &shardView{source: source, overlay: overlay, entries: entries}
+	if year == 0 && cutoff == "" && isend < 0 {
+		return engine.shardCatalogOrdered(view, cache, categoryName, overlayIDs, sortName, page)
+	}
+	candidates := make([]int32, 0, 1024)
+	for index := range overlay {
+		if shardLightInCategory(&overlay[index], categoryName) {
+			candidates = append(candidates, int32(index))
+		}
+	}
+	if cache != nil {
+		if categoryName == "" {
+			for index := range entries {
+				candidates = append(candidates, int32(len(overlay)+index))
+			}
+		} else {
+			for _, index := range cache.byCategory[categoryName] {
+				candidates = append(candidates, int32(len(overlay))+index)
+			}
+		}
+	}
+	filtered := candidates[:0]
+	for _, index := range candidates {
+		item := view.at(index)
+		if int(index) >= len(overlay) && overlayIDs[item.ID] {
 			continue
 		}
 		if year > 0 && !strings.HasPrefix(item.OnlineDate, strconv.Itoa(year)) {
@@ -183,57 +248,175 @@ func (engine *nativeEngine) localShardCatalog(source, category, query, sortName 
 		if isend == 0 && item.ReleaseStatus == "finished" {
 			continue
 		}
-		if len(words) > 0 {
-			text := strings.ToLower(item.Title + " " + item.Category + " " +
-				strings.ReplaceAll(item.Tags, "\x1f", " "))
-			match := true
-			for _, word := range words {
-				if !strings.Contains(text, word) {
-					match = false
-					break
-				}
-			}
-			if !match {
-				continue
-			}
-		}
-		filtered = append(filtered, int32(index))
+		filtered = append(filtered, index)
 	}
 	if len(filtered) == 0 {
 		return nativeCatalogResult{}, false
 	}
-	switch sortName {
-	case "views", "heat":
-		sort.SliceStable(filtered, func(i, j int) bool {
-			return view.at(filtered[i]).Views > view.at(filtered[j]).Views
+	key := shardSortKey(sortName)
+	sort.SliceStable(filtered, func(i, j int) bool {
+		return shardSortLess(*view.at(filtered[i]), *view.at(filtered[j]), key)
+	})
+	return shardPageResult(view, filtered, page, false), true
+}
+
+// shardCatalogOrdered 无筛选浏览：overlay（≤2000，现排）与 entries 的懒
+// 排序下标做稳定归并，同键 overlay 在前、entries 按下标升序，与旧实现
+// 对合并列表做一次 sort.SliceStable 的结果逐条一致；分页只扫到页尾。
+func (engine *nativeEngine) shardCatalogOrdered(view *shardView, cache *shardIndexCache, categoryName string, overlayIDs map[string]bool, sortName string, page int) (nativeCatalogResult, bool) {
+	key := shardSortKey(sortName)
+	overlayIdx := make([]int32, 0, len(view.overlay))
+	for index := range view.overlay {
+		if shardLightInCategory(&view.overlay[index], categoryName) {
+			overlayIdx = append(overlayIdx, int32(index))
+		}
+	}
+	sort.SliceStable(overlayIdx, func(i, j int) bool {
+		return shardSortLess(view.overlay[overlayIdx[i]], view.overlay[overlayIdx[j]], key)
+	})
+	var entryOrder []int32
+	if cache != nil {
+		if categoryName == "" {
+			entryOrder = cache.sortedOrder(key)
+		} else {
+			entryOrder = cache.categoryOrder(key, categoryName)
+		}
+	}
+	const pageSize = 60
+	page = max(1, page)
+	start := (page - 1) * pageSize
+	total := 0
+	items := make([]nativeDrama, 0, pageSize)
+	take := func(light *shardLight) {
+		if total >= start && len(items) < pageSize {
+			items = append(items, light.drama(view.source))
+		}
+		total++
+	}
+	overlayCursor, entryCursor := 0, 0
+	for overlayCursor < len(overlayIdx) || entryCursor < len(entryOrder) {
+		if overlayCursor >= len(overlayIdx) {
+			entry := &view.entries[entryOrder[entryCursor]]
+			entryCursor++
+			if overlayIDs[entry.ID] {
+				continue
+			}
+			take(entry)
+			continue
+		}
+		if entryCursor >= len(entryOrder) {
+			take(&view.overlay[overlayIdx[overlayCursor]])
+			overlayCursor++
+			continue
+		}
+		overlayLight := &view.overlay[overlayIdx[overlayCursor]]
+		entry := &view.entries[entryOrder[entryCursor]]
+		if shardSortLess(*entry, *overlayLight, key) {
+			entryCursor++
+			if overlayIDs[entry.ID] {
+				continue
+			}
+			take(entry)
+			continue
+		}
+		overlayCursor++
+		take(overlayLight)
+	}
+	if total == 0 {
+		return nativeCatalogResult{}, false
+	}
+	return nativeCatalogResult{
+		Items: items, Total: total, Page: page,
+		HasMore: start+len(items) < total, Fresh: true,
+	}, true
+}
+
+// localShardSearch 搜索匹配标题/分类/标签（简介已剥离不驻留，在线搜索仍可
+// 命中简介）。索引已驻留时直接扫内存；未驻留时流式扫磁盘索引文件，不
+// 安装 shardCache（多源轮流搜索不互相顶掉浏览缓存）。
+func (engine *nativeEngine) localShardSearch(source, categoryName string, year int, cutoff string, isend int, words []string, sortName string, page int, overlayItems []nativeDrama) (nativeCatalogResult, bool) {
+	cache := engine.residentShardIndex(source)
+	overlay := make([]shardLight, 0, len(overlayItems))
+	overlayIDs := make(map[string]bool, len(overlayItems))
+	for _, item := range overlayItems {
+		if item.ID == "" || overlayIDs[item.ID] {
+			continue
+		}
+		overlayIDs[item.ID] = true
+		overlay = append(overlay, shardLightFromDrama(item, ""))
+	}
+	if cache == nil && len(overlay) == 0 && len(engine.shardIndexFiles(source)) == 0 {
+		return nativeCatalogResult{}, false
+	}
+	matches := make([]shardLight, 0, 64)
+	consider := func(light shardLight) {
+		if light.ID == "" {
+			return
+		}
+		if categoryName != "" && !shardLightInCategory(&light, categoryName) {
+			return
+		}
+		if year > 0 && !strings.HasPrefix(light.OnlineDate, strconv.Itoa(year)) {
+			return
+		}
+		if cutoff != "" && (light.OnlineDate == "" || light.OnlineDate < cutoff) {
+			return
+		}
+		if isend == 1 && light.ReleaseStatus != "finished" {
+			return
+		}
+		if isend == 0 && light.ReleaseStatus == "finished" {
+			return
+		}
+		text := strings.ToLower(light.Title + " " + light.Category + " " +
+			strings.ReplaceAll(light.Tags, "\x1f", " "))
+		for _, word := range words {
+			if !strings.Contains(text, word) {
+				return
+			}
+		}
+		matches = append(matches, light)
+	}
+	for _, light := range overlay {
+		consider(light)
+	}
+	if cache != nil {
+		for index := range cache.entries {
+			light := cache.entries[index]
+			if overlayIDs[light.ID] {
+				continue
+			}
+			consider(light)
+		}
+	} else {
+		engine.streamShardIndex(source, func(light shardLight) {
+			if overlayIDs[light.ID] {
+				return
+			}
+			consider(light)
 		})
-	case "score":
-		sort.SliceStable(filtered, func(i, j int) bool {
-			return view.at(filtered[i]).Score > view.at(filtered[j]).Score
-		})
-	case "name":
-		sort.SliceStable(filtered, func(i, j int) bool {
-			return view.at(filtered[i]).Title < view.at(filtered[j]).Title
-		})
-	default:
-		sort.SliceStable(filtered, func(i, j int) bool {
-			return view.at(filtered[i]).OnlineDate > view.at(filtered[j]).OnlineDate
+	}
+	key := shardSortKey(sortName)
+	if len(matches) > 1 {
+		sort.SliceStable(matches, func(i, j int) bool {
+			return shardSortLess(matches[i], matches[j], key)
 		})
 	}
 	const pageSize = 60
 	page = max(1, page)
 	start := (page - 1) * pageSize
-	if start >= len(filtered) {
-		return nativeCatalogResult{Items: []nativeDrama{}, Page: page}, true
+	result := nativeCatalogResult{
+		Items: []nativeDrama{}, Total: len(matches), Page: page,
+		LocalSearch: true, Fresh: true,
 	}
-	end := min(start+pageSize, len(filtered))
-	items := make([]nativeDrama, 0, end-start)
-	for _, index := range filtered[start:end] {
-		items = append(items, view.at(index).drama(source))
+	if start >= len(matches) {
+		return result, true
 	}
-	return nativeCatalogResult{
-		Items: items, Total: len(filtered), Page: page,
-		HasMore: end < len(filtered), Fresh: true,
-		LocalSearch: query != "",
-	}, true
+	end := min(start+pageSize, len(matches))
+	result.Items = make([]nativeDrama, 0, end-start)
+	for _, light := range matches[start:end] {
+		result.Items = append(result.Items, light.drama(source))
+	}
+	result.HasMore = end < len(matches)
+	return result, true
 }

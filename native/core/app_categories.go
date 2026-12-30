@@ -147,10 +147,12 @@ func validNativeCategory(source, category string) bool {
 func (engine *nativeEngine) localLibraryCategories(source string) []nativeCategory {
 	counts := map[string]int{}
 	if isShardCacheSource(source) {
-		for _, entry := range engine.loadShardIndex(source) {
-			name := strings.TrimSpace(entry.Category)
-			if name != "" && name != "未分类" {
-				counts[name]++
+		// 二级下标自带分类计数（分类名 + tags 归属），不用再逐条扫索引。
+		if cache := engine.shardIndexFor(source); cache != nil {
+			for name, count := range cache.categoryCounts {
+				if name != "" && name != "未分类" {
+					counts[name] += count
+				}
 			}
 		}
 	}
@@ -193,6 +195,57 @@ func (engine *nativeEngine) localLibraryCategories(source string) []nativeCatego
 
 func (engine *nativeEngine) nativeCategories(ctx context.Context, source string, force bool) ([]nativeCategory, error) {
 	return engine.nativeCategoriesFull(ctx, source, force, false)
+}
+
+// filterCategoriesWithLocalData 只保留本地分片索引里有数据的分类名（空分类
+// 不缓存、不进菜单）。没有本地索引时原样返回；过滤后一个不剩也原样返回，
+// 宁可多给菜单也不让菜单变空。
+func (engine *nativeEngine) filterCategoriesWithLocalData(source string, categories []nativeCategory) []nativeCategory {
+	cache := engine.shardIndexFor(source)
+	if cache == nil || len(cache.categoryCounts) == 0 {
+		return categories
+	}
+	filtered := make([]nativeCategory, 0, len(categories))
+	for _, category := range categories {
+		if cache.categoryCounts[strings.TrimSpace(category.Name)] > 0 {
+			filtered = append(filtered, category)
+		}
+	}
+	if len(filtered) == 0 {
+		return categories
+	}
+	return filtered
+}
+
+// filterMenuCategoriesWithLocalData 过滤整份菜单（保留全部/时间筛选/本地兜底项）。
+func (engine *nativeEngine) filterMenuCategoriesWithLocalData(source string, categories []nativeCategory) []nativeCategory {
+	cache := engine.shardIndexFor(source)
+	if cache == nil || len(cache.categoryCounts) == 0 {
+		return categories
+	}
+	isAuxiliary := func(id string) bool {
+		return id == "" || strings.HasPrefix(id, "local:") ||
+			strings.HasPrefix(id, "h:") || strings.HasPrefix(id, "y:") ||
+			strings.HasPrefix(id, "e:")
+	}
+	filtered := make([]nativeCategory, 0, len(categories))
+	hasSiteCategory := false
+	for _, category := range categories {
+		if isAuxiliary(category.ID) {
+			filtered = append(filtered, category)
+			continue
+		}
+		if cache.categoryCounts[strings.TrimSpace(category.Name)] > 0 {
+			filtered = append(filtered, category)
+			hasSiteCategory = true
+		}
+	}
+	// 过滤后没有任何站方分类时退回原菜单：可能只是本地索引还没下载/分类名
+	// 对不上，不能把菜单清空成只剩「全部」。
+	if !hasSiteCategory {
+		return categories
+	}
+	return filtered
 }
 
 // nativeCategoriesFull 是 nativeCategories 的完整版，多一个 allCategories 开关。
@@ -263,7 +316,7 @@ func (engine *nativeEngine) nativeCategoriesFull(ctx context.Context, source str
 		staleMenu := engine.categoryStale[source]
 		engine.mu.Unlock()
 		if !force && !allCategories && !staleMenu && len(cachedMenu) > 1 {
-			return cachedMenu, nil
+			return engine.filterMenuCategoriesWithLocalData(source, cachedMenu), nil
 		}
 		if profile.timeFilter && !allCategories {
 			// 时间分类是各分类的子集，采集枚举时跳过，避免重复翻页。
@@ -281,12 +334,17 @@ func (engine *nativeEngine) nativeCategoriesFull(ctx context.Context, source str
 			// 并本地筛选）→ 只有全部+时间分类。舞台先建起来，
 			// 菜单下次进入再重试拉取。
 			if len(cachedMenu) > 1 {
-				return cachedMenu, nil
+				return engine.filterMenuCategoriesWithLocalData(source, cachedMenu), nil
 			}
 			if local := engine.localLibraryCategories(source); len(local) > 0 {
 				return append(all, local...), nil
 			}
 			return all, nil
+		}
+		// 空分类不缓存分类名：UI 菜单只保留本地分片里有数据的分类；
+		// 全量枚举（采集）必须拿完整分类表，不过滤。
+		if fetchErr == nil && !allCategories {
+			categories = engine.filterCategoriesWithLocalData(source, categories)
 		}
 		all = append(all, categories...)
 		// 全量枚举（采集）不覆盖 UI 分类缓存：那份不含时间筛选子项。
