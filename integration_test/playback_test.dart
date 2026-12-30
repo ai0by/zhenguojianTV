@@ -32,8 +32,12 @@ class DeviceFixtureRepository extends AppRepository {
   @override
   Future<void> initialize() => native.initialize();
   @override
-  Future<CatalogPage> cached(String source, {String category = '', String sort = ''}) async =>
-      CatalogPage([]);
+  Future<CatalogPage> cached(
+    String source, {
+    String category = '',
+    String sort = '',
+    int page = 1,
+  }) async => CatalogPage([]);
   @override
   Future<String> cover(Drama drama, {bool force = false}) =>
       native.cover(drama, force: force);
