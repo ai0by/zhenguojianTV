@@ -1,5 +1,89 @@
 {
-  "version": 2,
-  "algorithm": "aes-256-gcm",
-  "data": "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"
+  "revision": 202612301610,
+  "rules": [
+    {
+      "hostFrom": "thm3u8.com",
+      "hostTo": "thm3u8.org",
+      "kind": "play",
+      "source": "taohua"
+    },
+    {
+      "hostFrom": "thm3u8.vip",
+      "hostTo": "thm3u8.co",
+      "kind": "play",
+      "source": "taohua"
+    },
+    {
+      "hostFrom": "2603.sysl2026.com",
+      "hostTo": "2603.shayuv261209.com",
+      "kind": "play",
+      "source": "shayu"
+    },
+    {
+      "hostFrom": "cdn2.shayubf3.com",
+      "hostTo": "cdn2.shayuv261209.com",
+      "kind": "play",
+      "source": "shayu"
+    },
+    {
+      "hostFrom": "2609.sysl2026.com",
+      "hostTo": "2611.sysl2026.com",
+      "kind": "play",
+      "pathPrefix": "/202611",
+      "source": "shayu"
+    },
+    {
+      "hostFrom": "2609.sysl2026.com",
+      "hostTo": "2610.sysl2026.com",
+      "kind": "play",
+      "pathPrefix": "/202610",
+      "source": "shayu"
+    },
+    {
+      "hostFrom": "sycdn.kd-pic6669.com",
+      "hostTo": "un.shayu260522.top",
+      "kind": "cover",
+      "schemeTo": "http",
+      "source": "shayu"
+    },
+    {
+      "hostFrom": "un.shayu260522.top",
+      "hostTo": "un.shayu260522.top",
+      "kind": "cover",
+      "schemeTo": "http",
+      "source": "shayu"
+    },
+    {
+      "hostFrom": "1028.slp261028.top",
+      "hostTo": "2604.senlin2026.com",
+      "kind": "cover",
+      "source": "senlin"
+    },
+    {
+      "hostFrom": "1111.slp261111.top",
+      "hostTo": "2604.senlin2026.com",
+      "kind": "cover",
+      "source": "senlin"
+    },
+    {
+      "hostFrom": "vod.djqiepian.app",
+      "hostTo": "play.djqiepian.app",
+      "kind": "play",
+      "source": "heitao"
+    },
+    {
+      "hostFrom": "vod.djqiepian.app",
+      "hostTo": "play.djqiepian.app",
+      "kind": "cover",
+      "source": "heitao"
+    },
+    {
+      "hostFrom": "vostrely.com",
+      "hostTo": "bfkjnwevjvnxx.com",
+      "kind": "play",
+      "source": "naixx"
+    }
+  ],
+  "ttlSeconds": 3600,
+  "version": 1
 }

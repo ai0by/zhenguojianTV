@@ -1581,7 +1581,9 @@ def main():
     rules = rewrite_rules()
     rewrite_hosts = {str(r.get(k, "")).lower() for r in rules for k in ("hostFrom", "hostTo")} - {""}
     publish_hosts = {host_of(u) for u in PUBLISH_PAGES.values()}
-    known = pool_hosts | rewrite_hosts | publish_hosts
+    # 地址发布页本身不是接口/真实站，用户确认后不再报候选
+    suppressed_hosts = {"51djhub.com", "ygpdnfqn.cc"}
+    known = pool_hosts | rewrite_hosts | publish_hosts | suppressed_hosts
 
     anomalies, partial, redirects, _results = probe_pool(sources)
     dead_old = compute_dead_old(_results)
