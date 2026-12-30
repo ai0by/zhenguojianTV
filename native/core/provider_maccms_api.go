@@ -544,14 +544,6 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 仍 closed 降池尾。与 config/source_mirrors.json 远程池保持一致。
 		builtins: []string{
 			"https://www.155api.com", "https://155api.com",
-			"https://155zy.com",
-			"https://155zy1.com", "https://155zy2.com", "https://155zy3.com",
-			"https://155zy4.com", "https://155zy5.com", "https://155zy6.com",
-			"https://155zy7.com", "https://155zy8.com", "https://155zy10.com",
-			"https://www.155zy.com", "https://www.155zy1.com", "https://www.155zy2.com",
-			"https://www.155zy3.com", "https://www.155zy4.com", "https://www.155zy5.com",
-			"https://www.155zy6.com", "https://www.155zy7.com", "https://www.155zy8.com",
-			"https://www.155zy10.com",
 		},
 		searchNoType: true, timeFilter: true, yearFilter: true,
 		// 进大库分片快照：ac=detail 目录行带分集地址与简介，
@@ -594,7 +586,6 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 只指向 WAF 观看站、无采集接口，不入池。
 		builtins: []string{
 			"https://www.changzhang.tv", "https://api.changzhang.tv", "https://changzhang.tv",
-			"https://www.changzhang.one", "https://changzhang.one",
 		},
 		detailCatalog: true,
 		timeFilter:    true, yearFilter: true, isendFilter: true,

@@ -32,6 +32,7 @@ const (
 
 var xiangjiaoBaseMirrors = []string{
 	"https://xiangjiaoai.ai",
+	"https://xiangjiao01.com",
 }
 
 type xiangjiaoHTTPError struct {

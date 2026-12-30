@@ -311,11 +311,11 @@ func TestXiangjiaoCatalogRetriesWithGuestTokenOnUnauthorized(t *testing.T) {
 		}
 		switch request.URL.Path {
 		case "/api/theater":
-			if theaterCalls.Add(1) == 1 {
+			theaterCalls.Add(1)
+			// 匿名请求在各条内置线路上都应 401，拿到游客 token 后才放行；
+			// 不依赖内置池当前有几条线路。
+			if request.Header.Get("Authorization") != "Bearer fixture-guest" {
 				return sourceFixtureResponse(request, http.StatusUnauthorized, `{"code":"unauthorized","message":"guest session required"}`), nil
-			}
-			if got := request.Header.Get("Authorization"); got != "Bearer fixture-guest" {
-				t.Errorf("Authorization = %q, want the guest token", got)
 			}
 			return sourceFixtureResponse(request, http.StatusOK, `{"data":{"total":1,"next_cursor":"","items":[{"id":"guest-only","title":"游客可见"}]}}`), nil
 		case "/api/guest-sessions":
@@ -333,8 +333,8 @@ func TestXiangjiaoCatalogRetriesWithGuestTokenOnUnauthorized(t *testing.T) {
 	if len(items) != 1 || items[0].Title != "游客可见" {
 		t.Fatalf("catalog did not recover after the guest session: %#v", items)
 	}
-	if sessionCalls.Load() != 1 || theaterCalls.Load() != 2 {
-		t.Fatalf("expected one guest session and one retry; sessions=%d theater=%d", sessionCalls.Load(), theaterCalls.Load())
+	if sessionCalls.Load() != 1 || theaterCalls.Load() < 2 {
+		t.Fatalf("expected one guest session and at least one retry; sessions=%d theater=%d", sessionCalls.Load(), theaterCalls.Load())
 	}
 }
 

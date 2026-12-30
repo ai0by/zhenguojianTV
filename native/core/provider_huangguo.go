@@ -101,7 +101,6 @@ var (
 		"https://jalnblps.cc",
 		"https://mxxjvcbh.cc",
 		"https://sgnvprls.cc",
-		"https://vu8ps5tv8r.cc",
 		"https://iwgsqufx.cc",
 		"https://lzlukvca.cc",
 		"https://eyeonneb.cc",
