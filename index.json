@@ -1,7 +1,7 @@
 {
   "algorithm": "aes-256-gcm",
-  "digest": "a97356b39944985e6072d36d26281a4ab1e1f94213124e0fe7ce36e607c7ade4",
-  "generatedAt": "2026-12-30T05:31:10Z",
+  "digest": "2c165e1100266881623f2ae287b12bb3870e06351e7be6223686d6e941bbe554",
+  "generatedAt": "2026-12-30T07:43:00Z",
   "sources": {
     "2048ai": {
       "count": 23103,
@@ -132,189 +132,189 @@
       "shard": "catalog-s5"
     },
     "naixx": {
-      "count": 187796,
+      "count": 187757,
       "encoding": "gzip",
       "file": "",
       "parts": [
         {
-          "count": 7666,
+          "count": 4808,
           "encoding": "gzip",
           "file": "sources/naixx/p001.json.enc",
           "id": "p001",
-          "label": "网曝吃瓜",
-          "sha256": "ff1acdeffa9416d769474f3d6353b5119c80cffc0f388419a608886b54a7ef4b",
+          "label": "重口激情",
+          "sha256": "804a27e9ae4a4baf7f66514741528db05e73f0ab2e3d66cab8b9abcf4ad6ba21",
           "shard": "catalog-s7",
-          "size": 582067
+          "size": 449818
         },
         {
-          "count": 7272,
+          "count": 10682,
           "encoding": "gzip",
           "file": "sources/naixx/p002.json.enc",
           "id": "p002",
-          "label": "主播诱惑",
-          "sha256": "773cf1a792ae1fe776d1468b3db6c7d075724e12eb7dd9c8088b74a393400e8e",
-          "shard": "catalog-s7",
-          "size": 543705
+          "label": "日韩无码",
+          "sha256": "015a24fe33090e4d3fb118871e6cb64e83198d530344b8d76ab791c78e75c6e5",
+          "shard": "catalog-s6",
+          "size": 866638
         },
         {
-          "count": 8023,
+          "count": 50560,
           "encoding": "gzip",
           "file": "sources/naixx/p003.json.enc",
           "id": "p003",
-          "label": "探花约炮",
-          "sha256": "37a0b622cc64edf279df746bb77b4adf8f52c784b8f6952917da88bd5df9c81e",
-          "shard": "catalog-s7",
-          "size": 595304
-        },
-        {
-          "count": 9001,
-          "encoding": "gzip",
-          "file": "sources/naixx/p004.json.enc",
-          "id": "p004",
-          "label": "国产自拍",
-          "sha256": "b0ce7564e65176224b954b91cadd26cb2ba24cc7582ab1bbea761ac0feca786b",
-          "shard": "catalog-s7",
-          "size": 640833
-        },
-        {
-          "count": 7778,
-          "encoding": "gzip",
-          "file": "sources/naixx/p005.json.enc",
-          "id": "p005",
-          "label": "偷拍偷窥",
-          "sha256": "90de6b9b516c82eda11349f1cc947635d00ffc8f1a55d69ff0ce4d6f82901074",
-          "shard": "catalog-s7",
-          "size": 569161
-        },
-        {
-          "count": 5228,
-          "encoding": "gzip",
-          "file": "sources/naixx/p006.json.enc",
-          "id": "p006",
-          "label": "AV解说",
-          "sha256": "190d7ce9bc961f3ed335409be74f4c7f9638a0adb3de82404d4cb8f655cf864c",
-          "shard": "catalog-s7",
-          "size": 340152
-        },
-        {
-          "count": 7568,
-          "encoding": "gzip",
-          "file": "sources/naixx/p007.json.enc",
-          "id": "p007",
-          "label": "传媒剧情",
-          "sha256": "8d0720178216f9f863ed94d17c9a166fb9424733634fc14b5d91b66ed2297a6c",
-          "shard": "catalog-s7",
-          "size": 518302
-        },
-        {
-          "count": 4802,
-          "encoding": "gzip",
-          "file": "sources/naixx/p008.json.enc",
-          "id": "p008",
-          "label": "重口激情",
-          "sha256": "c29ec719b89a62e000467dfaa037f46cfa40752a456b3ddcaa6afe7ed8d087d5",
-          "shard": "catalog-s7",
-          "size": 448027
-        },
-        {
-          "count": 27497,
-          "encoding": "gzip",
-          "file": "sources/naixx/p009.json.enc",
-          "id": "p009",
-          "label": "抖阴短片",
-          "sha256": "aff88f42e1baccf6eebc7acffdf2ecaa116207d09102dbc5b475fff4d71e95e4",
-          "shard": "catalog-s5",
-          "size": 1868325
-        },
-        {
-          "count": 10680,
-          "encoding": "gzip",
-          "file": "sources/naixx/p010.json.enc",
-          "id": "p010",
-          "label": "日韩无码",
-          "sha256": "c5d8ecd3ea2f0b9b47bf65f374fa0fe98d8cd3d44d11c360edbc87a5606eaa31",
-          "shard": "catalog-s6",
-          "size": 860029
-        },
-        {
-          "count": 50551,
-          "encoding": "gzip",
-          "file": "sources/naixx/p011.json.enc",
-          "id": "p011",
           "label": "强奸乱伦",
-          "sha256": "926d249a4bfa204e8d43698d39897cfbd730706ddc9a78eadb65e883661ba3dd",
+          "sha256": "3cf15482547ac1d936bc8f1ee1abcd86b44e5903c330995740e84995658a2a79",
           "shard": "catalog-s4",
-          "size": 4715997
+          "size": 4744984
         },
         {
           "count": 6274,
           "encoding": "gzip",
-          "file": "sources/naixx/p012.json.enc",
-          "id": "p012",
+          "file": "sources/naixx/p004.json.enc",
+          "id": "p004",
           "label": "女优明星",
-          "sha256": "ee473d76eb74cc452dad00ef1b104c70b45c6bdbaab486ac4ca76f2bc80ca81b",
+          "sha256": "8ec1ca05d4918347a40fdb3e6c8f34a32e8a6cfdbf3538f285856b6b36615bb2",
           "shard": "catalog-s7",
-          "size": 585046
+          "size": 594683
         },
         {
-          "count": 11566,
+          "count": 11553,
+          "encoding": "gzip",
+          "file": "sources/naixx/p005.json.enc",
+          "id": "p005",
+          "label": "中文字幕",
+          "sha256": "7f5df67a9daf18d03f47a754c834466c19ee39c9c4a40c60a5de2583605e0742",
+          "shard": "catalog-s6",
+          "size": 1055895
+        },
+        {
+          "count": 1929,
+          "encoding": "gzip",
+          "file": "sources/naixx/p006.json.enc",
+          "id": "p006",
+          "label": "剧情动漫",
+          "sha256": "3b0c3514d205561b90e5031b63cf048d5dbb02eafd988c15276d85b7b9043de4",
+          "shard": "catalog-s7",
+          "size": 113491
+        },
+        {
+          "count": 7327,
+          "encoding": "gzip",
+          "file": "sources/naixx/p007.json.enc",
+          "id": "p007",
+          "label": "SM调教",
+          "sha256": "80864736298420dacc7714bf172649072f5537cdc64d1fe40445cbf3d4661a07",
+          "shard": "catalog-s6",
+          "size": 682361
+        },
+        {
+          "count": 842,
+          "encoding": "gzip",
+          "file": "sources/naixx/p008.json.enc",
+          "id": "p008",
+          "label": "三级伦理",
+          "sha256": "d5790ea412aa1b4ff0eb96146d874e5c2f6dfe2c337c7a74e709bdbfb62e4ed4",
+          "shard": "catalog-s7",
+          "size": 51916
+        },
+        {
+          "count": 4002,
+          "encoding": "gzip",
+          "file": "sources/naixx/p009.json.enc",
+          "id": "p009",
+          "label": "VR视角",
+          "sha256": "b084327dbc324b4677fbc257914d390848de6eb3867a91470359ff2bb87626a5",
+          "shard": "catalog-s7",
+          "size": 254801
+        },
+        {
+          "count": 9000,
+          "encoding": "gzip",
+          "file": "sources/naixx/p010.json.enc",
+          "id": "p010",
+          "label": "国产自拍",
+          "sha256": "f7d6ba938589c878a20ce2b069cfe4282a3ab1ec36a653bbb968860fc01f1f00",
+          "shard": "catalog-s6",
+          "size": 645925
+        },
+        {
+          "count": 7666,
+          "encoding": "gzip",
+          "file": "sources/naixx/p011.json.enc",
+          "id": "p011",
+          "label": "网曝吃瓜",
+          "sha256": "d6b71b3e8a3a14402d0dc1d663f3ab5773e5c2744ca8ebe484f9cd335844b4cb",
+          "shard": "catalog-s7",
+          "size": 586486
+        },
+        {
+          "count": 8023,
+          "encoding": "gzip",
+          "file": "sources/naixx/p012.json.enc",
+          "id": "p012",
+          "label": "探花约炮",
+          "sha256": "155e50c55562ccf29cf8be032ed5100702fbb5bb0b7341c7baf6e84cd784ac5a",
+          "shard": "catalog-s7",
+          "size": 600604
+        },
+        {
+          "count": 7777,
           "encoding": "gzip",
           "file": "sources/naixx/p013.json.enc",
           "id": "p013",
-          "label": "中文字幕",
-          "sha256": "bc64b2771d4317b48436bfb9519cb13782fc4d887c913eaf23c838e987d31d5f",
-          "shard": "catalog-s6",
-          "size": 1049942
+          "label": "偷拍偷窥",
+          "sha256": "2a67522b091d253aadfc99538192350893ed856c4e855be57b915aa967e09a77",
+          "shard": "catalog-s7",
+          "size": 574316
         },
         {
-          "count": 7334,
+          "count": 7267,
           "encoding": "gzip",
           "file": "sources/naixx/p014.json.enc",
           "id": "p014",
-          "label": "SM调教",
-          "sha256": "aeea3f3ad03cc68f86a498a33bab68b3f94adcae26d64c65fb5b7902fd85f1fb",
-          "shard": "catalog-s6",
-          "size": 674887
+          "label": "主播诱惑",
+          "sha256": "ada20e48ea7d232dda63a1e2e517156745373f0da6c136fc6503d5a5b1187b07",
+          "shard": "catalog-s7",
+          "size": 548044
         },
         {
-          "count": 4005,
+          "count": 7562,
           "encoding": "gzip",
           "file": "sources/naixx/p015.json.enc",
           "id": "p015",
-          "label": "VR视角",
-          "sha256": "8a875fab7c3bd027e222f54b09140e2bc95f9f0cb47bca0d1ce482ecbb459891",
+          "label": "传媒剧情",
+          "sha256": "840cb5afa949469a6bf8799200ee33035a51dad21659f5acd4b4624b042b7698",
           "shard": "catalog-s7",
-          "size": 252305
+          "size": 522355
         },
         {
-          "count": 1927,
+          "count": 5224,
           "encoding": "gzip",
           "file": "sources/naixx/p016.json.enc",
           "id": "p016",
-          "label": "剧情动漫",
-          "sha256": "af3ab9bdc4880ab605fc469865aca9ff20d161a2fc5e40ab1ff3ac856dae97cb",
+          "label": "AV解说",
+          "sha256": "f183e5e1644276d577c82b19f24c5a064a098fc99b0ca95706bed73c1b6c96ec",
           "shard": "catalog-s7",
-          "size": 110705
+          "size": 341947
         },
         {
-          "count": 839,
+          "count": 27479,
           "encoding": "gzip",
           "file": "sources/naixx/p017.json.enc",
           "id": "p017",
-          "label": "三级伦理",
-          "sha256": "a2dafe41e3cc1527cc5faa642e6f61f3e42629bed46cc559205a7c9206540088",
-          "shard": "catalog-s7",
-          "size": 50516
+          "label": "抖阴短片",
+          "sha256": "71711f2f4ca57392cbc1a85d06995a8b1ec5172a1edc009cc7568ad2c3eb2fc1",
+          "shard": "catalog-s5",
+          "size": 1885119
         },
         {
-          "count": 5865,
+          "count": 5862,
           "encoding": "gzip",
           "file": "sources/naixx/p018.json.enc",
           "id": "p018",
           "label": "换脸明星",
-          "sha256": "c46ddf24b56f30a6b6f89a73de75e6592b5b5902a486c61d500a17a13e4adccb",
+          "sha256": "22139a4f5d311089a494a701811defe0727501b842807e49dcf8954441a5c9d4",
           "shard": "catalog-s7",
-          "size": 313166
+          "size": 316245
         },
         {
           "count": 151,
@@ -322,9 +322,9 @@
           "file": "sources/naixx/p019.json.enc",
           "id": "p019",
           "label": "全部",
-          "sha256": "9c2b3bbe257d79f6d72485f7a2861c34aee0960ba225bf152bd004383b4f963a",
+          "sha256": "126e4d1a7290515cea79467c647b45f87a03cb17fd7607941bb0ae55b06278ab",
           "shard": "catalog-s7",
-          "size": 11172
+          "size": 11179
         },
         {
           "count": 962,
@@ -332,9 +332,9 @@
           "file": "sources/naixx/p020.json.enc",
           "id": "p020",
           "label": "欧美激情",
-          "sha256": "6bf209bba3e78524c5d10a188451e682ea885cec2b8cc88e554a349166098b1c",
+          "sha256": "c867daff98985870701c9ea58a5501858107d62f1723713ce890bed1ef824277",
           "shard": "catalog-s7",
-          "size": 53529
+          "size": 54730
         },
         {
           "count": 2145,
@@ -342,9 +342,9 @@
           "file": "sources/naixx/p021.json.enc",
           "id": "p021",
           "label": "女同性恋",
-          "sha256": "0ffba8a14a13e6b7e036c7422dbefd83cbe1c6d9911c4ec8daa1e1fd1cf4cddc",
+          "sha256": "af388f209574b11107f3456facb99d4079bcb95822aaf0bad0e5ee1467549308",
           "shard": "catalog-s7",
-          "size": 116915
+          "size": 118494
         },
         {
           "count": 662,
@@ -352,14 +352,13 @@
           "file": "sources/naixx/p022.json.enc",
           "id": "p022",
           "label": "日韩主播",
-          "sha256": "e9cc68f29af5c61058fd95d3537b13db66e2ac54be3725b9433526a1c28e99f0",
+          "sha256": "a76339600efd5f44014256d1e0d9a3951af60d0b9483a97433d447a0e093cdd4",
           "shard": "catalog-s7",
-          "size": 29851
+          "size": 31294
         }
       ],
-      "sha256": "a2f42c81bbea652b647fed635e03f4d3b4de2049484a3c98e3408d7ba45d6674",
-      "size": 14929936,
-      "truncated": true
+      "sha256": "eed967b9ce80c9903315f6d5dd78f3acc477ab741d3548deb715a5d9f6dab14b",
+      "size": 15051325
     },
     "relang": {
       "count": 1016,
@@ -868,7 +867,7 @@
           "id": "p007",
           "label": "韩国伦理",
           "sha256": "ccfdee199fe611b2a84ac43ea6695a917bde167a0c6f2e8f94f2f855dd937318",
-          "shard": "catalog-s6",
+          "shard": "catalog-s7",
           "size": 645215
         },
         {
