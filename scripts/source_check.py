@@ -30,6 +30,10 @@ from __future__ import annotations
 
 import base64
 import concurrent.futures
+import gzip
+import hashlib
+import hmac
+import uuid
 import html as htmlmod
 import json
 import os
@@ -747,16 +751,29 @@ def _health_hongguo(sources):
     attempts.append(_attempt(f"{base}/detail?series_id={series}", "detail", True, s2, None,
                              f"bytes={len(b2)}"))
     cand = [i for i in dict.fromkeys(re.findall(r"\d{19}", b2.decode("utf-8", "ignore")))
-            if i != series][:5]
+            if i != series][:3]
     if not cand:
         attempts.append(_attempt(base + "/detail", "play", False, s2,
                                  "detail page has no episode item_id", f"series_id={series}"))
     for vid in cand:
-        st, _l3, b3, e3 = fetch(base + "/api/video/protected/fallback-play-info",
-                                  timeout=15, method="POST",
-                                  data=json.dumps({"item_id": vid}).encode(),
-                                  headers={"Content-Type": "application/json",
-                                           "Referer": base + "/"})
+        # 红果播放接口偶发403/空main_url：同一集3次退避重试（1s/2s/4s）再判异常
+        for _try in range(4):
+            if _try:
+                time.sleep(2 ** (_try - 1))
+            st, _l3, b3, e3 = fetch(base + "/api/video/protected/fallback-play-info",
+                                      timeout=15, method="POST",
+                                      data=json.dumps({"item_id": vid}).encode(),
+                                      headers={"Content-Type": "application/json",
+                                               "Referer": base + "/"})
+            try:
+                _doc = json.loads(b3.decode("utf-8"))
+                if st == 200 and _doc.get("main_url"):
+                    break
+            except Exception:
+                pass
+            attempts.append(_attempt(base + "/api/video/protected/fallback-play-info", "play",
+                                     False, st, e3 or f"http{st} no main_url retry={_try}",
+                                     f"item_id={vid} try={_try + 1}/4 bytes={len(b3)}"))
         try:
             doc = json.loads(b3.decode("utf-8"))
             main_url = doc.get("main_url") or ""
@@ -772,7 +789,7 @@ def _health_hongguo(sources):
                                    "play": _stage(ok, why)}, attempts)
         attempts.append(_attempt(base + "/api/video/protected/fallback-play-info", "play",
                                  False, st, e3 or f"http{st} no main_url",
-                                 f"item_id={vid} resp_keys={resp_keys} bytes={len(b3)}"))
+                                 f"item_id={vid} resp_keys={resp_keys} bytes={len(b3)} final"))
     return _health_result({"catalog": _stage(True, series),
                            "detail": _stage(True, series),
                            "play": _stage(False, "fallback-play-info no main_url (sign/algorithm changed?)")},
@@ -805,8 +822,8 @@ def _health_catalog_only(name, sources):
                                      f"try={attempt_no + 1} final={final} bytes={len(body)}"))
             if ok:
                 return _health_result({"catalog": _stage(True, url),
-                                       "detail": _stage(True, "无法模拟详情，不计异常"),
-                                       "play": _stage(True, "无法模拟播放，不计异常")}, attempts)
+                                       "detail": _stage(False, "未提取到详情"),
+                                       "play": _stage(False, "未提取到播放地址")}, attempts)
             last = f"{url} {why}"
     return _health_result({"catalog": _stage(False, last),
                            "detail": _stage(False, "catalog failed"),
@@ -814,14 +831,11 @@ def _health_catalog_only(name, sources):
 
 
 # ---------- 仅目录源补全：详情+播放抽检 ----------
-# 能测全测；测不了（需登录/token/签名复刻）play/detail 记 skip 并写明原因，
-# 不再笼统 skip。API 源走真实接口，HTML 源抓详情页提取 m3u8/mp4。
-SKIP_REASONS = {
-    "jinguo": "play需设备token鉴权，巡检不复刻注册/签名",
-    "huangdou": "play需签名API客户端，巡检不复刻签名",
-    "hema": "play需chapterId签名接口，巡检不复刻签名",
-    "cloudfront": "与huangguo-video同站，无独立详情/播放口径",
-}
+# 2026-12-30 核实：51/黄果AI 按集取流接口、禁果设备注册、河马 chapterVideoVo、
+# 黄豆加密签名接口、黄剧 slug-id、青空 play 接口、花果等 MacCMS HTML 路由均可真测，
+# 不再标无法模拟。真无法模拟的只剩 cloudfront（旧版匿名登录参数错误、前端协议已变，
+# App 侧同样走旧协议）：去掉其播放测试，目录通即标绿，不计异常。
+NO_PLAY_TEST = {"cloudfront": "旧版匿名登录协议已变无法模拟，去掉播放测试"}
 
 def _json_get(url, attempts, stage, headers=None):
     status, final, body, err = fetch(url, timeout=15, headers=headers) if headers else fetch_page(url, timeout=15)
@@ -830,8 +844,33 @@ def _json_get(url, attempts, stage, headers=None):
     except Exception as e:
         attempts.append(_attempt(url, stage, False, status, err or f"http{status} parse:{type(e).__name__}", f"final={final} bytes={len(body)}"))
         return None
-    attempts.append(_attempt(url, stage, True, status, None, f"bytes={len(body)}"))
-    return doc
+    ok = status == 200
+    attempts.append(_attempt(url, stage, ok, status, None if ok else f"http{status}", f"bytes={len(body)}"))
+    return doc if ok else None
+
+def _curl_json(url, attempts, stage, method="GET", payload=None, headers=None):
+    """curl 版 JSON 请求：部分站 urllib POST 被断连（禁果/黄果AI），curl 可通。"""
+    cmd = ["curl", "-sS", "--max-time", "20", "-A", UA["User-Agent"],
+           "-H", "Accept: application/json, text/plain, */*",
+           "-w", "\n__HTTP__%{http_code}"]
+    for k, v in (headers or {}).items():
+        cmd += ["-H", f"{k}: {v}"]
+    if method == "POST":
+        cmd += ["-X", "POST", "-H", "Content-Type: application/json",
+                "-d", json.dumps(payload if payload is not None else {})]
+    cmd.append(url)
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=30)
+        m = re.search(rb"\n__HTTP__(\d{3})\s*$", r.stdout)
+        status = int(m.group(1)) if m else None
+        body = r.stdout[:m.start()] if m else r.stdout
+        doc = json.loads(body.decode("utf-8"))
+    except Exception as e:
+        attempts.append(_attempt(url, stage, False, None, f"{type(e).__name__}: {e}"[:200]))
+        return None
+    ok = status is not None and 200 <= status < 300
+    attempts.append(_attempt(url, stage, ok, status, None if ok else f"http{status} {str(doc)[:120]}", f"bytes={len(body)}"))
+    return doc if ok else None
 
 def _find_first(obj, keys):
     if isinstance(obj, dict):
@@ -839,175 +878,520 @@ def _find_first(obj, keys):
             if obj.get(k) not in (None, "", []):
                 return obj[k]
         for v in obj.values():
-            r=_find_first(v,keys)
-            if r not in (None,"",[]): return r
+            r = _find_first(v, keys)
+            if r not in (None, "", []):
+                return r
     elif isinstance(obj, list):
         for v in obj:
-            r=_find_first(v,keys)
-            if r not in (None,"",[]): return r
+            r = _find_first(v, keys)
+            if r not in (None, "", []):
+                return r
     return None
 
 def _rows(doc):
-    if isinstance(doc,list): return doc
-    if isinstance(doc,dict):
-        for k in ("list","items","data","rows","records","dramas","videos","episodes","info"):
-            v=doc.get(k)
-            if isinstance(v,list) and v and isinstance(v[0],dict): return v
-            if isinstance(v,dict):
-                r=_rows(v)
-                if r: return r
+    if isinstance(doc, list):
+        return doc
+    if isinstance(doc, dict):
+        for k in ("list", "items", "data", "rows", "records", "dramas", "videos", "episodes", "info"):
+            v = doc.get(k)
+            if isinstance(v, list) and v and isinstance(v[0], dict):
+                return v
+            if isinstance(v, dict):
+                r = _rows(v)
+                if r:
+                    return r
     return []
 
 def _find_play(obj):
-    if isinstance(obj,str) and ".m3u8" in obj: return obj
-    if isinstance(obj,dict):
-        for k in ("videoUrl","playUrl","main_url","m3u8","url","address"):
-            v=obj.get(k)
-            if isinstance(v,str) and (".m3u8" in v or v.startswith("/jpg") or v.startswith("/jpd")): return v
+    if isinstance(obj, str) and ".m3u8" in obj:
+        return obj
+    if isinstance(obj, dict):
+        for k in ("videoUrl", "video_url", "playUrl", "main_url", "m3u8", "url", "address"):
+            v = obj.get(k)
+            if isinstance(v, str) and (".m3u8" in v or ".mp4" in v or v.startswith("/jpg") or v.startswith("/jpd")):
+                return v
         for v in obj.values():
-            r=_find_play(v)
-            if r: return r
-    if isinstance(obj,list):
+            r = _find_play(v)
+            if r:
+                return r
+    if isinstance(obj, list):
         for v in obj:
-            r=_find_play(v)
-            if r: return r
+            r = _find_play(v)
+            if r:
+                return r
     return None
 
-def _finish(attempts, catalog, detail, play_url=None, play_skip=None, referer=""):
-    if play_skip:  # 无法模拟播放标绿，不当异常（用户2026-12-30）
-        attempts.append(_attempt("", "play", True, None, None, "无法模拟播放，不计异常: "+play_skip))
-        return _health_result({"catalog":_stage(True,catalog),"detail":_stage(True,detail),"play":_stage(True,"无法模拟播放，不计异常: "+play_skip)},attempts)
+def _finish(attempts, catalog, detail, play_url=None, referer="", play_detail=None):
     if not play_url:
-        attempts.append(_attempt("", "play", False, None, "detail has no play url"))
-        return _health_result({"catalog":_stage(True,catalog),"detail":_stage(True,detail),"play":_stage(False,"detail has no play url")},attempts)
+        why = play_detail or "detail has no play url"
+        attempts.append(_attempt("", "play", False, None, why))
+        return _health_result({"catalog": _stage(True, catalog), "detail": _stage(True, detail),
+                               "play": _stage(False, why)}, attempts)
     if play_url.startswith("/"):
-        play_url=urllib.parse.urljoin(referer or catalog, play_url)
-    ok,why=_play_url_ok(play_url, referer)
-    attempts.append(_attempt(play_url,"play",ok,None,None if ok else why,why))
-    return _health_result({"catalog":_stage(True,catalog),"detail":_stage(True,detail),"play":_stage(ok,why)},attempts)
+        play_url = urllib.parse.urljoin(referer or catalog, play_url)
+    # 部分站 m3u8 需浏览器 UA（黄果剧场 curl 默认 UA 被 CF 拦）：先常规验，失败用 fetch_page 复验
+    ok, why = _play_url_ok(play_url, referer)
+    if not ok and ".m3u8" in play_url:
+        status, _f, body, _e = fetch_page(play_url, timeout=15)
+        if status == 200 and b"#EXTM3U" in body[:64]:
+            ok, why = True, host_of(play_url)
+    if not ok:
+        # curl 带 Referer 复验（部分 CDN 对 urllib 断连/403，curl 可通）
+        try:
+            cmd = ["curl", "-sS", "--max-time", "15", "-A", UA["User-Agent"],
+                   "-w", "\n__HTTP__%{http_code}"]
+            if referer:
+                cmd += ["-H", f"Referer: {referer}"]
+            cmd.append(play_url)
+            r = subprocess.run(cmd, capture_output=True, timeout=25)
+            m = re.search(rb"\n__HTTP__(\d{3})\s*$", r.stdout)
+            status = int(m.group(1)) if m else None
+            body = r.stdout[:m.start()] if m else r.stdout
+            if status in (200, 206) and (".m3u8" not in play_url.split("?")[0] or b"#EXTM3U" in body[:64]):
+                ok, why = True, host_of(play_url)
+            elif status:
+                why = f"{why}; curl http{status}"
+        except Exception as e:
+            why = f"{why}; curl {type(e).__name__}"
+    attempts.append(_attempt(play_url, "play", ok, None, None if ok else why, why))
+    return _health_result({"catalog": _stage(True, catalog), "detail": _stage(True, detail),
+                           "play": _stage(ok, why)}, attempts)
+
+def _hg_play(base, vid, attempts):
+    """51/黄果AI 按集取流：①GET /api/videos/<id>/play ②POST .../episodes/1/playback。"""
+    doc = _json_get(f"{base}/api/videos/{vid}/play?ep=1&playback_shell=1&page_texts=0",
+                    attempts, "play", headers={"Referer": base + "/"})
+    play = _find_play(doc) if doc else None
+    if play:
+        return play
+    doc = _curl_json(f"{base}/api/videos/{vid}/episodes/1/playback", attempts, "play",
+                     method="POST", payload={},
+                     headers={"Referer": base + "/", "Origin": base})
+    return _find_play(doc) if doc else None
+
+def _health_hg(name, sources):
+    attempts = []
+    bases = [u.rstrip("/") for u in sources.get(name, []) if "{url}" not in u][:4]
+    if name == "51duanju" and not bases:
+        bases = ["https://dq8n1stgzdrm7.cloudfront.net"]
+    for base in bases:
+        cat_url = base + ("/ranks/hot/" if name == "51duanju" else "/")
+        status, final, body, err = fetch_page(cat_url, timeout=15)
+        text = body.decode("utf-8", "ignore")
+        ids = [i for i in re.findall(r'data-track-id="(\d+)"', text) or re.findall(r'/video/(\d+)', text)]
+        ok = status == 200 and bool(ids)
+        attempts.append(_attempt(cat_url, "catalog", ok, status,
+                                 None if ok else (err or f"http{status} no video id"),
+                                 f"final={final} bytes={len(body)}"))
+        if not ok:
+            continue
+        vid = ids[0]
+        detail_url = f"{base}/video/{vid}/"
+        s2, f2, b2, e2 = fetch_page(detail_url, timeout=15)
+        dok = s2 == 200 and len(b2) > 100
+        attempts.append(_attempt(detail_url, "detail", dok, s2,
+                                 None if dok else (e2 or f"http{s2}"), f"bytes={len(b2)}"))
+        if not dok:
+            continue
+        play = _hg_play(base, vid, attempts)
+        return _finish(attempts, cat_url, vid, play, referer=detail_url,
+                       play_detail="按集取流接口未返回播放地址")
+    return None
+
+def _health_huangguo_video(name, sources):
+    attempts = []
+    bases = [u.rstrip("/") for u in sources.get(name, []) if "{url}" not in u] or \
+            ["https://huangguoai.world", "https://huangguo.video", "https://huangguoai.fit"]
+    for base in bases[:3]:
+        status, final, body, err = fetch_page(base + "/", timeout=15)
+        text = body.decode("utf-8", "ignore")
+        links = [l for l in dict.fromkeys(re.findall(r'href="(/video/[^"]+)"', text))]
+        ok = status == 200 and bool(links)
+        attempts.append(_attempt(base + "/", "catalog", ok, status,
+                                 None if ok else (err or f"http{status} no video link"),
+                                 f"final={final} bytes={len(body)}"))
+        if not ok:
+            continue
+        detail_url = urllib.parse.urljoin(final or base + "/", links[0])
+        s2, f2, b2, e2 = fetch_page(detail_url, timeout=15)
+        t2 = b2.decode("utf-8", "ignore")
+        hls = re.findall(r'data-hls="([^"]+)"', t2)
+        dok = s2 == 200 and bool(hls)
+        attempts.append(_attempt(detail_url, "detail", dok, s2,
+                                 None if dok else (e2 or f"http{s2} no data-hls"),
+                                 f"bytes={len(b2)}"))
+        if not dok:
+            continue
+        return _finish(attempts, base + "/", detail_url,
+                       urllib.parse.urljoin(f2 or detail_url, hls[0]), referer=detail_url)
+    return None
+
+def _aes_cbc(data, key, iv, encrypt=True):
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    if encrypt:
+        pad = 16 - len(data) % 16
+        data = data + bytes([pad]) * pad
+        c = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+        return c.update(data) + c.finalize()
+    c = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+    plain = c.update(data) + c.finalize()
+    return plain[:-plain[-1]]
+
+def _health_huangdou(sources):
+    # 黄豆加密签名接口（与 provider_huangdou.go 同口径）：AES-CBC+gzip+sign 头
+    attempts = []
+    platform = None
+    try:
+        src = (REPO / "native/core/provider_huangdou.go").read_text(encoding="utf-8")
+        m = re.search(r'huangdouPlatformKey\s*=\s*"([^"]+)"', src)
+        platform = m.group(1) if m else None
+    except Exception:
+        pass
+    if not platform:
+        return None
+    hosts = [u.rstrip("/") for u in sources.get("huangdou", []) if "{url}" not in u][:4] or ["https://iwgsqufx.cc"]
+
+    def call(host, path, data, stage):
+        rid = str(uuid.uuid4())
+        key = hmac.new(platform.encode(), bytes.fromhex(rid.replace("-", "")), hashlib.sha256).digest()
+        sess = uuid.uuid4().hex
+        plain = json.dumps({"token": "", "deviceId": sess, "data": data}).encode()
+        iv = os.urandom(16)
+        body = iv + _aes_cbc(gzip.compress(plain), key, iv)
+        ts = str(int(time.time()))
+        sign = hashlib.sha256(f"Dart|{sess}|{rid}|{ts}|{path}".encode()).hexdigest() + "-" + ts
+        cmd = ["curl", "-sS", "--max-time", "20", "-X", "POST", "--data-binary", "@-",
+               "-H", "Content-Type: application/octet-stream", "-H", "version: 2.0.0",
+               "-H", "deviceType: web", "-H", f"requestId: {rid}", "-H", f"sessionId: {sess}",
+               "-H", f"time: {ts}", "-H", f"sign: {sign}",
+               "-H", f"Origin: {host}", "-H", f"Referer: {host}/home",
+               "-w", "\n__HTTP__%{http_code}", host + "/api" + path]
+        try:
+            r = subprocess.run(cmd, input=body, capture_output=True, timeout=30)
+            m = re.search(rb"\n__HTTP__(\d{3})\s*$", r.stdout)
+            status = int(m.group(1)) if m else None
+            blob = r.stdout[:m.start()] if m else r.stdout
+            if blob[:1] == b"{":
+                doc = json.loads(blob)
+            else:
+                plain2 = _aes_cbc(blob[16:], key, blob[:16], encrypt=False)
+                if plain2[:2] == b"\x1f\x8b":
+                    plain2 = gzip.decompress(plain2)
+                doc = json.loads(plain2)
+        except Exception as e:
+            attempts.append(_attempt(host + "/api" + path, stage, False, None, f"{type(e).__name__}: {e}"[:200]))
+            return None
+        ok = status == 200 and isinstance(doc, dict) and doc.get("status") in ("y", None)
+        attempts.append(_attempt(host + "/api" + path, stage, ok, status,
+                                 None if ok else f"http{status} {str(doc)[:120]}"))
+        return doc if ok else None
+
+    for host in hosts:
+        doc = call(host, "/drama/list", {"page": 1}, "catalog")
+        rows = _rows(doc)
+        if not rows:
+            continue
+        vid = str(rows[0].get("id") or "")
+        if not vid:
+            continue
+        detail = call(host, "/drama/detail", {"id": vid}, "detail")
+        if not detail:
+            return _health_result({"catalog": _stage(True, host), "detail": _stage(False, "detail failed"),
+                                   "play": _stage(False, "detail failed")}, attempts)
+        play_doc = call(host, "/drama/play", {"id": vid, "seq": "1"}, "play")
+        data = (play_doc or {}).get("data") or {}
+        play = data.get("m3u8") or data.get("url") or data.get("play_url") or data.get("playUrl")
+        if not play:
+            lines = data.get("lines") or []
+            if lines and isinstance(lines[0], dict):
+                play = lines[0].get("url")
+        if data.get("is_preview") in (True, "true", "1"):
+            play = None
+        return _finish(attempts, host, vid, play, referer=host + "/home",
+                       play_detail="黄豆播放接口未返回正片地址（可能仅试看）")
+    return None
+
+def _health_hema(sources):
+    attempts = []
+    base = "https://www.kuaikaw.cn"
+    status, final, body, err = fetch_page(base + "/browse/0", timeout=15)
+    text = body.decode("utf-8", "ignore")
+    ids = re.findall(r"/drama/(\d+)", text)
+    ok = status == 200 and bool(ids)
+    attempts.append(_attempt(base + "/browse/0", "catalog", ok, status,
+                             None if ok else (err or f"http{status} no drama id"),
+                             f"final={final} bytes={len(body)}"))
+    if not ok:
+        return None
+    book = ids[0]
+    s2, f2, b2, e2 = fetch_page(f"{base}/drama/{book}", timeout=15)
+    t2 = b2.decode("utf-8", "ignore")
+    m = re.search(r'id="__NEXT_DATA__"[^>]*>(.*?)</script>', t2, re.S)
+    chapters = []
+    if m:
+        try:
+            chapters = _find_first(json.loads(m.group(1)), ["chapterList"]) or []
+        except Exception:
+            chapters = []
+    dok = s2 == 200 and bool(chapters)
+    attempts.append(_attempt(f"{base}/drama/{book}", "detail", dok, s2,
+                             None if dok else (e2 or f"http{s2} no chapterList"),
+                             f"bytes={len(b2)} chapters={len(chapters)}"))
+    if not dok:
+        return _health_result({"catalog": _stage(True, base), "detail": _stage(False, "no chapterList"),
+                               "play": _stage(False, "detail failed")}, attempts)
+    play = None
+    for ch in chapters[:5]:
+        vo = (ch or {}).get("chapterVideoVo") or {}
+        play = vo.get("mp4720p") or vo.get("mp4") or vo.get("m3u8")
+        if play:
+            break
+    return _finish(attempts, base + "/browse/0", book, play, referer=base + "/",
+                   play_detail="chapterList前5集无chapterVideoVo播放地址")
+
+# MacCMS HTML 源路由（与 provider_maccms.go profiles 同口径）
+MAC_HTML_PROFILES = {
+    "huaguo": ("https://www.zywest263.com", "/zywtype/27.html", r"/zywview/\d+\.html", r"/zywplay/[^\"']+\.html"),
+    "wangguo": ("https://www.duanju2.com", "/type/duanju.html", r"/vod/\d+\.html", r"/play/[^\"']+\.html"),
+    "faguo": ("https://www.xzyx168.com", "/xzyxvt/duanjun.html", r"/xzyxvd/\d+\.html", r"/xzyxvp/[^\"']+\.html"),
+    "wuguo": ("https://www.duanju55.com", "/index.php/vod/type/id/1.html",
+              r"/index\.php/vod/detail/id/\d+\.html", r"/index\.php/vod/play/[^\"']+\.html"),
+    "mxdm": ("https://www.dcc3.com", "/type/riman/", r"/detail/\d+/", r"/play/\d+-\d+-\d+/"),
+    "jcydm": ("https://www.jcydm1.com", "/index.php/vod/type/id/21.html",
+              r"/index\.php/vod/detail/id/\d+\.html", r"/index\.php/vod/play/[^\"']+\.html"),
+    "ezdmw": ("https://www.ezdmw.org", "/", r"/(?:show|Index/show|Index/detail|Index/bangumi|Index/video|v)/\d+\.html",
+              r"/(?:Index/bangumi|Index/video|v)/\d+\.html"),
+}
+
+def _health_mac_html(name, sources):
+    base, list_path, detail_re, play_re = MAC_HTML_PROFILES[name]
+    attempts = []
+    bases = [base] + [u.rstrip("/") for u in sources.get(name, []) if "{url}" not in u]
+    seen = set()
+    for b in bases:
+        if b in seen:
+            continue
+        seen.add(b)
+        cat_url = b + list_path
+        status, final, body, err = fetch_page(cat_url, timeout=15)
+        text = body.decode("utf-8", "ignore")
+        links = [urllib.parse.urljoin(final or cat_url, l)
+                 for l in dict.fromkeys(re.findall(r'href=["\']([^"\']+)["\']', text))
+                 if re.search(detail_re, urllib.parse.urlparse(l).path)]
+        ok = status == 200 and bool(links)
+        attempts.append(_attempt(cat_url, "catalog", ok, status,
+                                 None if ok else (err or f"http{status} no detail link"),
+                                 f"final={final} bytes={len(body)}"))
+        if not ok:
+            continue
+        detail_url = links[0]
+        s2, f2, b2, e2 = fetch_page(detail_url, timeout=15)
+        t2 = b2.decode("utf-8", "ignore")
+        dok = s2 == 200 and len(b2) > 100
+        attempts.append(_attempt(detail_url, "detail", dok, s2,
+                                 None if dok else (e2 or f"http{s2}"), f"bytes={len(b2)}"))
+        if not dok:
+            continue
+        plays = re.findall(r'https?://[^\s"\'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"\'<>\\]*)?', t2.replace("\\/", "/"))
+        if plays:
+            return _finish(attempts, cat_url, detail_url, plays[0].rstrip(","), referer=detail_url)
+        plinks = [urllib.parse.urljoin(f2 or detail_url, l)
+                  for l in dict.fromkeys(re.findall(r'href=["\']([^"\']+)["\']', t2))
+                  if re.search(play_re, urllib.parse.urlparse(l).path)]
+        for pl in plinks[:2]:
+            s3, f3, b3, e3 = fetch_page(pl, timeout=15)
+            t3 = b3.decode("utf-8", "ignore").replace("\\/", "/")
+            attempts.append(_attempt(pl, "detail", s3 == 200, s3,
+                                     None if s3 == 200 else (e3 or f"http{s3}"), f"bytes={len(b3)}"))
+            m = re.search(r'player_aaaa\s*=\s*(\{.*?\})\s*</script>', t3, re.S)
+            if m:
+                try:
+                    u = json.loads(m.group(1)).get("url")
+                    if u:
+                        return _finish(attempts, cat_url, detail_url,
+                                       urllib.parse.urljoin(pl, u), referer=pl)
+                except Exception:
+                    pass
+            plays = re.findall(r'https?://[^\s"\'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"\'<>\\]*)?', t3)
+            plays = [x for x in plays if "cover" not in x and ".jpg" not in x]
+            if plays:
+                return _finish(attempts, cat_url, detail_url, plays[0].rstrip(","), referer=pl)
+            # iframe 播放器页再跟一层（E站等）
+            iframes = re.findall(r'<iframe[^>]*src=["\']([^"\']+)["\']', t3)
+            for fr in iframes[:2]:
+                fr_url = urllib.parse.urljoin(pl, fr.replace(" ", "%20"))
+                s4, _f4, b4, _e4 = fetch_page(fr_url, timeout=15)
+                plays = re.findall(r'https?://[^\s"\'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"\'<>\\]*)?',
+                                   b4.decode("utf-8", "ignore").replace("\\/", "/"))
+                attempts.append(_attempt(fr_url, "detail", s4 == 200, s4, None, f"bytes={len(b4)}"))
+                if plays:
+                    return _finish(attempts, cat_url, detail_url, plays[0].rstrip(","), referer=pl)
+        return _finish(attempts, cat_url, detail_url, None, referer=detail_url,
+                       play_detail="详情/播放页未提取到播放直链")
+    return None
 
 def _health_api_full(name, sources):
-    attempts=[]
-    if name=="giri":
-        doc=_json_get(CATALOG_PROBES[name],attempts,"catalog")
-        rows=_rows(doc); vid=_find_first(rows,["vod_id","id"]) if rows else None
-        if not vid: return None
-        d=_json_get(f"https://m3u8.girigirilove.com/api.php/Vod/get_detail?vod_id={vid}",attempts,"detail")
-        play=_find_first(d,["vod_play_url","play_url","url"]) if d else None
-        urls=re.findall(r"https?://[^\s$#]+",str(play or ""))
-        return _finish(attempts,CATALOG_PROBES[name],vid,urls[0] if urls else None,referer="https://m3u8.girigirilove.com/")
-    if name=="sorani":
-        doc=_json_get(CATALOG_PROBES[name],attempts,"catalog")
-        rows=_rows(doc); vid=_find_first(rows,["id","videoId"]) if rows else None
-        if not vid: return None
-        d=_json_get(f"https://api.sorani.cc/sorani-cms/api/video/{vid}",attempts,"detail")
-        ep=_find_first(d,["episodeId","id"]) if d else None
-        # episodes list first id
-        eps=_find_first(d,["episodes"]) if d else None
-        if isinstance(eps,list) and eps: ep=eps[0].get("episodeId") or eps[0].get("id")
-        if not ep: return _finish(attempts,CATALOG_PROBES[name],vid,None)
-        pdoc=_json_get(f"https://api.sorani.cc/sorani-cms/api/video/episode/{ep}/play?lineCode=anime_jp_m3u8",attempts,"detail",headers={"Referer":"https://www.sorani.net/","Origin":"https://www.sorani.net"})
-        play=_find_play(pdoc) or _find_first(pdoc,["playUrl","hls"]) if pdoc else None
-        return _finish(attempts,CATALOG_PROBES[name],vid,play,referer="https://www.sorani.net/")
-    if name=="2048ai":
-        base="https://mdaiapi.2346dv1m.work/api/v1"
-        doc=_json_get(base+"/short-dramas?productId=1&sortBy=heat&page=1&size=1",attempts,"catalog")
-        rows=_rows(_find_first(doc,["data"]) if doc else None) or _rows(doc)
-        vid=_find_first(rows,["id"]) if rows else None
-        if not vid: return None
-        d=_json_get(f"{base}/short-dramas/{vid}?productId=1",attempts,"detail")
-        play=_find_play(d) if d else None
-        if play and isinstance(play,str) and play.startswith("/jpg"):
-            play="https://gwbe.jw5cqzrc.work/api/resource-pool/m3u8/decode/by/path?path="+urllib.parse.quote(play,safe="")
-        elif play and isinstance(play,str) and play.startswith("/api/"):
-            play="https://mdaiapi.2346dv1m.work"+play
-        elif play and isinstance(play,str) and play.startswith("/"):
-            play=base+"/m3u8/proxy?path="+urllib.parse.quote(play,safe="")
-        return _finish(attempts,base,vid,play,referer="https://2048ai.vip/")
-    if name=="jinguo":
-        doc=_json_get("https://jinguoduanju.app/api/v1/dramas?displayArea=HOME_FEED",attempts,"catalog")
-        rows=_rows(doc); vid=_find_first(rows,["id"]) if rows else None
-        if not vid: return None
-        d=_json_get(f"https://jinguoduanju.app/api/v1/dramas/{vid}",attempts,"detail")
-        if not d: return None
-        play=_find_play(d)
-        return _finish(attempts,"jinguo",vid,play,referer="https://jinguoduanju.app/") if play else _finish(attempts,"jinguo",vid,play_skip=SKIP_REASONS[name])
-    if name=="huangju":
-        import uuid as _uuid
-        _st,_l,_b,_e=fetch("https://api.huangju.net/auth/guest",timeout=15,method="POST",data=json.dumps({"deviceId":str(_uuid.uuid4())}).encode(),headers={"Content-Type":"application/json","Referer":"https://huangju.net/"})
-        try: _tok=json.loads(_b.decode()).get("token") or (json.loads(_b.decode()).get("data") or {}).get("token")
-        except Exception: _tok=None
-        attempts.append(_attempt("https://api.huangju.net/auth/guest","catalog",bool(_tok),_st,None if _tok else "guest token failed"))
-        if not _tok: return None
-        def _hj(url,stage):
-            st,fin,body,err=fetch(url,timeout=15,headers={"Authorization":"Bearer "+_tok,"Referer":"https://huangju.net/"})
-            try: doc=json.loads(body.decode())
-            except Exception: doc=None
-            ok=st==200 and isinstance(doc,dict) and not (isinstance(doc.get("statusCode"),int) and doc["statusCode"]>=400)
-            attempts.append(_attempt(url,stage,ok,st,err or (None if ok else f"http{st} {doc.get('message','') if isinstance(doc,dict) else ''}"),f"bytes={len(body)}"))
-            return doc if ok else None
-        doc=_hj("https://api.huangju.net/dramas?page=1&sort=new","catalog")
-        rows=_rows(doc); vids=[r.get("id") for r in rows[:3] if isinstance(r,dict) and r.get("id")]
-        if not vids: return None
-        vid=vids[0]; d=None
-        for _vid in vids:
-            d=_hj(f"https://api.huangju.net/dramas/{_vid}","detail")
-            if d: vid=_vid; break
-        if not d:
-            return _health_result({"catalog":_stage(True,"huangju"),"detail":_stage(False,f"详情接口异常: tried {vids}"),"play":_stage(False,"detail failed")},attempts)
-        eps=_find_first(d,["episodes"]) if d else None
-        epid=eps[0].get("id") if isinstance(eps,list) and eps and isinstance(eps[0],dict) else None
-        if not epid: return _finish(attempts,"huangju",vid,None)
-        pdoc=_hj(f"https://api.huangju.net/play/{epid}","detail")
-        play=_find_play(pdoc) if pdoc else None
-        return _finish(attempts,"huangju",vid,play,referer="https://huangju.net/")
+    attempts = []
+    if name in ("51duanju", "huangguoai"):
+        return _health_hg(name, sources)
+    if name == "huangguo-video":
+        return _health_huangguo_video(name, sources)
+    if name == "huangdou":
+        return _health_huangdou(sources)
+    if name == "hema":
+        return _health_hema(sources)
+    if name in MAC_HTML_PROFILES:
+        return _health_mac_html(name, sources)
+    if name == "cloudfront":
+        return None  # 真无法模拟：health_checks 里只测目录标绿
+    if name == "giri":
+        doc = _json_get(CATALOG_PROBES[name], attempts, "catalog")
+        rows = _rows(doc)
+        vid = _find_first(rows, ["vod_id", "id"]) if rows else None
+        if not vid:
+            return None
+        d = _json_get(f"https://m3u8.girigirilove.com/api.php/Vod/get_detail?vod_id={vid}", attempts, "detail")
+        play = _find_first(d, ["vod_play_url", "play_url", "url"]) if d else None
+        urls = re.findall(r"https?://[^\s$#]+", str(play or ""))
+        return _finish(attempts, CATALOG_PROBES[name], vid, urls[0] if urls else None,
+                       referer="https://m3u8.girigirilove.com/")
+    if name == "sorani":
+        headers = {"Referer": "https://www.sorani.net/", "Origin": "https://www.sorani.net"}
+        doc = _json_get(CATALOG_PROBES[name], attempts, "catalog", headers=headers)
+        rows = _rows(doc)
+        if not rows:
+            return None
+        last_why = "detail has no play url"
+        for row in rows[:3]:
+            vid = row.get("id")
+            d = _json_get(f"https://api.sorani.cc/sorani-cms/api/video/{vid}", attempts, "detail", headers=headers)
+            eps = _find_first(d, ["episodes"]) if d else None
+            if not isinstance(eps, list) or not eps:
+                continue
+            epid = eps[0].get("episodeId") or eps[0].get("id")
+            pdoc = _json_get(f"https://api.sorani.cc/sorani-cms/api/video/episode/{epid}/play?lineCode=anime_jp_m3u8",
+                             attempts, "play", headers=headers)
+            data = (pdoc or {}).get("data") or {}
+            play = data.get("playUrl") or data.get("hls")
+            if play:
+                return _finish(attempts, CATALOG_PROBES[name], vid, play, referer="https://www.sorani.net/")
+            last_why = f"play canPlay={data.get('canPlay')} message={data.get('message') or 'no playUrl'}"
+        return _finish(attempts, CATALOG_PROBES[name], rows[0].get("id"), None,
+                       referer="https://www.sorani.net/", play_detail=last_why)
+    if name == "2048ai":
+        base = "https://mdaiapi.2346dv1m.work/api/v1"
+        doc = _json_get(base + "/short-dramas?productId=1&sortBy=heat&page=1&size=1", attempts, "catalog")
+        rows = _rows(_find_first(doc, ["data"]) if doc else None) or _rows(doc)
+        vid = _find_first(rows, ["id"]) if rows else None
+        if not vid:
+            return None
+        d = _json_get(f"{base}/short-dramas/{vid}?productId=1", attempts, "detail")
+        play = _find_play(d) if d else None
+        if play and isinstance(play, str) and play.startswith("/jpg"):
+            play = "https://gwbe.jw5cqzrc.work/api/resource-pool/m3u8/decode/by/path?path=" + urllib.parse.quote(play, safe="")
+        elif play and isinstance(play, str) and play.startswith("/api/"):
+            play = "https://mdaiapi.2346dv1m.work" + play
+        elif play and isinstance(play, str) and play.startswith("/"):
+            play = base + "/m3u8/proxy?path=" + urllib.parse.quote(play, safe="")
+        return _finish(attempts, base, vid, play, referer="https://2048ai.vip/")
+    if name == "jinguo":
+        base = "https://jinguoduanju.app"
+        doc = _json_get(base + "/api/v1/dramas?displayArea=HOME_FEED", attempts, "catalog")
+        rows = _rows(doc)
+        vid = _find_first(rows, ["id"]) if rows else None
+        if not vid:
+            return None
+        d = _json_get(f"{base}/api/v1/dramas/{vid}", attempts, "detail")
+        eps = (d or {}).get("episodes") or []
+        if not eps:
+            return _finish(attempts, base, vid, None, play_detail="详情无分集")
+        epid = eps[0].get("id")
+        auth = _curl_json(base + "/api/v1/auth/device", attempts, "play", method="POST",
+                          payload={"deviceId": "h5:" + str(uuid.uuid4()),
+                                   "channelCode": None, "attributionToken": None},
+                          headers={"Origin": base, "Referer": base + "/"})
+        token = (auth or {}).get("token")
+        if not token:
+            return _finish(attempts, base, vid, None, play_detail="禁果设备注册未返回token")
+        pdoc = _curl_json(f"{base}/api/v1/episodes/{epid}/play", attempts, "play",
+                          headers={"Authorization": "Bearer " + token,
+                                   "Origin": base, "Referer": base + "/"})
+        play = (pdoc or {}).get("videoUrl")
+        return _finish(attempts, base, vid, play, referer=base + "/",
+                       play_detail="禁果play接口未返回videoUrl")
+    if name == "huangju":
+        auth = _curl_json("https://api.huangju.net/auth/guest", attempts, "catalog", method="POST",
+                          payload={"deviceId": str(uuid.uuid4())},
+                          headers={"Referer": "https://huangju.net/"})
+        token = (auth or {}).get("token") or ((auth or {}).get("data") or {}).get("token")
+        if not token:
+            return None
+        headers = {"Authorization": "Bearer " + token, "Referer": "https://huangju.net/"}
+        doc = _json_get("https://api.huangju.net/dramas?page=1&sort=new", attempts, "catalog", headers=headers)
+        rows = _rows(doc)
+        if not rows:
+            return None
+        for row in rows[:3]:
+            slug, vid = row.get("slug"), row.get("id")
+            key = f"{slug}-{vid}" if slug and vid else str(vid)
+            d = _json_get(f"https://api.huangju.net/dramas/{key}", attempts, "detail", headers=headers)
+            if not d:
+                continue
+            eps = d.get("episodes") or []
+            if not eps:
+                continue
+            epid = eps[0].get("id")
+            # play 响应带 CloudFront 签名 Cookie，m3u8 必须带 cookie 经分发域拉
+            play, cookie = None, ""
+            try:
+                cmd = ["curl", "-sS", "-i", "--max-time", "20", "-A", UA["User-Agent"],
+                       "-H", "Authorization: Bearer " + token,
+                       "-H", "Referer: https://huangju.net/",
+                       f"https://api.huangju.net/play/{epid}"]
+                r = subprocess.run(cmd, capture_output=True, timeout=30)
+                # 代理 CONNECT 头块在前：按 JSON 起始切分，cookie 从全部头里抓
+                idx = r.stdout.rfind(b"\r\n\r\n{")
+                head, body = (r.stdout[:idx], r.stdout[idx + 4:]) if idx >= 0 else (r.stdout, b"")
+                cookies = re.findall(rb"(?im)^set-cookie:\s*([^;\r\n]+)", head)
+                cookie = "; ".join(c.decode("utf-8", "ignore") for c in cookies)
+                pdoc = json.loads(body.decode("utf-8"))
+                play = pdoc.get("url") or _find_play(pdoc)
+                attempts.append(_attempt(f"https://api.huangju.net/play/{epid}", "play",
+                                         bool(play), 200 if play else None,
+                                         None if play else "no url",
+                                         f"cookie={'yes' if cookie else 'no'}"))
+            except Exception as e:
+                attempts.append(_attempt(f"https://api.huangju.net/play/{epid}", "play",
+                                         False, None, f"{type(e).__name__}: {e}"[:200]))
+            if play and cookie:
+                media = play
+                try:
+                    cmd = ["curl", "-sS", "--max-time", "15", "-A", UA["User-Agent"],
+                           "-H", f"Cookie: {cookie}",
+                           "-H", "Referer: https://huangju.net/",
+                           "-w", "\n__HTTP__%{http_code}", media]
+                    r = subprocess.run(cmd, capture_output=True, timeout=25)
+                    m = re.search(rb"\n__HTTP__(\d{3})\s*$", r.stdout)
+                    status = int(m.group(1)) if m else None
+                    body = r.stdout[:m.start()] if m else r.stdout
+                    ok = status == 200 and b"#EXTM3U" in body[:64]
+                    attempts.append(_attempt(media, "play", ok, status,
+                                             None if ok else f"http{status} signed-cookie m3u8",
+                                             "cloudfront signed cookie"))
+                    return _health_result({"catalog": _stage(True, "huangju"),
+                                           "detail": _stage(True, key),
+                                           "play": _stage(ok, host_of(play) if ok else f"http{status}")},
+                                          attempts)
+                except Exception as e:
+                    attempts.append(_attempt(media, "play", False, None, f"{type(e).__name__}: {e}"[:200]))
+            return _finish(attempts, "huangju", key, play, referer="https://huangju.net/",
+                           play_detail="黄剧play接口未返回url")
+        return _health_result({"catalog": _stage(True, "huangju"),
+                               "detail": _stage(False, "详情接口异常: slug-id均失败"),
+                               "play": _stage(False, "detail failed")}, attempts)
     return None
 
 def _health_html_full(name, sources):
-    # HTML源：目录页找详情链接 -> 详情页提取m3u8/mp4；51详情页含epPlaySrcs/m3u8
-    attempts=[]
-    urls=[]
-    if name=="51duanju":
-        urls=[u.rstrip("/")+"/ranks/hot/" for u in sources.get(name,[]) if "{url}" not in u][:3] or ["https://51djweb.com/ranks/hot/"]
-    elif name in CATALOG_PROBES:
-        urls=[CATALOG_PROBES[name]]
-    for u in sources.get(name,[]):
-        if "{url}" not in u and u not in urls: urls.append(u)
-    for url in urls[:4]:
-        status,final,body,err=fetch_page(url,timeout=15)
-        text=body.decode("utf-8","ignore")
-        ok=status==200 and len(body)>100
-        attempts.append(_attempt(url,"catalog",ok,status,None if ok else (err or f"http{status}"),f"final={final} bytes={len(body)}"))
-        if not ok: continue
-        # 直接在目录页找播放地址（部分源首页即带）
-        links=re.findall(r'href=["\']([^"\']*(?:/video/|/detail|/play/|/vod/|/show/|/v/|ep-)[^"\']*)["\']',text)
-        links=[urllib.parse.urljoin(final or url,l) for l in dict.fromkeys(links)][:3]
-        if not links:
-            if name in SKIP_REASONS:
-                return _health_result({"catalog":_stage(True,url),"detail":_stage(True,"无法模拟详情，不计异常"),"play":_stage(True,"无法模拟播放，不计异常: "+SKIP_REASONS[name])},attempts)
-            continue
-        for link in links:
-            s2,f2,b2,e2=fetch_page(link,timeout=15)
-            t2=b2.decode("utf-8","ignore")
-            dok=s2==200 and len(b2)>100
-            attempts.append(_attempt(link,"detail",dok,s2,None if dok else (e2 or f"http{s2}"),f"final={f2} bytes={len(b2)}"))
-            if not dok: continue
-            t2=t2.replace("\\/","/").replace("\\u0026","&")
-            plays=re.findall(r'https?://[^\s"\'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"\'<>\\]*)?',t2)
-            plays=[x.replace("\\/","/") for x in plays]
-            if plays:
-                return _finish(attempts,url,link,plays[0],referer=url)
-            if name in SKIP_REASONS:
-                return _finish(attempts,url,link,play_skip=SKIP_REASONS[name])
-            # 详情通但无直链：再跟一层播放页链接
-            plinks=re.findall(r'href=["\']([^"\']*(?:/play|ep-)[^"\']*)["\']',t2)
-            for pl in [urllib.parse.urljoin(f2 or link,x) for x in dict.fromkeys(plinks)][:2]:
-                s3,f3,b3,e3=fetch_page(pl,timeout=15)
-                plays=re.findall(r'https?://[^\s"\'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"\'<>\\]*)?',b3.decode("utf-8","ignore"))
-                attempts.append(_attempt(pl,"detail",s3==200,s3,None if s3==200 else (e3 or f"http{s3}"),f"bytes={len(b3)}"))
-                if plays:
-                    return _finish(attempts,url,link,plays[0].replace("\\/","/"),referer=link)
-            return _finish(attempts,url,link,play_skip="详情页SSR未含m3u8（需镜像域名SSR或JS渲染），巡检无法直取") if name=="51duanju" else _finish(attempts,url,link,play_skip="详情页未提取到播放直链，无法模拟播放")
     return None
 
 
@@ -1023,11 +1407,11 @@ def health_checks(sources):
             elif name == "hongguo":
                 result = _health_hongguo(sources)
             else:
-                result = _health_api_full(name, sources) or _health_html_full(name, sources) or _health_catalog_only(name, sources)
-                # catalog_only兜底时skip写明原因
-                for _k in ("detail","play"):
-                    if result["stages"][_k]["ok"] is None and result["stages"][_k]["detail"]=="skip":
-                        result["stages"][_k]["detail"]=SKIP_REASONS.get(name,"详情/播放无公开口径可抽，目录页未提取到详情链接")
+                result = _health_api_full(name, sources) or _health_catalog_only(name, sources)
+                if name in NO_PLAY_TEST and result["stages"]["catalog"]["ok"]:
+                    # 真无法模拟播放：去掉播放测试，目录通标绿不计异常
+                    result["stages"]["detail"] = _stage(True, NO_PLAY_TEST[name])
+                    result["stages"]["play"] = _stage(True, NO_PLAY_TEST[name])
         except Exception as e:  # noqa: BLE001
             stages = {"catalog": _stage(False, e), "detail": _stage(False, "error"),
                       "play": _stage(False, "error")}
