@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -204,76 +205,62 @@ func TestYeguoCryptoDiscoveryIgnoresSourceGate(t *testing.T) {
 	}
 }
 
-// 2026-12-29/30：野果换到 zkhypxsi.cc / bqjduioa.cc / ygdj41.com 族（国内直连
-// 200），页面镜像与 API 各自独立。内置池必须排在最前，远程配置同步；旧域名族
-// 保留在池尾兜底。
-func TestYeguoMirrorsPreferDirectZkhypxsi(t *testing.T) {
-	wantMirrors := []string{
-		"https://22e8d4.zkhypxsi.cc",
-		"https://api.zkhypxsi.cc",
-		"https://as.zkhypxsi.cc",
-		"https://blue.zkhypxsi.cc",
-		"https://www.zkhypxsi.cc",
-		"https://ygdj41.com",
-		"https://api.bqjduioa.cc",
-		"https://22e8d4.bqjduioa.cc",
-		"https://as.bqjduioa.cc",
-		"https://blue.bqjduioa.cc",
-		"https://www.bqjduioa.cc",
-		"https://ygdj40.com",
-		"https://www.ygdj40.com",
-		"https://22e8d4.nmaebrfd.cc",
-		"https://as.nmaebrfd.cc",
-		"https://blue.nmaebrfd.cc",
-		"https://www.nmaebrfd.cc",
+// 2026-12-29/30：野果内置兜底池只校验结构不变量（非空、条目合法、无重复、
+// 首条与 base 常量一致、每个域名都能被识别为野果），不与远程配置逐条比对：
+// 远程换域名后以远程配置为准，内置池允许滞后。
+func TestYeguoMirrorsBuiltinFallbackInvariants(t *testing.T) {
+	if len(yeguoBaseMirrors) == 0 || yeguoBaseURL != yeguoBaseMirrors[0] {
+		t.Fatalf("yeguoBaseURL = %q, yeguoBaseMirrors = %v", yeguoBaseURL, yeguoBaseMirrors)
 	}
-	if len(yeguoBaseMirrors) != len(wantMirrors) {
-		t.Fatalf("yeguoBaseMirrors = %v, want %v", yeguoBaseMirrors, wantMirrors)
+	if len(yeguoAPIBaseMirrors) == 0 || yeguoAPIBaseURL != yeguoAPIBaseMirrors[0] {
+		t.Fatalf("yeguoAPIBaseURL = %q, yeguoAPIBaseMirrors = %v", yeguoAPIBaseURL, yeguoAPIBaseMirrors)
 	}
-	for index, want := range wantMirrors {
-		if yeguoBaseMirrors[index] != want {
-			t.Fatalf("yeguoBaseMirrors[%d] = %q, want %q", index, yeguoBaseMirrors[index], want)
+	assertBuiltinMirrorPool(t, "yeguo", yeguoBaseMirrors)
+	assertBuiltinMirrorPool(t, "yeguo-api", yeguoAPIBaseMirrors)
+	for _, origin := range append(append([]string{}, yeguoBaseMirrors...), yeguoAPIBaseMirrors...) {
+		parsed, err := url.Parse(origin)
+		if err != nil || parsed.Hostname() == "" {
+			t.Fatalf("野果镜像无法解析: %q", origin)
+		}
+		if got := providerSourceForURL("https://" + parsed.Hostname() + "/x"); got != sourceYeguo {
+			t.Fatalf("providerSourceForURL(%s) = %q, want %q", parsed.Hostname(), got, sourceYeguo)
 		}
 	}
-	if yeguoBaseURL != wantMirrors[0] {
-		t.Fatalf("yeguoBaseURL = %q, want %q", yeguoBaseURL, wantMirrors[0])
-	}
-	if len(yeguoAPIBaseMirrors) < 3 || yeguoAPIBaseMirrors[0] != "https://api.zkhypxsi.cc" ||
-		yeguoAPIBaseMirrors[1] != "https://api.bqjduioa.cc" {
-		t.Fatalf("yeguoAPIBaseMirrors = %v, want api.zkhypxsi.cc + api.bqjduioa.cc first", yeguoAPIBaseMirrors)
-	}
-	for _, host := range []string{"22e8d4.zkhypxsi.cc", "api.zkhypxsi.cc", "as.zkhypxsi.cc", "ygdj41.com",
-		"22e8d4.bqjduioa.cc", "api.bqjduioa.cc", "blue.bqjduioa.cc",
-		"22e8d4.nmaebrfd.cc", "as.nmaebrfd.cc", "api.nmaebrfd.cc", "ygdj40.com",
+	// 旧域名族保留兼容识别，旧缓存里的 URL 不能失去归属。
+	for _, host := range []string{"22e8d4.nmaebrfd.cc", "as.nmaebrfd.cc", "api.nmaebrfd.cc",
 		"22e8d4.hcyhkokt.cc", "as.hcyhkokt.cc", "api.hcyhkokt.cc",
-		"22e8d4.jihhwozu.cc", "api.jihhwozu.cc"} {
+		"22e8d4.jihhwozu.cc", "as.jihhwozu.cc", "api.jihhwozu.cc"} {
 		if got := providerSourceForURL("https://" + host + "/x"); got != sourceYeguo {
 			t.Fatalf("providerSourceForURL(%s) = %q, want %q", host, got, sourceYeguo)
 		}
 	}
-
-	// 远程配置同步检查（与黄豆失效镜像单测同款）。
-	remote := readProviderMirrorConfigSources(t)["yeguo"]
-	if len(remote) != len(yeguoBaseMirrors) {
-		t.Fatalf("config yeguo mirrors = %v, want %v", remote, yeguoBaseMirrors)
-	}
-	for index := range yeguoBaseMirrors {
-		if remote[index] != yeguoBaseMirrors[index] {
-			t.Fatalf("config yeguo mirrors = %v, want %v", remote, yeguoBaseMirrors)
-		}
+	if configured := readProviderMirrorConfigSources(t)["yeguo"]; len(configured) == 0 {
+		t.Fatal("config 缺少 yeguo 镜像")
 	}
 }
 
 // API 域名候选：第一个域名失败（连接错误或非 2xx）必须自动落到下一个。
+// 期望域名从 yeguoAPIBaseMirrors 动态取，远程换域名同步内置池时无需改用例。
 func TestYeguoAPICallFallsBackToNextBase(t *testing.T) {
 	resetProviderMirrorCaches()
+	if len(yeguoAPIBaseMirrors) < 2 {
+		t.Fatalf("yeguoAPIBaseMirrors 至少需要 2 条: %v", yeguoAPIBaseMirrors)
+	}
+	hostOf := func(origin string) string {
+		parsed, err := url.Parse(origin)
+		if err != nil || parsed.Hostname() == "" {
+			t.Fatalf("野果 API 镜像无法解析: %q", origin)
+		}
+		return parsed.Hostname()
+	}
+	firstHost, secondHost := hostOf(yeguoAPIBaseMirrors[0]), hostOf(yeguoAPIBaseMirrors[1])
 	var hosts []string
 	downloader := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		if request.URL.String() == providerMirrorConfigURL {
 			return sourceFixtureResponse(request, http.StatusOK, `{"version":1,"ttl_seconds":3600,"sources":{}}`), nil
 		}
 		hosts = append(hosts, request.URL.Hostname())
-		if request.URL.Hostname() == "api.zkhypxsi.cc" {
+		if request.URL.Hostname() == firstHost {
 			return sourceFixtureResponse(request, http.StatusBadGateway, `bad gateway`), nil
 		}
 		return sourceFixtureResponse(request, http.StatusOK, `{"errcode":0,"data":{"list":[{"video_id":"1","title":"新剧"}]}}`), nil
@@ -282,8 +269,8 @@ func TestYeguoAPICallFallsBackToNextBase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("API 域名兜底失败: %v", err)
 	}
-	if len(hosts) < 2 || hosts[0] != "api.zkhypxsi.cc" || hosts[1] != "api.bqjduioa.cc" {
-		t.Fatalf("请求域名顺序 = %v, want [api.zkhypxsi.cc api.bqjduioa.cc]", hosts)
+	if len(hosts) < 2 || hosts[0] != firstHost || hosts[1] != secondHost {
+		t.Fatalf("请求域名顺序 = %v, want [%s %s]", hosts, firstHost, secondHost)
 	}
 	if items := yeguoDramas(decoded); len(items) != 1 || items[0].Title != "新剧" {
 		t.Fatalf("兜底响应解析异常: %#v", items)

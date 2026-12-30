@@ -286,31 +286,27 @@ func TestHeitaoRegistrationAndExcludedCategory(t *testing.T) {
 	if got := rewriteMaccmsAPIMediaHost(sourceHeitao, "https://play.djqiepian.app/vod/t-1/ep-1/index.m3u8"); got != "https://play.djqiepian.app/vod/t-1/ep-1/index.m3u8" {
 		t.Fatalf("已可达域名不应被改写: %q", got)
 	}
-	// 四站地址池：官方公布/发布页域名全登记，采集接口在前、兜底在后。
-	// 2026-12-26 大陆实测后排序：森林 senlinzy5+反代在前，155 直连恢复
-	// 排前、反代第三，奶香香只有反代可通排池首、20/2 号次之。
-	for source, want := range map[string]int{
-		sourceSenlin: 5, source155: 24, sourceNaixx: 33, sourceChangzhang: 5,
-	} {
+	// 四站内置池只校验结构不变量（非空、条目合法、无重复），并确认保留反代模板
+	// 兜底；不锁定具体条数/顺序——远程配置换域名后同步内置池无需改用例。
+	for _, source := range []string{sourceSenlin, source155, sourceNaixx, sourceChangzhang} {
 		pool, ok := maccmsAPIProfileFor(source)
-		if !ok || len(pool.builtins) != want {
-			t.Fatalf("%s 线路池数量错误: %d", source, len(pool.builtins))
+		if !ok {
+			t.Fatalf("%s profile 未注册", source)
 		}
+		assertBuiltinMirrorPool(t, source, pool.builtins)
 	}
-	if pool, _ := maccmsAPIProfileFor(sourceSenlin); pool.builtins[0] != "https://senlinzy5.com" ||
-		pool.builtins[1] != "https://corsproxy.link/?url={url}" ||
-		pool.builtins[2] != "https://corsproxy.site/?url={url}" {
-		t.Fatalf("森林线路池顺序错误: %v", pool.builtins)
-	}
-	if pool, _ := maccmsAPIProfileFor(source155); pool.builtins[0] != "https://www.155api.com" ||
-		pool.builtins[2] != "https://corsproxy.link/?url={url}" ||
-		pool.builtins[3] != "https://corsproxy.site/?url={url}" {
-		t.Fatalf("155 线路池顺序错误: %v", pool.builtins[:4])
-	}
-	if pool, _ := maccmsAPIProfileFor(sourceNaixx); pool.builtins[0] != "https://corsproxy.link/?url={url}" ||
-		pool.builtins[1] != "https://corsproxy.site/?url={url}" ||
-		pool.builtins[2] != "https://naixxzy20.com" || pool.builtins[3] != "https://naixxzy2.com" {
-		t.Fatalf("奶香香线路池顺序错误: %v", pool.builtins[:4])
+	for _, source := range []string{sourceSenlin, source155, sourceNaixx} {
+		pool, _ := maccmsAPIProfileFor(source)
+		hasProxy := false
+		for _, origin := range pool.builtins {
+			if isMaccmsAPIProxyTemplate(origin) {
+				hasProxy = true
+				break
+			}
+		}
+		if !hasProxy {
+			t.Fatalf("%s 内置池缺少反代模板兜底: %v", source, pool.builtins)
+		}
 	}
 	downloader := senlinFixture(t, []string{"https://api.heitao.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
 		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":2,"list":[{"vod_id":201,"vod_name":"示例短剧甲","type_id":17,"type_name":"都市其他","vod_pic":"https://img.test/a.jpg"},{"vod_id":202,"vod_name":"示例短剧乙","type_id":64,"type_name":"校园爱情","vod_pic":"https://img.test/b.jpg"}]}`), nil
@@ -509,22 +505,34 @@ func TestModuHTTPDirectLineFullChain(t *testing.T) {
 	profile, _ := maccmsAPIProfileFor(sourceModu)
 	d := &Downloader{providerHosts: map[string]string{}}
 	bases := maccmsAPICandidateBases(d, context.Background(), profile)
-	wantBases := []string{
+	wantPrefix := []string{
 		"http://www.mdzyapi.com/api.php/provide/vod/",
 		"https://www.mdzyapi.com/api.php/provide/vod/",
 		"https://pz.v88.qzz.io/?url={url}",
-		"http://caiji.moduapi.cc/api.php/provide/vod/",
-		"https://caiji.moduapi.cc/api.php/provide/vod/",
-		"https://mdzyapi.com/api.php/provide/vod/",
-		"https://corsproxy.link/?url={url}",
-		"https://corsproxy.site/?url={url}",
 	}
-	if len(bases) != len(wantBases) {
-		t.Fatalf("候选线路错误: %v", bases)
+	if len(bases) < len(wantPrefix) {
+		t.Fatalf("候选线路不足: %v", bases)
 	}
-	for i := range wantBases {
-		if bases[i] != wantBases[i] {
+	for i := range wantPrefix {
+		if bases[i] != wantPrefix[i] {
 			t.Fatalf("候选第 %d 条错误: %v", i, bases)
+		}
+	}
+	// 远程条目之后用内置池补齐且不重复：逐条按内置池动态推导，不锁死具体域名。
+	seenBase := map[string]bool{}
+	for _, base := range bases {
+		if seenBase[base] {
+			t.Fatalf("候选线路重复: %v", bases)
+		}
+		seenBase[base] = true
+	}
+	for _, builtin := range profile.builtins {
+		want := builtin
+		if !isMaccmsAPIProxyTemplate(builtin) {
+			want = strings.TrimRight(builtin, "/") + profile.apiPath
+		}
+		if !seenBase[want] {
+			t.Fatalf("内置线路 %q 未进入候选: %v", want, bases)
 		}
 	}
 	// http 线请求地址拼接与反代目标源（首条非模板 = http 直连）。
@@ -760,6 +768,12 @@ func itoaForTest(value int) string {
 func TestSenlinCoverFallbackChain(t *testing.T) {
 	resetProviderMirrorCaches()
 	t.Cleanup(resetProviderMirrorCaches)
+	// 反代模板从当前生效的池动态取，远程换反代域名后无需改断言。
+	template := proxyTemplateForSource(sourceSenlin)
+	if template == "" {
+		t.Fatal("森林缺少反代模板兜底")
+	}
+	proxyPrefix := strings.TrimSuffix(template, maccmsAPIProxyPlaceholder)
 	for _, dead := range []string{
 		"https://1028.slp261028.top/upload/vod/20261225-1/abc.png",
 		"https://1111.slp261111.top/upload/vod/20260613-1/abc.jpg",
@@ -771,10 +785,10 @@ func TestSenlinCoverFallbackChain(t *testing.T) {
 		if len(addresses) != 3 ||
 			!strings.HasPrefix(addresses[0], "https://2604.senlin2026.com/") ||
 			!strings.HasPrefix(addresses[1], "https://2605.senlin2026.com/") ||
-			!strings.HasPrefix(addresses[2], "https://corsproxy.link/?url=") {
+			!strings.HasPrefix(addresses[2], proxyPrefix) {
 			t.Fatalf("森林封面回退链错误: %v", addresses)
 		}
-		target, err := url.QueryUnescape(strings.TrimPrefix(addresses[2], "https://corsproxy.link/?url="))
+		target, err := url.QueryUnescape(strings.TrimPrefix(addresses[2], proxyPrefix))
 		if err != nil || !strings.Contains(target, ".slp26") || !strings.Contains(target, "/upload/vod/") {
 			t.Fatalf("反代兜底目标应为原始死域名封面: %q %v", target, err)
 		}
@@ -801,6 +815,12 @@ func TestSenlinCoverFallbackChain(t *testing.T) {
 func TestSenlinCoverDownloadFallsBack(t *testing.T) {
 	resetProviderMirrorCaches()
 	t.Cleanup(resetProviderMirrorCaches)
+	template := proxyTemplateForSource(sourceSenlin)
+	parsedTemplate, parseErr := url.Parse(template)
+	if template == "" || parseErr != nil || parsedTemplate.Hostname() == "" {
+		t.Fatalf("森林缺少反代模板兜底: %q %v", template, parseErr)
+	}
+	proxyHost := parsedTemplate.Hostname()
 	jpeg := "\xff\xd8\xff\xe0synthetic"
 	// 2604 偶发 404 → 换 2605 成功。
 	var hosts []string
@@ -829,7 +849,7 @@ func TestSenlinCoverDownloadFallsBack(t *testing.T) {
 			return sourceFixtureResponse(request, http.StatusNotFound, "not found"), nil
 		case "2605.senlin2026.com":
 			return nil, errors.New("connection reset by peer")
-		case "corsproxy.link":
+		case proxyHost:
 			target, _ := url.QueryUnescape(request.URL.Query().Get("url"))
 			if !strings.HasPrefix(target, "https://1028.slp261028.top/upload/vod/") {
 				t.Errorf("反代封面目标错误: %q", target)
@@ -844,8 +864,8 @@ func TestSenlinCoverDownloadFallsBack(t *testing.T) {
 		ID: "senlin:102", Source: sourceSenlin,
 		Cover: "https://1028.slp261028.top/upload/vod/20261225-1/abc.png",
 	}, false)
-	if err != nil || path == "" || len(hosts) != 3 || hosts[2] != "corsproxy.link" {
-		t.Fatalf("森林封面反代兜底失败: path=%q hosts=%v err=%v", path, hosts, err)
+	if err != nil || path == "" || len(hosts) != 3 || hosts[2] != proxyHost {
+		t.Fatalf("森林封面反代兜底失败: path=%q hosts=%v wantProxy=%s err=%v", path, hosts, proxyHost, err)
 	}
 }
 
