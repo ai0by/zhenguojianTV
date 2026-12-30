@@ -1,0 +1,29 @@
+name: Source Check
+
+"on":
+  schedule:
+    - cron: "50 0 * * *"
+  workflow_dispatch:
+
+jobs:
+  source-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install dependencies
+        run: pip install cryptography
+
+      - name: Run source check
+        run: |
+          if [ ! -f scripts/source_check.py ]; then
+            echo "::error::scripts/source_check.py does not exist"
+            exit 1
+          fi
+          python scripts/source_check.py
