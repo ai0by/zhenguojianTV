@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"errors"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -244,5 +246,82 @@ func TestFilterMenuCategoriesDropsEmptyOnlyWhenIndexHasData(t *testing.T) {
 	}
 	if names["空分类"] {
 		t.Fatalf("空分类不应出现在缓存菜单里: %+v", got)
+	}
+}
+
+func TestSearchModeLocalNeverHitsRemoteAndEmptyWarns(t *testing.T) {
+	engine := newShardTestEngine(t)
+	payload := catalogSnapshotPayload{Source: sourceTaohua, Part: "p001", Items: []nativeDrama{
+		{ID: "taohua:1", Source: sourceTaohua, Title: "森林秘事", Category: "国产",
+			Tags: []string{"国产", "悬疑"}},
+		{ID: "taohua:2", Source: sourceTaohua, Title: "无关剧名", Category: "欧美"},
+	}}
+	if err := engine.applyCatalogSnapshotPart(sourceTaohua, payload); err != nil {
+		t.Fatal(err)
+	}
+	// 分片大站源 + 本地缓存搜索：直接命中本地分片索引，不触碰 downloader。
+	hit, err := engine.nativeCatalogOnce(context.Background(), nativeInput{
+		Source: sourceTaohua, Query: "秘事", SearchMode: searchModeLocal,
+	})
+	if err != nil || !hit.LocalSearch || len(hit.Items) != 1 || hit.Items[0].ID != "taohua:1" {
+		t.Fatalf("本地缓存搜索应命中分片索引: %+v err=%v", hit, err)
+	}
+	if hit.Warning != "" {
+		t.Fatalf("有命中不应带空结果提示: %q", hit.Warning)
+	}
+	miss, err := engine.nativeCatalogOnce(context.Background(), nativeInput{
+		Source: sourceTaohua, Query: "根本不存在的关键词", SearchMode: searchModeLocal,
+	})
+	if err != nil || len(miss.Items) != 0 || !miss.LocalSearch {
+		t.Fatalf("本地缓存搜索无命中应返回空结果: %+v err=%v", miss, err)
+	}
+	if miss.Warning != localSearchEmptyWarning {
+		t.Fatalf("本地缓存搜索无命中应提示可切远程: %q", miss.Warning)
+	}
+	// 非分片源 + 本地缓存搜索：只过滤本地剧库，同样不联网。
+	engine.catalogs[sourceWangguo] = []nativeDrama{
+		{ID: "wangguo:1", Source: sourceWangguo, Title: "总裁的秘密"},
+		{ID: "wangguo:2", Source: sourceWangguo, Title: "别的剧"},
+	}
+	local, err := engine.nativeCatalogOnce(context.Background(), nativeInput{
+		Source: sourceWangguo, Query: "总裁", SearchMode: searchModeLocal,
+	})
+	if err != nil || !local.LocalSearch || len(local.Items) != 1 || local.Items[0].ID != "wangguo:1" {
+		t.Fatalf("非分片源本地缓存搜索应过滤本地剧库: %+v err=%v", local, err)
+	}
+}
+
+func TestRemoteSearchFailureFallsBackToShardIndex(t *testing.T) {
+	engine := newShardTestEngine(t)
+	payload := catalogSnapshotPayload{Source: sourceTaohua, Part: "p001", Items: []nativeDrama{
+		{ID: "taohua:1", Source: sourceTaohua, Title: "森林秘事", Category: "国产"},
+	}}
+	if err := engine.applyCatalogSnapshotPart(sourceTaohua, payload); err != nil {
+		t.Fatal(err)
+	}
+	if !engine.shardLocalFirstEnabled(sourceTaohua) {
+		t.Fatal("已下载分片的站源应启用本地分片索引")
+	}
+	boom := errors.New("remote down")
+	fallback, err := engine.remoteSearchFallback(nativeInput{
+		Source: sourceTaohua, Query: "秘事", SearchMode: searchModeRemote,
+	}, nativeCatalogResult{}, boom)
+	if err != nil || !fallback.LocalSearch || len(fallback.Items) != 1 {
+		t.Fatalf("远程搜索失败应降级本地分片索引: %+v err=%v", fallback, err)
+	}
+	if !strings.Contains(fallback.Warning, "本地缓存") {
+		t.Fatalf("降级结果应提示已使用本地缓存: %q", fallback.Warning)
+	}
+	// 本地模式不会走远程失败兜底（它根本不发远程请求）。
+	if _, err := engine.remoteSearchFallback(nativeInput{
+		Source: sourceTaohua, Query: "秘事", SearchMode: searchModeLocal,
+	}, nativeCatalogResult{}, boom); err != boom {
+		t.Fatalf("本地模式不应进入远程失败兜底: %v", err)
+	}
+	// 非分片源维持原样报错，不拿有界本地缓存冒充搜索结果。
+	if _, err := engine.remoteSearchFallback(nativeInput{
+		Source: sourceHongguo, Query: "秘事", SearchMode: searchModeRemote,
+	}, nativeCatalogResult{}, boom); err != boom {
+		t.Fatalf("非分片源远程失败应直接报错: %v", err)
 	}
 }

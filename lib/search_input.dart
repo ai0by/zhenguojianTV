@@ -3,6 +3,52 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 
+/// 搜索方式选择（0.9.5）：远程搜索 / 本地缓存。
+///
+/// [mode] 取 'remote'（远程优先，分片大站源远程失败时降级本地缓存并提示）
+/// 或 'local'（仅搜索本地缓存，不联网）。
+class SearchModeSelector extends StatelessWidget {
+  const SearchModeSelector({
+    super.key,
+    required this.mode,
+    required this.onChanged,
+  });
+
+  final String mode;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final local = mode == 'local';
+    // Wrap 而不是 Row：窄屏 / 大字体下两个选项可以折行，不会横向溢出。
+    return Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        ChoiceChip(
+          key: const ValueKey('search-mode-remote'),
+          avatar: const Icon(Icons.cloud_outlined, size: 16),
+          label: const Text('远程搜索'),
+          selected: !local,
+          visualDensity: VisualDensity.compact,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          onSelected: (_) => onChanged('remote'),
+        ),
+        ChoiceChip(
+          key: const ValueKey('search-mode-local'),
+          avatar: const Icon(Icons.storage_rounded, size: 16),
+          label: const Text('本地缓存'),
+          selected: local,
+          visualDensity: VisualDensity.compact,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          onSelected: (_) => onChanged('local'),
+        ),
+      ],
+    );
+  }
+}
+
 class SearchInput extends StatefulWidget {
   const SearchInput({
     super.key,

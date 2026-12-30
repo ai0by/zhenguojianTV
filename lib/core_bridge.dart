@@ -367,6 +367,26 @@ abstract class AppRepository {
     String sort = '',
     bool force = false,
   });
+
+  /// 搜索（0.9.5）：[searchMode] 为 'remote'（远程优先，分片大站源远程
+  /// 失败时降级本地索引并提示）或 'local'（仅本地缓存，不联网）。
+  /// 默认实现退回 [catalog]，不关心搜索方式的假仓库照常工作。
+  Future<CatalogPage> search(
+    String source, {
+    required String query,
+    int page = 1,
+    String category = '',
+    String sort = '',
+    String searchMode = '',
+    bool force = false,
+  }) => catalog(
+    source,
+    page: page,
+    query: query,
+    category: category,
+    sort: sort,
+    force: force,
+  );
   Future<CatalogPage> cached(
     String source, {
     String category = '',
@@ -1189,6 +1209,28 @@ class NativeRepository extends AppRepository {
       'category': category,
       'sort': sort,
       'force': force,
+    }),
+  );
+
+  @override
+  Future<CatalogPage> search(
+    String source, {
+    required String query,
+    int page = 1,
+    String category = '',
+    String sort = '',
+    String searchMode = '',
+    bool force = false,
+  }) async => CatalogPage.fromJson(
+    await _read('catalog-$source', {
+      'action': 'catalog',
+      'source': source,
+      'page': page,
+      'query': query,
+      'category': category,
+      'sort': sort,
+      'force': force,
+      if (searchMode.isNotEmpty) 'searchMode': searchMode,
     }),
   );
   @override

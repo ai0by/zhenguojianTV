@@ -813,11 +813,19 @@ class RemoteEpisodeButton extends StatelessWidget {
 /// - 屏幕键盘（[TvSearchKeyboard]）：只用遥控器就能打字，且是默认焦点；
 /// - 输入框保留：有输入法的设备点一下照样用 IME；
 /// - 热门搜索：直接从当前剧库取片名，无输入法也能一键搜到正在看的剧。
+/// 电视搜索提交结果（0.9.5）：关键词 + 搜索方式（'remote' / 'local'）。
+class TelevisionSearchSubmission {
+  const TelevisionSearchSubmission(this.query, this.mode);
+  final String query;
+  final String mode;
+}
+
 class TelevisionSearchDialog extends StatefulWidget {
   const TelevisionSearchDialog({
     super.key,
     required this.initialValue,
     required this.title,
+    this.searchMode = 'remote',
     this.suggestions,
     this.recentSearches = const [],
     this.hotSearches = const [],
@@ -834,12 +842,16 @@ class TelevisionSearchDialog extends StatefulWidget {
   final String initialValue;
   final String title;
 
+  /// 当前搜索方式（0.9.5）：'remote' 远程优先 / 'local' 仅本地缓存。
+  final String searchMode;
+
   @override
   State<TelevisionSearchDialog> createState() => _TelevisionSearchDialogState();
 }
 
 class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
   late final _controller = TextEditingController(text: widget.initialValue);
+  late String _mode = widget.searchMode == 'local' ? 'local' : 'remote';
 
   @override
   void dispose() {
@@ -883,7 +895,44 @@ class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
 
   void _clear() => _setText('');
 
-  void _submit() => Navigator.pop(context, _controller.text.trim());
+  void _submit() => Navigator.pop(
+    context,
+    TelevisionSearchSubmission(_controller.text.trim(), _mode),
+  );
+
+  Widget _modeButton(
+    BuildContext context, {
+    required Key key,
+    required String label,
+    required bool selected,
+    required VoidCallback onPressed,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    return RemoteTarget(
+      key: key,
+      selected: selected,
+      label: label,
+      onPressed: onPressed,
+      child: Container(
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          color: selected
+              ? colors.primaryContainer
+              : colors.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? colors.onPrimaryContainer : colors.onSurface,
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -914,7 +963,45 @@ class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
                   suggestions: widget.suggestions,
                   onCancel: widget.onCancel,
                   onChanged: (value) => setState(() {}),
-                  onSearch: (value) => Navigator.pop(context, value),
+                  onSearch: (value) => Navigator.pop(
+                    context,
+                    TelevisionSearchSubmission(value, _mode),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                // 搜索方式（0.9.5）：遥控器也能选远程 / 本地缓存。
+                Row(
+                  children: [
+                    Expanded(
+                      child: _modeButton(
+                        context,
+                        key: const ValueKey('tv-search-mode-remote'),
+                        label: '远程搜索',
+                        selected: _mode != 'local',
+                        onPressed: () => setState(() => _mode = 'remote'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _modeButton(
+                        context,
+                        key: const ValueKey('tv-search-mode-local'),
+                        label: '本地缓存',
+                        selected: _mode == 'local',
+                        onPressed: () => setState(() => _mode = 'local'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _mode == 'local'
+                      ? '本地缓存：只搜已下载的分片索引 / 本机剧库，不联网'
+                      : '远程搜索：向站源在线搜索，大站源失败时回退本地缓存',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colors.onSurfaceVariant,
+                  ),
                 ),
                 const SizedBox(height: 10),
                 TvSearchKeyboard(
@@ -950,7 +1037,10 @@ class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
                       for (final word in keywords)
                         RemoteTarget(
                           key: ValueKey('tv-hot-$word'),
-                          onPressed: () => Navigator.pop(context, word),
+                          onPressed: () => Navigator.pop(
+                            context,
+                            TelevisionSearchSubmission(word, _mode),
+                          ),
                           label: '搜索 $word',
                           child: Container(
                             padding: const EdgeInsets.symmetric(
@@ -983,7 +1073,8 @@ class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
           child: const Text('取消'),
         ),
         TextButton(
-          onPressed: () => Navigator.pop(context, ''),
+          onPressed: () =>
+              Navigator.pop(context, TelevisionSearchSubmission('', _mode)),
           child: const Text('清空'),
         ),
         FilledButton(onPressed: _submit, child: const Text('搜索')),

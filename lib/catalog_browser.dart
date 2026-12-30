@@ -412,6 +412,8 @@ class CatalogBrowser {
     String category = '',
     String query = '',
     String sort = '',
+    // 搜索方式（0.9.5）：'remote' 远程优先 / 'local' 仅本地缓存，空等同 remote。
+    String searchMode = '',
     bool more = false,
     bool force = false,
     bool useCache = false,
@@ -440,7 +442,7 @@ class CatalogBrowser {
               source.id: composeNativeCategory('', filter),
           };
     final key =
-        '${group.sources.map((s) => s.id).join(',')}|$category|$sort|$query';
+        '${group.sources.map((s) => s.id).join(',')}|$category|$sort|$query|$searchMode';
     final session = _sessions.putIfAbsent(key, _CatalogSession.new);
     final generation = ++session.generation;
     final failures = <String, String>{};
@@ -539,14 +541,24 @@ class CatalogBrowser {
       if (more && !entry.hasMore) return;
       final page = more ? entry.nextPage : 1;
       try {
-        final result = await repository.catalog(
-          source,
-          category: requests[source]!,
-          query: query,
-          sort: sort,
-          page: page,
-          force: force,
-        );
+        final result = query.trim().isNotEmpty
+            ? await repository.search(
+                source,
+                category: requests[source]!,
+                query: query,
+                sort: sort,
+                page: page,
+                force: force,
+                searchMode: searchMode,
+              )
+            : await repository.catalog(
+                source,
+                category: requests[source]!,
+                query: query,
+                sort: sort,
+                page: page,
+                force: force,
+              );
         if (generation != session.generation) return;
         final items = <String, Drama>{
           if (more)

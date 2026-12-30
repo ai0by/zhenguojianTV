@@ -20,10 +20,32 @@ import 'player_fixtures.dart';
 class CategoryRepository extends FixtureRepository {
   final categoryRequests = <String>[];
   final sortRequests = <String>[];
+  final searchModes = <String>[];
   Completer<CatalogPage>? pendingComic;
   bool failLegacy = false;
   bool paginate = false;
   final rankRequests = <String>[];
+
+  @override
+  Future<CatalogPage> search(
+    String source, {
+    required String query,
+    int page = 1,
+    String category = '',
+    String sort = '',
+    String searchMode = '',
+    bool force = false,
+  }) {
+    searchModes.add(searchMode);
+    return catalog(
+      source,
+      page: page,
+      query: query,
+      category: category,
+      sort: sort,
+      force: force,
+    );
+  }
 
   @override
   Future<CatalogPage> cached(
@@ -255,6 +277,30 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('search box lets user choose remote or local cache search', (
+    tester,
+  ) async {
+    final repository = CategoryRepository();
+    final store = await mount(tester, repository);
+    await tester.tap(find.byKey(const ValueKey('toggle-search')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('search-mode-remote')), findsOneWidget);
+    expect(find.byKey(const ValueKey('search-mode-local')), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '示例');
+    await tester.tap(find.byTooltip('搜索'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(repository.searchModes, isNotEmpty);
+    expect(repository.searchModes.last, 'remote');
+    await tester.tap(find.byKey(const ValueKey('search-mode-local')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(repository.searchModes.last, 'local');
+    expect(store.searchMode, 'local');
+    expect(find.text('只搜索本地缓存（分片索引 / 本机剧库），不联网'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'each Huangguo entry stands alone and rejects stale replies',

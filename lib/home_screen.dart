@@ -152,6 +152,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _warmupTimer;
   String _submittedQuery = '';
 
+  /// 搜索方式（0.9.5）：'remote' 远程优先（分片大站源远程失败时降级本地
+  /// 分片索引并提示），'local' 仅搜索本地缓存、不联网。搜索框下方可选，
+  /// 选择结果持久化到本地设置。
+  String _searchMode = 'remote';
+
   /// 静默重试：加载失败时不再往发现页抛错误，改为后台按退避重试。
   /// 次数用完就停，真正的原因留在「站源管理」页给用户看。
   Timer? _retryTimer;
@@ -363,6 +368,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool get _searchSuggestions =>
       _group.sources.any((source) => source.searchSuggestions);
   String get _searchHint {
+    if (_searchMode == 'local') return '搜索本地缓存，不联网';
     final online = _group.sources
         .where((source) => source.onlineSearch)
         .toList();
@@ -1524,10 +1530,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _televisionSearch() async {
-    final query = await showDialog<String>(
+    final submission = await showDialog<TelevisionSearchSubmission>(
       context: context,
       builder: (_) => TelevisionSearchDialog(
         initialValue: _search.text,
+        searchMode: _searchMode,
         title: _multiSources.isNotEmpty
             ? '搜索已选站源'
             : _onlineSearch
@@ -1539,8 +1546,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         suggestions: _searchSuggestions ? widget.repository.suggestions : null,
       ),
     );
-    if (query != null && mounted) {
-      _submitSearch(query);
+    if (submission != null && mounted) {
+      if (submission.mode != _searchMode) {
+        final next = submission.mode == 'local' ? 'local' : 'remote';
+        setState(() => _searchMode = next);
+        unawaited(
+          saveUserChange(context, () => widget.store.setSearchMode(next)),
+        );
+      }
+      _submitSearch(submission.query);
     }
   }
 
@@ -1662,6 +1676,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _source = SourceSite.byId(widget.store.source);
     _allSources = widget.store.catalogView.allSources;
     _multiSources = widget.store.multiSources;
+    _searchMode = widget.store.searchMode;
     if (_allSources &&
         _multiSources.isEmpty &&
         widget.store.sources.length > 1) {
@@ -1875,7 +1890,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (more && (_loading || _loadingMore || !_hasMore)) return;
     final generation = ++_generation;
     final group = _group;
-    final query = _onlineSearch ? _search.text.trim() : '';
+    // 「本地缓存」搜索方式下，没有在线搜索能力的站源也把关键词交给原生
+    // 层查本地剧库，而不是只过滤当前已加载的这一页。
+    final query = (_onlineSearch || _searchMode == 'local')
+        ? _search.text.trim()
+        : '';
     // 纯字母关键词既可能是拼音，也可能是站源本身支持的英文标题。
     // 0.8.4 曾在这里直接 return，只过滤“浏览过的本地缓存”，导致未缓存剧目
     // 永远搜不到，同时也误伤真正的英文搜索。现在改为双路并行：
@@ -1946,6 +1965,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         category: filter.compositeCategory,
         query: query,
         sort: remoteSort,
+        searchMode: _searchMode,
         more: more,
         useCache: useCache,
         force: force,
@@ -2063,14 +2083,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _pinyinQuery = '';
       _pinyinPool = const [];
     });
-    if (_onlineSearch) _load();
+    if (_onlineSearch || _searchMode == 'local') _load();
   }
 
   void _searchChanged(String query) {
     _debounce?.cancel();
     _selectionMode = false;
     _selectedDramas.clear();
-    if (_onlineSearch && (_loading || _loadingMore)) {
+    if ((_onlineSearch || _searchMode == 'local') &&
+        (_loading || _loadingMore)) {
       _generation++;
       unawaited(_browser.cancel());
       _loading = _loadingMore = false;
@@ -2082,9 +2103,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _pinyinPool = const [];
     }
     setState(() {});
-    if (_onlineSearch && query.trim().isEmpty) {
+    if ((_onlineSearch || _searchMode == 'local') && query.trim().isEmpty) {
       _debounce = Timer(const Duration(milliseconds: 300), () => _load());
     }
+  }
+
+  /// 切换搜索方式（0.9.5）：写盘并在有搜索词时立刻按新方式重搜。
+  void _setSearchMode(String mode) {
+    final next = mode == 'local' ? 'local' : 'remote';
+    if (_searchMode == next) return;
+    setState(() => _searchMode = next);
+    unawaited(
+      saveUserChange(context, () => widget.store.setSearchMode(next)),
+    );
+    final query = _search.text.trim();
+    if (query.isNotEmpty) _submitSearch(query);
   }
 
   void _submitSearch(String query) {
@@ -2105,8 +2138,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     // 有在线搜索能力的站源走真实在线搜索（`_load` 会把关键词发给站源）；
     // 没有在线搜索能力的站源保留离线搜索，在 `_items` 里本地过滤。
+    // 0.9.5：「本地缓存」搜索方式下所有站源都把关键词交给原生层查本地缓存。
     // 拼音/首字母（0.8.4）：纯字母关键词走本地拼音匹配。
-    if (_onlineSearch) {
+    if (_onlineSearch || _searchMode == 'local') {
       _load();
     } else if (isPinyinQuery(_search.text)) {
       // 不联网的站源本来就在 `_items` 里筛，这里只是把「搜索态」标出来，
@@ -2374,6 +2408,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         (view.release.isNotEmpty && !_remoteRelease) ||
         _category.startsWith('local:') ||
         (!_onlineSearch && _search.text.trim().isNotEmpty) ||
+        (_searchMode == 'local' && _search.text.trim().isNotEmpty) ||
         _pinyinQuery.isNotEmpty;
   }
 
@@ -2703,6 +2738,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _category,
       _hideVip.toString(),
       _onlineSearch.toString(),
+      _searchMode,
       widget.store.profileEpoch.toString(),
       view.sort.name,
       view.release,
@@ -2779,7 +2815,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _items.where((drama) {
         if (!allowed(drama)) return false;
         if (query.isEmpty) return true;
-        if (_onlineSearch) return true;
+        // 远程搜索或本地缓存搜索：关键词已由原生层过滤（本地模式下连没有
+        // 在线搜索能力的站源也走本地剧库过滤），这里不再重复按标题裁剪。
+        if (_onlineSearch || _searchMode == 'local') return true;
         return matchesDramaQuery(drama, query);
       }),
       _effectiveView,
@@ -3141,6 +3179,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               history: widget.store.history,
                               loading: _loading,
                               searchQuery: _tvSearchQuery,
+                              searchMode: _searchMode,
                               onClearSearch: _clearSearch,
                               emptyMessage: widget.store.sources.isEmpty
                                   ? '暂无可用站源，请联系管理员开放'
@@ -3582,6 +3621,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               onChanged: _searchChanged,
               onCancel: () => unawaited(widget.repository.cancelSuggestions()),
               onSearch: _submitSearch,
+            ),
+          ),
+        // 0.9.5：搜索方式选择（远程搜索 / 本地缓存），让用户自己决定搜索
+        // 是否联网；选择结果持久化到本地设置。
+        if (_searchVisible && !television)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SearchModeSelector(
+                  mode: _searchMode,
+                  onChanged: _setSearchMode,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _searchMode == 'local'
+                      ? '只搜索本地缓存（分片索引 / 本机剧库），不联网'
+                      : '向站源在线搜索；分片大站源远程失败时自动回退本地缓存',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
             ),
           ),
         if (_searchVisible &&

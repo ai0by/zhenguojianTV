@@ -38,6 +38,7 @@ class TvHomeScreen extends StatefulWidget {
     required this.onSearch,
     required this.onRefresh,
     this.searchQuery = '',
+    this.searchMode = 'remote',
     this.onClearSearch,
     this.emptyMessage,
     this.onContentReady,
@@ -77,6 +78,9 @@ class TvHomeScreen extends StatefulWidget {
   /// 非空时首页整页切换成"搜索结果"，不再显示海报行和分类行——
   /// 否则搜索结果会混在「热门短剧」里，电视用户根本判断不出搜到没有。
   final String searchQuery;
+
+  /// 搜索方式（0.9.5）：'remote' 远程优先 / 'local' 仅本地缓存，只影响提示文案。
+  final String searchMode;
 
   /// 清除搜索、回到常规首页。
   final VoidCallback? onClearSearch;
@@ -293,7 +297,9 @@ class _TvHomeScreenState extends State<TvHomeScreen> {
     // 否则用户会以为关键词没搜到而直接退出搜索态。
     final searching = widget.loading && items.isEmpty;
     final subtitle = searching
-        ? '正在向站源搜索，请稍候…'
+        ? (widget.searchMode == 'local'
+              ? '正在搜索本地缓存，请稍候…'
+              : '正在向站源搜索，请稍候…')
         : items.isEmpty
         ? '换个关键词再试，或按「返回」回到首页'
         : '支持子序列：hjdnz / hdz / hnz 都能搜到「黄金大逆转」';

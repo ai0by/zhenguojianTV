@@ -131,7 +131,12 @@ type nativeInput struct {
 	Source    string `json:"source"`
 	Page      int    `json:"page"`
 	Query     string `json:"query"`
-	Category  string `json:"category"`
+	// SearchMode（0.9.5）：搜索方式。'remote'（默认/空值）远程优先，分片
+	// 大站源远程失败时降级本地分片索引并提示；'local' 只搜本地缓存，
+	// 不发起任何远程搜索请求。由 Dart 搜索框的「远程搜索 / 本地缓存」
+	// 选择传入，见 normalizeSearchMode。
+	SearchMode string `json:"searchMode"`
+	Category   string `json:"category"`
 	// Sort 是 Dart CatalogSort 名（source/name/season/date/heat/
 	// views/score），空=默认。非法/站源不支持回落默认不报错，
 	// 见 normalizeCatalogSort / effectiveCatalogSort。
@@ -750,10 +755,76 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	}
 	// 用户已经离开 / 上下文到期时不再重试，避免白白多打一轮请求。
 	if limiter == nil || ctx.Err() != nil {
-		return result, err
+		return engine.remoteSearchFallback(input, result, err)
 	}
 	limiter.clearBackoffs()
-	return engine.nativeCatalogOnce(ctx, input)
+	result, err = engine.nativeCatalogOnce(ctx, input)
+	if err != nil {
+		return engine.remoteSearchFallback(input, result, err)
+	}
+	return result, nil
+}
+
+const (
+	// searchModeRemote 远程优先：具备在线搜索能力的站源一律请求站源接口，
+	// 分片大站源远程失败时降级本地分片索引（带 warning 提示）。
+	searchModeRemote = "remote"
+	// searchModeLocal 仅本地缓存：搜索只查本地分片索引 / 本地剧库，不联网。
+	searchModeLocal = "local"
+	// localSearchEmptyWarning 本地缓存搜索无命中时的提示，引导用户切回远程。
+	localSearchEmptyWarning = "本地缓存中没有匹配内容，可切换到远程搜索"
+)
+
+func normalizeSearchMode(value string) string {
+	if strings.EqualFold(strings.TrimSpace(value), searchModeLocal) {
+		return searchModeLocal
+	}
+	return searchModeRemote
+}
+
+// remoteSearchFallback 远程搜索失败时的兜底：只有「远程搜索」方式下的
+// 分片大站源会降级到本地分片索引，并在结果里明确提示已用本地缓存；
+// 本地模式不会走到这里（本地模式不发起远程请求），非分片源维持原样
+// 直接报错，不拿有界本地缓存冒充搜索结果。
+func (engine *nativeEngine) remoteSearchFallback(input nativeInput, result nativeCatalogResult, err error) (nativeCatalogResult, error) {
+	source := canonicalProviderSource(input.Source)
+	query := strings.TrimSpace(input.Query)
+	if query == "" ||
+		normalizeSearchMode(input.SearchMode) != searchModeRemote ||
+		!isShardCacheSource(source) ||
+		!engine.shardLocalFirstEnabled(source) {
+		return result, err
+	}
+	local, ok := engine.localShardCatalog(source, input.Category, query, input.Sort, max(1, input.Page))
+	if !ok {
+		return result, err
+	}
+	local.LocalSearch = true
+	local.Warning = "远程搜索失败，已显示本地缓存结果"
+	return local, nil
+}
+
+// localLibrarySearch 在本地剧库里按关键词过滤标题 / 简介 / 标签。
+// 用于没有在线搜索能力的站源（remote 模式）和「本地缓存」搜索方式。
+func (engine *nativeEngine) localLibrarySearch(source string, page int, query string) nativeCatalogResult {
+	engine.mu.Lock()
+	items := append([]nativeDrama{}, engine.catalogs[source]...)
+	engine.mu.Unlock()
+	result := nativeCatalogResult{
+		Items: []nativeDrama{}, Page: max(1, page), LocalSearch: true,
+	}
+	for _, item := range items {
+		text := hongguoSearchText(item.Title + " " + item.Description + " " + strings.Join(item.Tags, " "))
+		matches := true
+		for _, word := range strings.Fields(query) {
+			matches = matches && strings.Contains(text, hongguoSearchText(word))
+		}
+		if matches {
+			result.Items = append(result.Items, item)
+		}
+	}
+	result.Total = len(result.Items)
+	return result
 }
 
 func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeInput) (nativeCatalogResult, error) {
@@ -772,6 +843,7 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 	}
 	page := max(1, input.Page)
 	query := strings.TrimSpace(input.Query)
+	searchMode := normalizeSearchMode(input.SearchMode)
 	if query == "" {
 		if retried, err := engine.retryCatalogSave(); retried {
 			cached := engine.nativeCachedPage(cacheKey, page)
@@ -780,13 +852,34 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 			}
 		}
 	}
-	// 全站分片缓存本地优先：已下载分片目录/搜索/筛选吃缓存，
-	// 同时后台刷新远程合并；本地无数据（未下载该分类）回落在线。
+	// 全站分片缓存本地优先：已下载分片目录浏览（query 为空）与「本地缓存」
+	// 搜索方式吃缓存；「远程搜索」方式下关键词搜索不走本地优先，直接在线
+	// 请求站源，远程失败再由 nativeCatalog 的 remoteSearchFallback 降级。
 	if !input.Force && isShardCacheSource(source) && engine.shardLocalFirstEnabled(source) {
-		if local, ok := engine.localShardCatalog(source, category, query, sort, page); ok {
-			engine.maybeBackgroundRefreshCatalog(input)
-			return local, nil
+		if query == "" || searchMode == searchModeLocal {
+			if local, ok := engine.localShardCatalog(source, category, query, sort, page); ok {
+				if query == "" {
+					engine.maybeBackgroundRefreshCatalog(input)
+				} else if len(local.Items) == 0 {
+					local.Warning = localSearchEmptyWarning
+				}
+				return local, nil
+			}
+			if searchMode == searchModeLocal {
+				return nativeCatalogResult{
+					Items: []nativeDrama{}, Page: page, LocalSearch: true,
+					Warning: localSearchEmptyWarning,
+				}, nil
+			}
 		}
+	}
+	// 「本地缓存」搜索方式：不联网，只搜本地剧库（分片索引已在上方处理）。
+	if query != "" && searchMode == searchModeLocal {
+		local := engine.localLibrarySearch(source, page, query)
+		if len(local.Items) == 0 {
+			local.Warning = localSearchEmptyWarning
+		}
+		return local, nil
 	}
 	// 缓存先行后台刷（统一全源）：第 1 页有本地缓存立即返回，
 	// 不新鲜触发后台刷新合并，不阻塞首屏等网络；无缓存才在线。
@@ -997,21 +1090,7 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		// 这些站源保留离线搜索：在本地剧库里按关键词过滤标题 / 描述 / 标签
 		// 返回，并标记 LocalSearch（2026-12 用户明确要求：没有搜索能力的
 		// 站源仍保留离线搜索；有在线搜索能力的站源才一律走在线）。
-		engine.mu.Lock()
-		items := append([]nativeDrama{}, engine.catalogs[source]...)
-		engine.mu.Unlock()
-		for _, item := range items {
-			text := hongguoSearchText(item.Title + " " + item.Description + " " + strings.Join(item.Tags, " "))
-			matches := true
-			for _, word := range strings.Fields(query) {
-				matches = matches && strings.Contains(text, hongguoSearchText(word))
-			}
-			if matches {
-				result.Items = append(result.Items, item)
-			}
-		}
-		result.LocalSearch = true
-		return result, nil
+		return engine.localLibrarySearch(source, page, query), nil
 	}
 	unlock, lockErr := engine.lockSourceCatalog(ctx, source)
 	if lockErr != nil {

@@ -555,6 +555,16 @@ class LocalStore extends ChangeNotifier {
 
   Future<void> clearRecentSearches() => _setting(_key('recentSearches'), '[]');
 
+  /// 搜索方式（0.9.5）：'remote' 远程优先（分片大站源远程失败时降级本地
+  /// 分片索引并提示），'local' 仅搜索本地缓存、不联网。默认远程。
+  String get searchMode {
+    if (locked) return 'remote';
+    return _string(_key('searchMode')) == 'local' ? 'local' : 'remote';
+  }
+
+  Future<void> setSearchMode(String value) =>
+      _setting(_key('searchMode'), value == 'local' ? 'local' : 'remote');
+
   Future<void> _commit(
     Map<String, Object> changes, {
     Iterable<String> remove = const [],
