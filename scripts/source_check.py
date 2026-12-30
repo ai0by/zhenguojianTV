@@ -543,7 +543,6 @@ CATALOG_PROBES = {
     "51duanju": "https://51djweb.com/official/",
     "hema": "https://www.kuaikaw.cn/",
     "ezdmw": "https://www.ezdmw.org/",
-    "xiangjiao": "https://xiangjiaoai.ai/",
     "huangdou": "https://hdaisp.com/",
     "huangguo-video": "https://huangguo.video/",
     "huangguoai": "https://hgai65.com/",
@@ -794,8 +793,8 @@ def _health_catalog_only(name, sources):
     if not urls:
         attempts.append(_attempt("", "catalog", False, None, "no probe url"))
         return _health_result({"catalog": _stage(False, "no probe url"),
-                               "detail": _stage(None, "skip"),
-                               "play": _stage(None, "skip")}, attempts)
+                               "detail": _stage(False, "catalog failed"),
+                               "play": _stage(False, "catalog failed")}, attempts)
     last = "no probe"
     for url in urls:
         for attempt_no in range(2):  # 瞬断重试，每次都记录
@@ -806,12 +805,12 @@ def _health_catalog_only(name, sources):
                                      f"try={attempt_no + 1} final={final} bytes={len(body)}"))
             if ok:
                 return _health_result({"catalog": _stage(True, url),
-                                       "detail": _stage(None, "skip"),
-                                       "play": _stage(None, "skip")}, attempts)
+                                       "detail": _stage(False, "no detail probe"),
+                                       "play": _stage(False, "no play probe")}, attempts)
             last = f"{url} {why}"
     return _health_result({"catalog": _stage(False, last),
-                           "detail": _stage(None, "skip"),
-                           "play": _stage(None, "skip")}, attempts)
+                           "detail": _stage(False, "catalog failed"),
+                           "play": _stage(False, "catalog failed")}, attempts)
 
 
 # ---------- 仅目录源补全：详情+播放抽检 ----------
@@ -819,7 +818,6 @@ def _health_catalog_only(name, sources):
 # 不再笼统 skip。API 源走真实接口，HTML 源抓详情页提取 m3u8/mp4。
 SKIP_REASONS = {
     "jinguo": "play需设备token鉴权，巡检不复刻注册/签名",
-    "xiangjiao": "play需playback session token，巡检不复刻鉴权",
     "huangdou": "play需签名API客户端，巡检不复刻签名",
     "hema": "play需chapterId签名接口，巡检不复刻签名",
     "cloudfront": "与huangguo-video同站，无独立详情/播放口径",
@@ -877,8 +875,8 @@ def _find_play(obj):
 
 def _finish(attempts, catalog, detail, play_url=None, play_skip=None, referer=""):
     if play_skip:
-        attempts.append(_attempt("", "play", None, None, play_skip))
-        return _health_result({"catalog":_stage(True,catalog),"detail":_stage(True,detail),"play":_stage(None,play_skip)},attempts)
+        attempts.append(_attempt("", "play", False, None, play_skip))
+        return _health_result({"catalog":_stage(True,catalog),"detail":_stage(True,detail),"play":_stage(False,play_skip)},attempts)
     if not play_url:
         attempts.append(_attempt("", "play", False, None, "detail has no play url"))
         return _health_result({"catalog":_stage(True,catalog),"detail":_stage(True,detail),"play":_stage(False,"detail has no play url")},attempts)
@@ -932,7 +930,8 @@ def _health_api_full(name, sources):
         if not vid: return None
         d=_json_get(f"https://jinguoduanju.app/api/v1/dramas/{vid}",attempts,"detail")
         if not d: return None
-        return _finish(attempts,"jinguo",vid,play_skip=SKIP_REASONS[name])
+        play=_find_play(d)
+        return _finish(attempts,"jinguo",vid,play,referer="https://jinguoduanju.app/") if play else _finish(attempts,"jinguo",vid,play_skip=SKIP_REASONS[name])
     if name=="huangju":
         import uuid as _uuid
         _st,_l,_b,_e=fetch("https://api.huangju.net/auth/guest",timeout=15,method="POST",data=json.dumps({"deviceId":str(_uuid.uuid4())}).encode(),headers={"Content-Type":"application/json","Referer":"https://huangju.net/"})
@@ -985,7 +984,7 @@ def _health_html_full(name, sources):
         links=[urllib.parse.urljoin(final or url,l) for l in dict.fromkeys(links)][:3]
         if not links:
             if name in SKIP_REASONS:
-                return _health_result({"catalog":_stage(True,url),"detail":_stage(None,"目录页无详情链接可抽"),"play":_stage(None,SKIP_REASONS[name])},attempts)
+                return _health_result({"catalog":_stage(True,url),"detail":_stage(False,"目录页无详情链接可抽"),"play":_stage(False,SKIP_REASONS[name])},attempts)
             continue
         for link in links:
             s2,f2,b2,e2=fetch_page(link,timeout=15)
@@ -1384,7 +1383,7 @@ def main():
             cand_new_by_source.setdefault(c["source"], []).append(c)
     health_change_by_source = {c["source"]: c for c in health_changes}
     detail_lines = [f"站源巡检 {time.strftime('%Y-%m-%dT%H:%M:%S%z')} 池revision={revision}"]
-    for name in sorted(set(health) | set(sources)):
+    for name in sorted(health):
         info = health.get(name)
         changes = []
         for c in cand_new_by_source.get(name, []):
@@ -1402,7 +1401,7 @@ def main():
                 return f"{stage}={mark}({v.get('detail') or ''})"
             play_ok = (st.get("play") or {}).get("ok")
             play_word = ("异常" if info["status"] in ("down", "degraded")
-                         else ("未测（仅目录）" if play_ok is None else "正常"))
+                         else ("异常" if play_ok is not True else "正常"))
             detail_lines.append(
                 f"播放：{play_word} status={info['status']} "
                 f"{_fmt('catalog')} {_fmt('detail')} {_fmt('play')}")
