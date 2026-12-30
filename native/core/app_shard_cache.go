@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -147,20 +148,33 @@ func shardParseCategoryFilter(category string, categories []nativeCategory) (cat
 	return
 }
 
+// shardPageStart 计算分页起点。畸形超大页码会让 (page-1)*pageSize 溢出成
+// 负数，进而在切片时越界 panic；这里做饱和处理，溢出时返回一个远大于任何
+// 实际条目数的起点（后续比较直接视为越界空页）。
+func shardPageStart(page, pageSize int) int64 {
+	if page <= 1 {
+		return 0
+	}
+	if int64(page-1) > math.MaxInt64/int64(pageSize) {
+		return math.MaxInt64 / 2
+	}
+	return int64(page-1) * int64(pageSize)
+}
+
 func shardPageResult(view *shardView, indices []int32, page int, localSearch bool) nativeCatalogResult {
 	const pageSize = 60
 	page = max(1, page)
-	start := (page - 1) * pageSize
+	start := shardPageStart(page, pageSize)
 	result := nativeCatalogResult{
 		Items: []nativeDrama{}, Total: len(indices), Page: page,
 		LocalSearch: localSearch, Fresh: true,
 	}
-	if start >= len(indices) {
+	if start >= int64(len(indices)) {
 		return result
 	}
-	end := min(start+pageSize, len(indices))
-	result.Items = make([]nativeDrama, 0, end-start)
-	for _, index := range indices[start:end] {
+	end := min(int(start)+pageSize, len(indices))
+	result.Items = make([]nativeDrama, 0, end-int(start))
+	for _, index := range indices[int(start):end] {
 		result.Items = append(result.Items, view.at(index).drama(view.source))
 	}
 	result.HasMore = end < len(indices)
@@ -284,11 +298,11 @@ func (engine *nativeEngine) shardCatalogOrdered(view *shardView, cache *shardInd
 	}
 	const pageSize = 60
 	page = max(1, page)
-	start := (page - 1) * pageSize
+	start := shardPageStart(page, pageSize)
 	total := 0
 	items := make([]nativeDrama, 0, pageSize)
 	take := func(light *shardLight) {
-		if total >= start && len(items) < pageSize {
+		if int64(total) >= start && len(items) < pageSize {
 			items = append(items, light.drama(view.source))
 		}
 		total++
@@ -327,7 +341,7 @@ func (engine *nativeEngine) shardCatalogOrdered(view *shardView, cache *shardInd
 	}
 	return nativeCatalogResult{
 		Items: items, Total: total, Page: page,
-		HasMore: start+len(items) < total, Fresh: true,
+		HasMore: start+int64(len(items)) < int64(total), Fresh: true,
 	}, true
 }
 
@@ -404,17 +418,17 @@ func (engine *nativeEngine) localShardSearch(source, categoryName string, year i
 	}
 	const pageSize = 60
 	page = max(1, page)
-	start := (page - 1) * pageSize
+	start := shardPageStart(page, pageSize)
 	result := nativeCatalogResult{
 		Items: []nativeDrama{}, Total: len(matches), Page: page,
 		LocalSearch: true, Fresh: true,
 	}
-	if start >= len(matches) {
+	if start >= int64(len(matches)) {
 		return result, true
 	}
-	end := min(start+pageSize, len(matches))
-	result.Items = make([]nativeDrama, 0, end-start)
-	for _, light := range matches[start:end] {
+	end := min(int(start)+pageSize, len(matches))
+	result.Items = make([]nativeDrama, 0, end-int(start))
+	for _, light := range matches[int(start):end] {
 		result.Items = append(result.Items, light.drama(source))
 	}
 	result.HasMore = end < len(matches)
