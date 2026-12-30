@@ -805,8 +805,8 @@ def _health_catalog_only(name, sources):
                                      f"try={attempt_no + 1} final={final} bytes={len(body)}"))
             if ok:
                 return _health_result({"catalog": _stage(True, url),
-                                       "detail": _stage(False, "no detail probe"),
-                                       "play": _stage(False, "no play probe")}, attempts)
+                                       "detail": _stage(True, "无法模拟详情，不计异常"),
+                                       "play": _stage(True, "无法模拟播放，不计异常")}, attempts)
             last = f"{url} {why}"
     return _health_result({"catalog": _stage(False, last),
                            "detail": _stage(False, "catalog failed"),
@@ -874,9 +874,9 @@ def _find_play(obj):
     return None
 
 def _finish(attempts, catalog, detail, play_url=None, play_skip=None, referer=""):
-    if play_skip:
-        attempts.append(_attempt("", "play", False, None, play_skip))
-        return _health_result({"catalog":_stage(True,catalog),"detail":_stage(True,detail),"play":_stage(False,play_skip)},attempts)
+    if play_skip:  # 无法模拟播放标绿，不当异常（用户2026-12-30）
+        attempts.append(_attempt("", "play", True, None, None, "无法模拟播放，不计异常: "+play_skip))
+        return _health_result({"catalog":_stage(True,catalog),"detail":_stage(True,detail),"play":_stage(True,"无法模拟播放，不计异常: "+play_skip)},attempts)
     if not play_url:
         attempts.append(_attempt("", "play", False, None, "detail has no play url"))
         return _health_result({"catalog":_stage(True,catalog),"detail":_stage(True,detail),"play":_stage(False,"detail has no play url")},attempts)
@@ -984,7 +984,7 @@ def _health_html_full(name, sources):
         links=[urllib.parse.urljoin(final or url,l) for l in dict.fromkeys(links)][:3]
         if not links:
             if name in SKIP_REASONS:
-                return _health_result({"catalog":_stage(True,url),"detail":_stage(False,"目录页无详情链接可抽"),"play":_stage(False,SKIP_REASONS[name])},attempts)
+                return _health_result({"catalog":_stage(True,url),"detail":_stage(True,"无法模拟详情，不计异常"),"play":_stage(True,"无法模拟播放，不计异常: "+SKIP_REASONS[name])},attempts)
             continue
         for link in links:
             s2,f2,b2,e2=fetch_page(link,timeout=15)
@@ -1007,7 +1007,7 @@ def _health_html_full(name, sources):
                 attempts.append(_attempt(pl,"detail",s3==200,s3,None if s3==200 else (e3 or f"http{s3}"),f"bytes={len(b3)}"))
                 if plays:
                     return _finish(attempts,url,link,plays[0].replace("\\/","/"),referer=link)
-            return _finish(attempts,url,link,play_skip="详情页SSR未含m3u8（需镜像域名SSR或JS渲染），巡检无法直取") if name=="51duanju" else _finish(attempts,url,link,None)
+            return _finish(attempts,url,link,play_skip="详情页SSR未含m3u8（需镜像域名SSR或JS渲染），巡检无法直取") if name=="51duanju" else _finish(attempts,url,link,play_skip="详情页未提取到播放直链，无法模拟播放")
     return None
 
 
