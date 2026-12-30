@@ -242,8 +242,8 @@ func TestProviderBaseCandidatesKeepsLiveAndProxyAheadOfStaleRemote(t *testing.T)
 	})
 	d := &Downloader{providerHosts: map[string]string{}}
 	for source, want := range map[string][]string{
-		source91MD:  {"http://www.9191md.me", "https://pz.v88.qzz.io/?url={url}"},
-		sourceShayu: {"http://www.shayuzy1.com", "https://pz.v88.qzz.io/?url={url}"},
+		source91MD:  {"http://www.9191md.me", "https://corsproxy.link/?url={url}"},
+		sourceShayu: {"http://www.shayuzy1.com", "https://corsproxy.link/?url={url}"},
 	} {
 		profile, _ := maccmsAPIProfileFor(source)
 		got := d.providerBaseCandidates(context.Background(), source, profile.builtins)

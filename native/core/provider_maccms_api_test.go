@@ -290,7 +290,7 @@ func TestHeitaoRegistrationAndExcludedCategory(t *testing.T) {
 	// 2026-12-26 大陆实测后排序：森林 senlinzy5+反代在前，155 直连恢复
 	// 排前、反代第三，奶香香只有反代可通排池首、20/2 号次之。
 	for source, want := range map[string]int{
-		sourceSenlin: 4, source155: 23, sourceNaixx: 32, sourceChangzhang: 5,
+		sourceSenlin: 5, source155: 24, sourceNaixx: 33, sourceChangzhang: 5,
 	} {
 		pool, ok := maccmsAPIProfileFor(source)
 		if !ok || len(pool.builtins) != want {
@@ -298,16 +298,19 @@ func TestHeitaoRegistrationAndExcludedCategory(t *testing.T) {
 		}
 	}
 	if pool, _ := maccmsAPIProfileFor(sourceSenlin); pool.builtins[0] != "https://senlinzy5.com" ||
-		pool.builtins[1] != "https://pz.v88.qzz.io/?url={url}" {
+		pool.builtins[1] != "https://corsproxy.link/?url={url}" ||
+		pool.builtins[2] != "https://corsproxy.site/?url={url}" {
 		t.Fatalf("森林线路池顺序错误: %v", pool.builtins)
 	}
 	if pool, _ := maccmsAPIProfileFor(source155); pool.builtins[0] != "https://www.155api.com" ||
-		pool.builtins[2] != "https://pz.v88.qzz.io/?url={url}" {
-		t.Fatalf("155 线路池顺序错误: %v", pool.builtins[:3])
+		pool.builtins[2] != "https://corsproxy.link/?url={url}" ||
+		pool.builtins[3] != "https://corsproxy.site/?url={url}" {
+		t.Fatalf("155 线路池顺序错误: %v", pool.builtins[:4])
 	}
-	if pool, _ := maccmsAPIProfileFor(sourceNaixx); pool.builtins[0] != "https://pz.v88.qzz.io/?url={url}" ||
-		pool.builtins[1] != "https://naixxzy20.com" || pool.builtins[2] != "https://naixxzy2.com" {
-		t.Fatalf("奶香香线路池顺序错误: %v", pool.builtins[:3])
+	if pool, _ := maccmsAPIProfileFor(sourceNaixx); pool.builtins[0] != "https://corsproxy.link/?url={url}" ||
+		pool.builtins[1] != "https://corsproxy.site/?url={url}" ||
+		pool.builtins[2] != "https://naixxzy20.com" || pool.builtins[3] != "https://naixxzy2.com" {
+		t.Fatalf("奶香香线路池顺序错误: %v", pool.builtins[:4])
 	}
 	downloader := senlinFixture(t, []string{"https://api.heitao.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
 		return sourceFixtureResponse(request, http.StatusOK, `{"code":1,"page":1,"pagecount":1,"total":2,"list":[{"vod_id":201,"vod_name":"示例短剧甲","type_id":17,"type_name":"都市其他","vod_pic":"https://img.test/a.jpg"},{"vod_id":202,"vod_name":"示例短剧乙","type_id":64,"type_name":"校园爱情","vod_pic":"https://img.test/b.jpg"}]}`), nil
@@ -513,6 +516,8 @@ func TestModuHTTPDirectLineFullChain(t *testing.T) {
 		"http://caiji.moduapi.cc/api.php/provide/vod/",
 		"https://caiji.moduapi.cc/api.php/provide/vod/",
 		"https://mdzyapi.com/api.php/provide/vod/",
+		"https://corsproxy.link/?url={url}",
+		"https://corsproxy.site/?url={url}",
 	}
 	if len(bases) != len(wantBases) {
 		t.Fatalf("候选线路错误: %v", bases)
@@ -766,10 +771,10 @@ func TestSenlinCoverFallbackChain(t *testing.T) {
 		if len(addresses) != 3 ||
 			!strings.HasPrefix(addresses[0], "https://2604.senlin2026.com/") ||
 			!strings.HasPrefix(addresses[1], "https://2605.senlin2026.com/") ||
-			!strings.HasPrefix(addresses[2], "https://pz.v88.qzz.io/?url=") {
+			!strings.HasPrefix(addresses[2], "https://corsproxy.link/?url=") {
 			t.Fatalf("森林封面回退链错误: %v", addresses)
 		}
-		target, err := url.QueryUnescape(strings.TrimPrefix(addresses[2], "https://pz.v88.qzz.io/?url="))
+		target, err := url.QueryUnescape(strings.TrimPrefix(addresses[2], "https://corsproxy.link/?url="))
 		if err != nil || !strings.Contains(target, ".slp26") || !strings.Contains(target, "/upload/vod/") {
 			t.Fatalf("反代兜底目标应为原始死域名封面: %q %v", target, err)
 		}
@@ -824,7 +829,7 @@ func TestSenlinCoverDownloadFallsBack(t *testing.T) {
 			return sourceFixtureResponse(request, http.StatusNotFound, "not found"), nil
 		case "2605.senlin2026.com":
 			return nil, errors.New("connection reset by peer")
-		case "pz.v88.qzz.io":
+		case "corsproxy.link":
 			target, _ := url.QueryUnescape(request.URL.Query().Get("url"))
 			if !strings.HasPrefix(target, "https://1028.slp261028.top/upload/vod/") {
 				t.Errorf("反代封面目标错误: %q", target)
@@ -839,7 +844,7 @@ func TestSenlinCoverDownloadFallsBack(t *testing.T) {
 		ID: "senlin:102", Source: sourceSenlin,
 		Cover: "https://1028.slp261028.top/upload/vod/20261225-1/abc.png",
 	}, false)
-	if err != nil || path == "" || len(hosts) != 3 || hosts[2] != "pz.v88.qzz.io" {
+	if err != nil || path == "" || len(hosts) != 3 || hosts[2] != "corsproxy.link" {
 		t.Fatalf("森林封面反代兜底失败: path=%q hosts=%v err=%v", path, hosts, err)
 	}
 }
@@ -1160,7 +1165,9 @@ func TestTaohuaPlayHostRewrite(t *testing.T) {
 		"https://thm3u8.vip/20261201/x/index.m3u8": "https://thm3u8.co/20261201/x/index.m3u8",
 		"https://thm3u8.org/20261201/x/index.m3u8": "https://thm3u8.org/20261201/x/index.m3u8",
 		"https://thm3u8.co/20261201/x/index.m3u8":  "https://thm3u8.co/20261201/x/index.m3u8",
-		"https://thts4.top/20261201/x/seg.ts":      "https://thts4.top/20261201/x/seg.ts",
+		// 2026-12-29 实测 thts4.top 慢域换快域，统一重写到 thm3u8.co
+		// （与 config/domain_rewrites.json revision 202612291500 一致）。
+		"https://thts4.top/20261201/x/seg.ts": "https://thm3u8.co/20261201/x/seg.ts",
 	}
 	for in, want := range cases {
 		if got := rewriteMaccmsAPIMediaHost(sourceTaohua, in); got != want {

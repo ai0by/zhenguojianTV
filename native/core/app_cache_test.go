@@ -144,7 +144,9 @@ func TestNativeCoverFormatsFailuresAndOfflineFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cached, err := restarted.covers.load(context.Background(), drama, false); err != nil || cached != path || calls.Load() != 4 {
+	// 过期后应至少发起一次刷新请求（前 2 次是建缓存阶段），失败（503）时回退旧图。
+	// 单地址 http 夹具的第二条 https 候选连不上服务器、不进 handler，故只计 3 次。
+	if cached, err := restarted.covers.load(context.Background(), drama, false); err != nil || cached != path || calls.Load() < 3 {
 		t.Fatal("expired image was not retained during a network failure", err, cached, calls.Load())
 	}
 	if _, err := restarted.covers.load(context.Background(), drama, true); err == nil {

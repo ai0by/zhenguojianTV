@@ -25,8 +25,8 @@ import (
 // 而是从当前 Nuxt chunk 动态发现并短时缓存，避免站点重新构建后失效。
 const (
 	sourceYeguo       = "yeguo"
-	yeguoBaseURL      = "https://22e8d4.nmaebrfd.cc"
-	yeguoAPIBaseURL   = "https://api.nmaebrfd.cc"
+	yeguoBaseURL      = "https://22e8d4.zkhypxsi.cc"
+	yeguoAPIBaseURL   = "https://api.zkhypxsi.cc"
 	yeguoPageSize     = 20
 	yeguoCryptoTTL    = 30 * time.Minute
 	yeguoMaxChunkScan = 96
@@ -45,14 +45,21 @@ const (
 // 用户看到的就是「野果获取集数失败」。新站与旧站同构、同一套 AES key/iv
 // （2acf7e91e9864673 / 1c29882d3ddfcfd6），首页 / _payload.json /
 // api.hcyhkokt.cc/api/theater/exploreList 国内直连全 200。旧域名留在池尾兜底。
+//
+// 2026-12-29/30：换到 zkhypxsi.cc / bqjduioa.cc / ygdj41.com 族（与远程
+// config/source_mirrors.json 的 yeguo 段保持一致），nmaebrfd.cc 降为兜底。
 var yeguoAPIBaseMirrors = []string{
 	yeguoAPIBaseURL,
+	"https://api.bqjduioa.cc",
+	"https://api.nmaebrfd.cc",
 	"https://api.hcyhkokt.cc",
 	"https://api.jihhwozu.cc",
 	"https://api.ekzhadks.cc",
 }
 
-// 页面镜像与 API 是两套域名，旧的 jihhwozu.cc / ekzhadks.cc / yeguodj.com 留池尾兜底。
+// 页面镜像与 API 是两套域名，旧的 nmaebrfd.cc / hcyhkokt.cc / jihhwozu.cc /
+// ekzhadks.cc / yeguodj.com 留池尾兜底。列表与 config/source_mirrors.json
+// 的 yeguo 段逐条一致（远程配置拉不到时靠这份内置池兜底）。
 //
 // 0.8.9 记录：更早的 ygdj16.com / hoamqvgal.cc 已不可用——ygdj16.com 返回反爬
 // 挑战页（<meta name="style-origin"> + Base64 脚本），hoamqvgal.cc 已变成「51短剧
@@ -60,18 +67,23 @@ var yeguoAPIBaseMirrors = []string{
 // 2026-12-27：野果换新域名族 nmaebrfd.cc（旧 hcyhkokt.cc 用户大陆实测全死，
 // 新族+ygdj40.com/yeguodj.com 全通），内置池同步排前，旧域名降尾兜底。
 var yeguoBaseMirrors = []string{
+	"https://22e8d4.zkhypxsi.cc",
+	"https://api.zkhypxsi.cc",
+	"https://as.zkhypxsi.cc",
+	"https://blue.zkhypxsi.cc",
+	"https://www.zkhypxsi.cc",
+	"https://ygdj41.com",
+	"https://api.bqjduioa.cc",
+	"https://22e8d4.bqjduioa.cc",
+	"https://as.bqjduioa.cc",
+	"https://blue.bqjduioa.cc",
+	"https://www.bqjduioa.cc",
+	"https://ygdj40.com",
+	"https://www.ygdj40.com",
 	"https://22e8d4.nmaebrfd.cc",
 	"https://as.nmaebrfd.cc",
 	"https://blue.nmaebrfd.cc",
 	"https://www.nmaebrfd.cc",
-	"https://ygdj40.com",
-	"https://www.ygdj40.com",
-	"https://yeguodj.com",
-	"https://22e8d4.hcyhkokt.cc",
-	"https://as.hcyhkokt.cc",
-	"https://22e8d4.jihhwozu.cc",
-	"https://as.jihhwozu.cc",
-	"https://blue.ekzhadks.cc",
 }
 
 var (

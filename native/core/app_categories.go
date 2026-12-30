@@ -123,7 +123,10 @@ func validNativeCategory(source, category string) bool {
 	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu:
 		profile, found := maccmsAPIProfileFor(source)
 		filter, valid := parseSenlinCategory(category)
-		return found && valid && profile.filterAllowed(filter)
+		// 魔都双源保留分类白名单（魔都动漫只收 1–5、魔都里番只收 6）：
+		// 入口校验与取数层 fetchMaccmsAPICatalogPage 保持一致，避免非法
+		// 分类先通过入口再落到缓存/分片分支。
+		return found && valid && profile.filterAllowed(filter) && profile.allowedCategoryID(filter.typeID)
 	case sourceHuangdou:
 		// 黄豆 UI 没有分类，但目录抓取用 `order:<v>` 切换排序维度
 		// （单排序被站点卡在 3000 部，三种排序并集才是 5000）。

@@ -510,7 +510,8 @@ var moduBuiltins = []string{
 	"https://www.mdzyapi.com",
 	"https://caiji.moduapi.cc",
 	"https://mdzyapi.com",
-	"https://pz.v88.qzz.io/?url={url}",
+	"https://corsproxy.link/?url={url}",
+	"https://corsproxy.site/?url={url}",
 }
 
 // moduCategories 是魔都动漫保留的分类过滤：只接普通动漫五类，里番 t=6、
@@ -538,7 +539,8 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 与 config/source_mirrors.json 远程池保持一致。
 		builtins: []string{
 			"https://senlinzy5.com",
-			"https://pz.v88.qzz.io/?url={url}",
+			"https://corsproxy.link/?url={url}",
+			"https://corsproxy.site/?url={url}",
 			"https://slapibf.com",
 			"https://beiyong.slapibf.com",
 		},
@@ -556,7 +558,8 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 仍 closed 降池尾。与 config/source_mirrors.json 远程池保持一致。
 		builtins: []string{
 			"https://www.155api.com", "https://155api.com",
-			"https://pz.v88.qzz.io/?url={url}", "https://155zy.com",
+			"https://corsproxy.link/?url={url}",
+			"https://corsproxy.site/?url={url}", "https://155zy.com",
 			"https://155zy1.com", "https://155zy2.com", "https://155zy3.com",
 			"https://155zy4.com", "https://155zy5.com", "https://155zy6.com",
 			"https://155zy7.com", "https://155zy8.com", "https://155zy10.com",
@@ -578,7 +581,8 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 探针间歇活的 20/2 号次之，其余降池尾；与远程池保持一致。
 		// 地址发布页 nxxzyuan.cc/.vip 只列旧子集且 API 404，不进池。
 		builtins: []string{
-			"https://pz.v88.qzz.io/?url={url}",
+			"https://corsproxy.link/?url={url}",
+			"https://corsproxy.site/?url={url}",
 			"https://naixxzy20.com", "https://naixxzy2.com",
 			"https://naixxzy.com", "https://www.naixxzy.com", "https://naixxzy1.com",
 			"https://naixxzy.cc", "https://naixxzy3.com",
@@ -704,7 +708,8 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 优先、反代第二、裸域与 91cg 垫底，bt4/https 全删。
 		builtins: []string{
 			"http://www.9191md.me",
-			"https://pz.v88.qzz.io/?url={url}",
+			"https://corsproxy.link/?url={url}",
+			"https://corsproxy.site/?url={url}",
 			"http://9191md.me", "http://www.91cg.pw", "http://91md.me",
 		},
 		detailCatalog: true,
@@ -730,7 +735,8 @@ var maccmsAPIProfiles = map[string]maccmsAPIProfile{
 		// 池序：实测活线→反代→zy 编号别名→旧线垫底。
 		builtins: []string{
 			"http://www.shayuzy1.com",
-			"https://pz.v88.qzz.io/?url={url}",
+			"https://corsproxy.link/?url={url}",
+			"https://corsproxy.site/?url={url}",
 			"http://shayuzy1.com", "http://www.shayuzy2.com",
 			"http://shayuapi.com", "http://www.shayuzy.com",
 		},

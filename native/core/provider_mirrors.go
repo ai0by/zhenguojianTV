@@ -252,7 +252,9 @@ func parseProviderMirrorDocument(body []byte) (map[string][]string, time.Duratio
 			}
 			seen[origin] = true
 			sources[source] = append(sources[source], origin)
-			if len(sources[source]) >= 32 {
+			// 单源上限 64：奶香香等大站官方域名+反代模板已到 33 条，
+			// 原上限 32 会把池尾线路静默截掉（与内置池/配置不一致）。
+			if len(sources[source]) >= 64 {
 				break
 			}
 		}
@@ -421,13 +423,13 @@ func (d *Downloader) providerBaseCandidates(ctx context.Context, source string, 
 			add(origin)
 		}
 	}
-	// 2026-12-23：野果旧域名 jihhwozu.cc 已整体失效，若设备上缓存着旧的
-	// source_mirrors.json（TTL 1 小时），远程配置会把失效域名排在内置新域名前，
-	// 首页 / payload 竞速把整个请求预算耗尽，表现就是「获取集数失败」。
-	// 这里把新域名提到远程配置之前；新域名失效时会继续落到远程配置热更新。
+	// 2026-12-23/29：野果换域名族（jihhwozu.cc → nmaebrfd.cc → zkhypxsi.cc），
+	// 若设备上缓存着旧的 source_mirrors.json（TTL 1 小时），远程配置会把旧族排在
+	// 内置新域名前，首页 / payload 竞速把整个请求预算耗尽，表现就是「获取集数失败」。
+	// 这里把新域名族提到远程配置之前；新域名失效时会继续落到远程配置热更新。
 	if canonicalProviderSource(source) == sourceYeguo {
 		add(yeguoBaseURL)
-		add("https://as.nmaebrfd.cc")
+		add("https://as.zkhypxsi.cc")
 	}
 	// 91/鲨鱼内置首线是用户大陆实测活线、第二条是反代。远程文档被
 	// jsDelivr 旧边缘污染时，旧池死线会把这两条埋到第 10/16 位，

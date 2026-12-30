@@ -204,22 +204,28 @@ func TestYeguoCryptoDiscoveryIgnoresSourceGate(t *testing.T) {
 	}
 }
 
-// 2026-12-23：野果换成 hcyhkokt.cc 域名（国内直连 200），页面镜像与 API
-// 各自独立。内置池必须排在最前，远程配置同步；旧域名保留在池尾兜底。
-func TestYeguoMirrorsPreferDirectHcyhkokt(t *testing.T) {
+// 2026-12-29/30：野果换到 zkhypxsi.cc / bqjduioa.cc / ygdj41.com 族（国内直连
+// 200），页面镜像与 API 各自独立。内置池必须排在最前，远程配置同步；旧域名族
+// 保留在池尾兜底。
+func TestYeguoMirrorsPreferDirectZkhypxsi(t *testing.T) {
 	wantMirrors := []string{
+		"https://22e8d4.zkhypxsi.cc",
+		"https://api.zkhypxsi.cc",
+		"https://as.zkhypxsi.cc",
+		"https://blue.zkhypxsi.cc",
+		"https://www.zkhypxsi.cc",
+		"https://ygdj41.com",
+		"https://api.bqjduioa.cc",
+		"https://22e8d4.bqjduioa.cc",
+		"https://as.bqjduioa.cc",
+		"https://blue.bqjduioa.cc",
+		"https://www.bqjduioa.cc",
+		"https://ygdj40.com",
+		"https://www.ygdj40.com",
 		"https://22e8d4.nmaebrfd.cc",
 		"https://as.nmaebrfd.cc",
 		"https://blue.nmaebrfd.cc",
 		"https://www.nmaebrfd.cc",
-		"https://ygdj40.com",
-		"https://www.ygdj40.com",
-		"https://yeguodj.com",
-		"https://22e8d4.hcyhkokt.cc",
-		"https://as.hcyhkokt.cc",
-		"https://22e8d4.jihhwozu.cc",
-		"https://as.jihhwozu.cc",
-		"https://blue.ekzhadks.cc",
 	}
 	if len(yeguoBaseMirrors) != len(wantMirrors) {
 		t.Fatalf("yeguoBaseMirrors = %v, want %v", yeguoBaseMirrors, wantMirrors)
@@ -232,10 +238,14 @@ func TestYeguoMirrorsPreferDirectHcyhkokt(t *testing.T) {
 	if yeguoBaseURL != wantMirrors[0] {
 		t.Fatalf("yeguoBaseURL = %q, want %q", yeguoBaseURL, wantMirrors[0])
 	}
-	if len(yeguoAPIBaseMirrors) < 3 || yeguoAPIBaseMirrors[0] != "https://api.nmaebrfd.cc" {
-		t.Fatalf("yeguoAPIBaseMirrors = %v, want api.nmaebrfd.cc first", yeguoAPIBaseMirrors)
+	if len(yeguoAPIBaseMirrors) < 3 || yeguoAPIBaseMirrors[0] != "https://api.zkhypxsi.cc" ||
+		yeguoAPIBaseMirrors[1] != "https://api.bqjduioa.cc" {
+		t.Fatalf("yeguoAPIBaseMirrors = %v, want api.zkhypxsi.cc + api.bqjduioa.cc first", yeguoAPIBaseMirrors)
 	}
-	for _, host := range []string{"22e8d4.nmaebrfd.cc", "as.nmaebrfd.cc", "api.nmaebrfd.cc", "ygdj40.com", "22e8d4.hcyhkokt.cc", "as.hcyhkokt.cc", "api.hcyhkokt.cc",
+	for _, host := range []string{"22e8d4.zkhypxsi.cc", "api.zkhypxsi.cc", "as.zkhypxsi.cc", "ygdj41.com",
+		"22e8d4.bqjduioa.cc", "api.bqjduioa.cc", "blue.bqjduioa.cc",
+		"22e8d4.nmaebrfd.cc", "as.nmaebrfd.cc", "api.nmaebrfd.cc", "ygdj40.com",
+		"22e8d4.hcyhkokt.cc", "as.hcyhkokt.cc", "api.hcyhkokt.cc",
 		"22e8d4.jihhwozu.cc", "api.jihhwozu.cc"} {
 		if got := providerSourceForURL("https://" + host + "/x"); got != sourceYeguo {
 			t.Fatalf("providerSourceForURL(%s) = %q, want %q", host, got, sourceYeguo)
@@ -263,7 +273,7 @@ func TestYeguoAPICallFallsBackToNextBase(t *testing.T) {
 			return sourceFixtureResponse(request, http.StatusOK, `{"version":1,"ttl_seconds":3600,"sources":{}}`), nil
 		}
 		hosts = append(hosts, request.URL.Hostname())
-		if request.URL.Hostname() == "api.nmaebrfd.cc" {
+		if request.URL.Hostname() == "api.zkhypxsi.cc" {
 			return sourceFixtureResponse(request, http.StatusBadGateway, `bad gateway`), nil
 		}
 		return sourceFixtureResponse(request, http.StatusOK, `{"errcode":0,"data":{"list":[{"video_id":"1","title":"新剧"}]}}`), nil
@@ -272,8 +282,8 @@ func TestYeguoAPICallFallsBackToNextBase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("API 域名兜底失败: %v", err)
 	}
-	if len(hosts) < 2 || hosts[0] != "api.nmaebrfd.cc" || hosts[1] != "api.hcyhkokt.cc" {
-		t.Fatalf("请求域名顺序 = %v, want [api.nmaebrfd.cc api.hcyhkokt.cc]", hosts)
+	if len(hosts) < 2 || hosts[0] != "api.zkhypxsi.cc" || hosts[1] != "api.bqjduioa.cc" {
+		t.Fatalf("请求域名顺序 = %v, want [api.zkhypxsi.cc api.bqjduioa.cc]", hosts)
 	}
 	if items := yeguoDramas(decoded); len(items) != 1 || items[0].Title != "新剧" {
 		t.Fatalf("兜底响应解析异常: %#v", items)
