@@ -852,6 +852,101 @@ def health_checks(sources):
         return dict(ex.map(run, names))
 
 
+
+# ---------- 老地址探活：真实 API 路径 ----------
+# 根路径 404 不代表死（API 型主机根常 404，如黄剧 api.huangju.net 根 404
+# 但 /dramas 是真实目录接口）；dead_old 以真实 API 探活为准，根只作参考。
+# 无已知 API 路径的源：连不上/410/5xx 才算死，根 404 单独不算死也不算活。
+API_PROBE_PATHS = {
+    **{n: "/api.php/provide/vod/?ac=list&pg=1" for n in MAC_CMS_SOURCES},
+    "giri": "/api.php/Vod/get_list?page=1&limit=1",
+    "sorani-api": "/sorani-cms/api/video?page=1&size=1",
+    "huangju-api": "/dramas?page=1&sort=new",
+    "jinguo": "/api/v1/dramas?page=1",
+    "51duanju": "/ranks/hot/",
+    "hema": "/browse",
+}
+IMAGE_HOST_HINTS = ("jpg", "img", "pic")  # 桃花 thjpg* 是图片域，不套目录 API
+
+
+def _api_probe(name, url):
+    """(path, status, ok, error)。ok=None 表示无 API 口径/跳过，不据此判死。"""
+    host = host_of(url)
+    if any(h in host for h in IMAGE_HOST_HINTS):
+        return None, None, None, "image host skip"
+    base = url.rstrip("/")
+    if name in PLAYLET_SOURCES:
+        try:
+            status, _data = _playlet_post(base, "/api/theater/exploreList",
+                                          {"page": "1", "limit": "1"})
+            return "/api/theater/exploreList", status, True, None
+        except Exception as e:  # noqa: BLE001
+            return "/api/theater/exploreList", None, False, str(e)[:160]
+    path = API_PROBE_PATHS.get(name)
+    if not path:
+        return None, None, None, None
+    status, _final, body, err = fetch_page(base + path, timeout=15)
+    if status is None or status >= 500:  # 瞬断重试一次
+        time.sleep(1)
+        status, _final, body, err = fetch_page(base + path, timeout=15)
+    ok = status == 200 and len(body) > 20
+    if ok and name in MAC_CMS_SOURCES:
+        try:
+            ok = bool(json.loads(body.decode("utf-8")).get("list"))
+        except Exception:
+            ok = False
+    if ok and name == "huangju-api":
+        try:
+            doc = json.loads(body.decode("utf-8"))
+            payload = doc.get("data") if isinstance(doc, dict) else None
+            row = payload if isinstance(payload, dict) else doc
+            ok = isinstance(row, dict) and isinstance(row.get("items"), list)
+        except Exception:
+            ok = False
+    return path, status, ok, err or (None if ok else f"HTTP {status} bytes={len(body)}")
+
+
+def compute_dead_old(results):
+    """results=probe_pool 的根探活结果。逐条再用真实 API 复核后判死。"""
+    jobs = [(name, r) for name, rows in sorted(results.items()) for r in rows]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
+        probes = list(ex.map(lambda j: _api_probe(j[0], j[1]["url"]), jobs))
+    by_source = {}
+    for (name, r), (path, api_status, api_ok, api_err) in zip(jobs, probes):
+        root = r["status"]
+        if api_ok is True:
+            state = "alive"
+        elif api_ok is False:
+            state = "dead"
+        elif root is None or root == 410 or root >= 500:
+            state = "dead"
+        elif root < 400:
+            state = "alive"
+        else:  # 根 404 等且无 API 口径：不判死，也不算可用线
+            state = "unknown"
+        by_source.setdefault(name, []).append(
+            {**r, "api_path": path, "api_status": api_status,
+             "api_ok": api_ok, "api_error": api_err, "state": state})
+    dead_old = []
+    for name, rows in sorted(by_source.items()):
+        alive_n = sum(1 for r in rows if r["state"] == "alive")
+        for r in rows:
+            if r["state"] != "dead":
+                continue
+            reason = (f"api {r['api_path']} {r['api_error'] or 'HTTP ' + str(r['api_status'])}"
+                      if r["api_ok"] is False else
+                      r["error"] or f"HTTP {r['status']}")
+            dead_old.append({"source": name, "url": r["url"], "status": r["status"],
+                             "root_status": r["status"],
+                             "api_path": r["api_path"], "api_status": r["api_status"],
+                             "api_error": r["api_error"],
+                             "location": r.get("location"), "error": r["error"],
+                             "reason": reason, "is_last": len(rows) == 1,
+                             "pool_total": len(rows), "alive_remaining": alive_n,
+                             "last_alive_warning": alive_n == 0})
+    return dead_old
+
+
 # ---------- 候选接口验证 ----------
 def validate_candidate(cand):
     source, url = cand["source"], cand["url"]
@@ -904,32 +999,7 @@ def main():
     known = pool_hosts | rewrite_hosts | publish_hosts
 
     anomalies, partial, redirects, _results = probe_pool(sources)
-    # 老地址逐条探活：池内不可用（连不上/404/410/5xx，已重试）列 dead_old，
-    # is_last=该源只剩这一条直连（删了就没线），alive_remaining=其余可用条数
-    dead_old = []
-    # API 型主机根路径 404/500 不代表死，用真实接口复核（giri/sorani 实测误报）
-    DEAD_VERIFY = {"giri": "https://m3u8.girigirilove.com/api.php/Vod/get_list?page=1&limit=1",
-                   "sorani-api": "https://api.sorani.cc/sorani-cms/api/video?page=1&size=1",
-                   "sorani": "https://api.sorani.cc/sorani-cms/api/video?page=1&size=1"}
-    verify_ok = {}
-    for name, rows in sorted(_results.items()):
-        alive_n = sum(1 for r in rows if r["status"] is not None and r["status"] < 400)
-        for r in rows:
-            if r["status"] is None or r["status"] in (404, 410) or r["status"] >= 500:
-                if name in DEAD_VERIFY:
-                    if name not in verify_ok:
-                        vs, _vl, vb, _ve = fetch(DEAD_VERIFY[name], timeout=15)
-                        verify_ok[name] = vs == 200 and len(vb) > 20
-                    if verify_ok[name]:
-                        continue
-                dead_old.append({"source": name, "url": r["url"], "status": r["status"],
-                                 "location": r.get("location"),
-                                 "error": r["error"],
-                                 "reason": r["error"] or f"HTTP {r['status']}",
-                                 "is_last": len(rows) == 1,
-                                 "pool_total": len(rows),
-                                 "alive_remaining": alive_n,
-                                 "last_alive_warning": alive_n == 0})
+    dead_old = compute_dead_old(_results)
     pages, structured, macrep, generic = publish_structured()
     media = media_hosts()
     health = health_checks(sources)
