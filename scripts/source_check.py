@@ -143,14 +143,16 @@ def fetch_page(url, timeout=25):
     """发布页用 curl：chunked 截断时 urllib 丢正文（91/热浪 SSR），curl 能拿到。跟随跳转。"""
     try:
         r = subprocess.run(
-            ["curl", "-sL", "--max-time", str(timeout), "-A", UA["User-Agent"],
+            ["curl", "-sSL", "--max-time", str(timeout), "-A", UA["User-Agent"],
              "-w", "\n__HTTP__%{http_code} %{url_effective}", url],
             capture_output=True, timeout=timeout + 10)
         out = r.stdout
         m = re.search(rb"\n__HTTP__(\d{3}) (\S+)\s*$", out)
         status, final = (int(m.group(1)), m.group(2).decode()) if m else (None, url)
         body = out[:m.start()] if m else out
-        err = None if status else (r.stderr.decode("utf-8", "ignore")[:160] or "curl failed")
+        err = None if status else (
+            f"curl exit={r.returncode} " +
+            (r.stderr.decode("utf-8", "ignore").strip()[:240] or "no response"))
         return status or None, final, body, err
     except Exception as e:  # noqa: BLE001
         s, loc, body, err = fetch(url, timeout=timeout)
@@ -226,7 +228,9 @@ def probe_pool(sources):
         if rows and not alive:
             anomalies[name] = rows
         elif dead:
-            partial[name] = {"dead": [r["url"] for r in dead], "alive": len(alive), "total": len(rows)}
+            partial[name] = {"dead": [r["url"] for r in dead],
+                             "dead_detail": dead,
+                             "alive": len(alive), "total": len(rows)}
         for r in rows:
             if r["location"]:
                 h = host_of(r["location"])
@@ -552,7 +556,19 @@ KNOWN_SOURCES = (MAC_CMS_SOURCES | PLAYLET_SOURCES | set(CATALOG_PROBES) | {"hon
 
 
 def _stage(ok, detail=""):
-    return {"ok": ok, "detail": str(detail)[:160]}
+    return {"ok": ok, "detail": str(detail)[:300]}
+
+
+def _attempt(mirror, stage, ok, status=None, error=None, detail=""):
+    """单镜像单段尝试记录：down/degraded 时逐镜像失败原因靠它进 stdout。"""
+    return {"mirror": mirror, "stage": stage, "ok": ok, "status": status,
+            "error": str(error)[:300] if error else None,
+            "detail": str(detail)[:300]}
+
+
+def _health_result(stages, attempts):
+    return {"stages": stages, "attempts": attempts,
+            "mirror_failures": [a for a in attempts if a["ok"] is False]}
 
 
 def _play_url_ok(url, referer=""):
@@ -575,31 +591,45 @@ def _health_maccms(name, sources):
     for u in [MAC_CMS_BASES.get(name)] + [x for x in sources.get(name, []) if "{url}" not in x]:
         if u and u.rstrip("/") not in bases:
             bases.append(u.rstrip("/"))
-    last = "no base"
+    last, attempts = "no base", []
     for base in bases[:4]:
-        status, _l, body, err = fetch_page(base + "/api.php/provide/vod/?ac=list&pg=1", timeout=15)
+        status, final, body, err = fetch_page(base + "/api.php/provide/vod/?ac=list&pg=1", timeout=15)
         try:
             row = json.loads(body.decode("utf-8"))["list"][0]
             vid = row["vod_id"]
-        except Exception:
-            last = err or f"catalog http{status}"
+        except Exception as e:  # noqa: BLE001
+            last = err or f"catalog http{status} parse:{type(e).__name__}:{e}"
+            attempts.append(_attempt(base, "catalog", False, status, err or last,
+                                     f"final={final} bytes={len(body)}"))
             continue
-        s2, _l2, b2, e2 = fetch_page(f"{base}/api.php/provide/vod/?ac=detail&ids={vid}", timeout=15)
+        attempts.append(_attempt(base, "catalog", True, status, None, f"vod_id={vid}"))
+        s2, final2, b2, e2 = fetch_page(f"{base}/api.php/provide/vod/?ac=detail&ids={vid}", timeout=15)
         try:
             detail = json.loads(b2.decode("utf-8"))["list"][0]
             play = detail.get("vod_play_url") or ""
-        except Exception:
-            return {"catalog": _stage(True, base), "detail": _stage(False, e2 or f"http{s2}"),
-                    "play": _stage(False, "detail failed")}
+        except Exception as e:  # noqa: BLE001
+            why = e2 or f"http{s2} parse:{type(e).__name__}:{e}"
+            attempts.append(_attempt(base, "detail", False, s2, why,
+                                     f"final={final2} bytes={len(b2)}"))
+            return _health_result({"catalog": _stage(True, base),
+                                   "detail": _stage(False, why),
+                                   "play": _stage(False, "detail failed")}, attempts)
+        attempts.append(_attempt(base, "detail", True, s2, None, f"vod_id={vid}"))
         urls = re.findall(r"https?://[^\s$#]+", play)
         if not urls:
-            return {"catalog": _stage(True, base), "detail": _stage(True, vid),
-                    "play": _stage(False, "detail has no play url")}
+            attempts.append(_attempt(base, "play", False, None,
+                                     "detail has no play url", f"vod_id={vid}"))
+            return _health_result({"catalog": _stage(True, base),
+                                   "detail": _stage(True, vid),
+                                   "play": _stage(False, "detail has no play url")}, attempts)
         ok, why = _play_url_ok(urls[0], base + "/")
-        return {"catalog": _stage(True, base), "detail": _stage(True, vid),
-                "play": _stage(ok, why)}
-    return {"catalog": _stage(False, last), "detail": _stage(False, "catalog failed"),
-            "play": _stage(False, "catalog failed")}
+        attempts.append(_attempt(urls[0], "play", ok, None, None if ok else why, why))
+        return _health_result({"catalog": _stage(True, base),
+                               "detail": _stage(True, vid),
+                               "play": _stage(ok, why)}, attempts)
+    return _health_result({"catalog": _stage(False, last),
+                           "detail": _stage(False, "catalog failed"),
+                           "play": _stage(False, "catalog failed")}, attempts)
 
 
 def _playlet_post(base, route, values):
@@ -647,7 +677,7 @@ def _playlet_post_once(base, route, values):
 
 def _health_playlet(name, sources):
     bases = [u.rstrip("/") for u in sources.get(name, []) if "{url}" not in u][:4]
-    last = "no base"
+    last, attempts = "no base", []
     for base in bases:
         try:
             _s, data = _playlet_post(base, "/api/theater/exploreList", {"page": "1", "limit": "1"})
@@ -657,63 +687,97 @@ def _health_playlet(name, sources):
             row = rows[0]
             vid = row.get("video_id") or row.get("id")
         except Exception as e:  # noqa: BLE001
-            last = f"catalog {type(e).__name__}: {e}"[:160]
+            last = f"catalog {type(e).__name__}: {e}"[:300]
+            attempts.append(_attempt(base, "catalog", False, None, last,
+                                     "POST /api/theater/exploreList"))
             continue
+        attempts.append(_attempt(base, "catalog", True, _s, None, f"video_id={vid}"))
         try:
             _s, detail = _playlet_post(base, "/api/playlet/detail", {"id": str(vid)})
             eps = detail.get("episodes") or []
             ep_id = eps[0].get("id")
         except Exception as e:  # noqa: BLE001
-            return {"catalog": _stage(True, base), "detail": _stage(False, e),
-                    "play": _stage(False, "detail failed")}
+            attempts.append(_attempt(base, "detail", False, None, e, "POST /api/playlet/detail"))
+            return _health_result({"catalog": _stage(True, base),
+                                   "detail": _stage(False, e),
+                                   "play": _stage(False, "detail failed")}, attempts)
+        attempts.append(_attempt(base, "detail", True, _s, None, f"episode_id={ep_id}"))
         try:
             _s, play = _playlet_post(base, "/api/playlet/play",
                                      {"video_id": str(vid), "episode_id": str(ep_id)})
             url = play.get("video_url") or play.get("video_url_h265") or ""
         except Exception as e:  # noqa: BLE001
-            return {"catalog": _stage(True, base), "detail": _stage(True, vid),
-                    "play": _stage(False, e)}
+            attempts.append(_attempt(base, "play", False, None, e, "POST /api/playlet/play"))
+            return _health_result({"catalog": _stage(True, base),
+                                   "detail": _stage(True, vid),
+                                   "play": _stage(False, e)}, attempts)
         ok, why = _play_url_ok(url, base + "/")
-        return {"catalog": _stage(True, base), "detail": _stage(True, vid),
-                "play": _stage(ok, why)}
-    return {"catalog": _stage(False, last), "detail": _stage(False, "catalog failed"),
-            "play": _stage(False, "catalog failed")}
+        attempts.append(_attempt(url or base, "play", ok, _s, None if ok else why, why))
+        return _health_result({"catalog": _stage(True, base),
+                               "detail": _stage(True, vid),
+                               "play": _stage(ok, why)}, attempts)
+    return _health_result({"catalog": _stage(False, last),
+                           "detail": _stage(False, "catalog failed"),
+                           "play": _stage(False, "catalog failed")}, attempts)
 
 
 def _health_hongguo(sources):
     # App 取流签名在 Go 侧（medusa/helios）Python 不复刻；网页链路抽样：
     # 首页 series_id -> 详情页 -> fallback-play-info 取播放地址。
-    # 签名/结构变更时 catalog/detail/play 任一段先断，状态 diff 即报。
     base = "https://hongguoduanju.com"
-    status, _l, body, err = fetch_page(base + "/", timeout=20)
+    attempts = []
+    status, final, body, err = fetch_page(base + "/", timeout=20)
     text = body.decode("utf-8", "ignore")
     ids = re.findall(r"series_id=(\d{15,})", text)
     if status != 200 or not ids:
-        return {"catalog": _stage(False, err or f"http{status} no series"),
-                "detail": _stage(False, "catalog failed"), "play": _stage(False, "catalog failed")}
+        why = err or f"http{status} no series_id in homepage bytes={len(body)}"
+        attempts.append(_attempt(base + "/", "catalog", False, status, why, f"final={final}"))
+        return _health_result({"catalog": _stage(False, why),
+                               "detail": _stage(False, "catalog failed"),
+                               "play": _stage(False, "catalog failed")}, attempts)
     series = ids[0]
-    s2, _l2, b2, e2 = fetch_page(f"{base}/detail?series_id={series}", timeout=20)
+    attempts.append(_attempt(base + "/", "catalog", True, status, None, f"series_id={series}"))
+    s2, final2, b2, e2 = fetch_page(f"{base}/detail?series_id={series}", timeout=20)
     if s2 != 200:
-        return {"catalog": _stage(True, series), "detail": _stage(False, e2 or f"http{s2}"),
-                "play": _stage(False, "detail failed")}
+        why = e2 or f"http{s2}"
+        attempts.append(_attempt(f"{base}/detail?series_id={series}", "detail", False, s2, why,
+                                 f"final={final2} bytes={len(b2)}"))
+        return _health_result({"catalog": _stage(True, series),
+                               "detail": _stage(False, why),
+                               "play": _stage(False, "detail failed")}, attempts)
+    attempts.append(_attempt(f"{base}/detail?series_id={series}", "detail", True, s2, None,
+                             f"bytes={len(b2)}"))
     cand = [i for i in dict.fromkeys(re.findall(r"\d{19}", b2.decode("utf-8", "ignore")))
             if i != series][:5]
+    if not cand:
+        attempts.append(_attempt(base + "/detail", "play", False, s2,
+                                 "detail page has no episode item_id", f"series_id={series}"))
     for vid in cand:
-        st, _l3, b3, _e3 = fetch(base + "/api/video/protected/fallback-play-info",
+        st, _l3, b3, e3 = fetch(base + "/api/video/protected/fallback-play-info",
                                   timeout=15, method="POST",
                                   data=json.dumps({"item_id": vid}).encode(),
                                   headers={"Content-Type": "application/json",
                                            "Referer": base + "/"})
         try:
-            main_url = json.loads(b3.decode("utf-8")).get("main_url") or ""
-        except Exception:
-            main_url = ""
+            doc = json.loads(b3.decode("utf-8"))
+            main_url = doc.get("main_url") or ""
+            resp_keys = ",".join(sorted(doc)[:8]) if isinstance(doc, dict) else type(doc).__name__
+        except Exception as e:  # noqa: BLE001
+            main_url, resp_keys = "", f"parse:{type(e).__name__}"
         if st == 200 and main_url:
             ok, why = _play_url_ok(main_url, base + "/")
-            return {"catalog": _stage(True, series), "detail": _stage(True, vid),
-                    "play": _stage(ok, why)}
-    return {"catalog": _stage(True, series), "detail": _stage(True, series),
-            "play": _stage(False, "fallback-play-info no main_url (sign/algorithm changed?)")}
+            attempts.append(_attempt(main_url, "play", ok, st, None if ok else why,
+                                     f"item_id={vid} {why}"))
+            return _health_result({"catalog": _stage(True, series),
+                                   "detail": _stage(True, vid),
+                                   "play": _stage(ok, why)}, attempts)
+        attempts.append(_attempt(base + "/api/video/protected/fallback-play-info", "play",
+                                 False, st, e3 or f"http{st} no main_url",
+                                 f"item_id={vid} resp_keys={resp_keys} bytes={len(b3)}"))
+    return _health_result({"catalog": _stage(True, series),
+                           "detail": _stage(True, series),
+                           "play": _stage(False, "fallback-play-info no main_url (sign/algorithm changed?)")},
+                          attempts)
 
 
 CATALOG_MIRRORS = {"ezdmw": ["https://www.ezdmw.org/", "https://m.ezdmw.org/", "https://ezdmw.org/"]}
@@ -722,63 +786,71 @@ CATALOG_MIRRORS = {"ezdmw": ["https://www.ezdmw.org/", "https://m.ezdmw.org/", "
 def _health_catalog_only(name, sources):
     urls = CATALOG_MIRRORS.get(name) or ([CATALOG_PROBES[name]] if name in CATALOG_PROBES else
            [u for u in sources.get(name, []) if "{url}" not in u][:3])
+    # 池内其余镜像也逐个试（down 时要能列每镜像失败原因，不能只报探针一条）
+    for u in sources.get(name, []):
+        if "{url}" not in u and u not in urls:
+            urls.append(u)
+    attempts = []
     if not urls:
-        return {"catalog": _stage(False, "no probe url"), "detail": _stage(None, "skip"),
-                "play": _stage(None, "skip")}
+        attempts.append(_attempt("", "catalog", False, None, "no probe url"))
+        return _health_result({"catalog": _stage(False, "no probe url"),
+                               "detail": _stage(None, "skip"),
+                               "play": _stage(None, "skip")}, attempts)
     last = "no probe"
     for url in urls:
-        for _try in range(2):  # 瞬断重试
-            status, _l, body, err = fetch_page(url, timeout=15)
-            if status == 200 and len(body) > 100:
-                return {"catalog": _stage(True, url), "detail": _stage(None, "skip"),
-                        "play": _stage(None, "skip")}
-            last = f"{url} {err or 'http' + str(status)}"
-    return {"catalog": _stage(False, last), "detail": _stage(None, "skip"),
-            "play": _stage(None, "skip")}
+        for attempt_no in range(2):  # 瞬断重试，每次都记录
+            status, final, body, err = fetch_page(url, timeout=15)
+            ok = status == 200 and len(body) > 100
+            why = None if ok else (err or f"http{status} bytes={len(body)}")
+            attempts.append(_attempt(url, "catalog", ok, status, why,
+                                     f"try={attempt_no + 1} final={final} bytes={len(body)}"))
+            if ok:
+                return _health_result({"catalog": _stage(True, url),
+                                       "detail": _stage(None, "skip"),
+                                       "play": _stage(None, "skip")}, attempts)
+            last = f"{url} {why}"
+    return _health_result({"catalog": _stage(False, last),
+                           "detail": _stage(None, "skip"),
+                           "play": _stage(None, "skip")}, attempts)
 
 
 def health_checks(sources):
     names = sorted(KNOWN_SOURCES)  # 池内 sorani-api/huangju-api 等子组不是站源，不探
 
-    def run(name):
+    def once(name):
         try:
             if name in MAC_CMS_SOURCES:
-                stages = _health_maccms(name, sources)
+                result = _health_maccms(name, sources)
             elif name in PLAYLET_SOURCES:
-                stages = _health_playlet(name, sources)
+                result = _health_playlet(name, sources)
             elif name == "hongguo":
-                stages = _health_hongguo(sources)
+                result = _health_hongguo(sources)
             else:
-                stages = _health_catalog_only(name, sources)
+                result = _health_catalog_only(name, sources)
         except Exception as e:  # noqa: BLE001
             stages = {"catalog": _stage(False, e), "detail": _stage(False, "error"),
                       "play": _stage(False, "error")}
+            result = _health_result(stages, [_attempt("", "catalog", False, None, e)])
+        stages = result["stages"]
         oks = [v["ok"] for v in stages.values() if v["ok"] is not None]
         status = "ok" if all(oks) else ("down" if not any(oks) else "degraded")
-        if status == "down":  # 整源全灭先重试一轮，防单轮网络瞬断误报（如黑桃）
-            time.sleep(2)
-            return run_retry(name)
-        return name, {"status": status, "stages": stages}
+        return {"status": status, **result}
 
-    def run_retry(name):
-        try:
-            if name in MAC_CMS_SOURCES:
-                stages = _health_maccms(name, sources)
-            elif name in PLAYLET_SOURCES:
-                stages = _health_playlet(name, sources)
-            elif name == "hongguo":
-                stages = _health_hongguo(sources)
-            else:
-                stages = _health_catalog_only(name, sources)
-        except Exception as e:  # noqa: BLE001
-            stages = {"catalog": _stage(False, e), "detail": _stage(False, "error"),
-                      "play": _stage(False, "error")}
-        oks = [v["ok"] for v in stages.values() if v["ok"] is not None]
-        status = "ok" if all(oks) else ("down" if not any(oks) else "degraded")
-        return name, {"status": status, "stages": stages, "retried": True}
+    def run(name):
+        info = once(name)
+        if info["status"] == "down":  # 整源全灭先重试一轮，防单轮网络瞬断误报（如黑桃）
+            time.sleep(2)
+            retry = once(name)
+            # 两轮 attempts 都保留：down 时能看到每镜像两轮各自失败原因
+            retry["attempts"] = info["attempts"] + retry["attempts"]
+            retry["mirror_failures"] = [a for a in retry["attempts"] if a["ok"] is False]
+            retry["retried"] = True
+            return name, retry
+        return name, info
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
         return dict(ex.map(run, names))
+
 
 # ---------- 候选接口验证 ----------
 def validate_candidate(cand):
@@ -851,7 +923,11 @@ def main():
                     if verify_ok[name]:
                         continue
                 dead_old.append({"source": name, "url": r["url"], "status": r["status"],
-                                 "error": r["error"], "is_last": len(rows) == 1,
+                                 "location": r.get("location"),
+                                 "error": r["error"],
+                                 "reason": r["error"] or f"HTTP {r['status']}",
+                                 "is_last": len(rows) == 1,
+                                 "pool_total": len(rows),
                                  "alive_remaining": alive_n,
                                  "last_alive_warning": alive_n == 0})
     pages, structured, macrep, generic = publish_structured()
@@ -959,8 +1035,8 @@ def main():
         old = (prev_health.get(name) or {}).get("status")
         if prev_health and old != info["status"]:
             health_changes.append({"source": name, "from": old, "to": info["status"],
-                                   "stages": {k: v for k, v in info["stages"].items()
-                                              if v["ok"] is False}})
+                                   "stages": info["stages"],
+                                   "mirror_failures": info.get("mirror_failures", [])})
 
     # 候选 = 新信号 + 当前信号中的换址/公布类（去重），逐个接口验证
     cand_map = {}
@@ -1025,6 +1101,55 @@ def main():
             api = f" 接口{c['api_status']}" if c["api_status"] is not None else ""
             address_lines.append(f"  {c['no']}. [{tag}] {c['url']}（根{c['root_status']}{api}）")
 
+    # 逐源明细文本：workflow 日志只有 stdout，报告文件留在 runner 取不回，
+    # 故 health_all stages / dead_old 全URL / down每镜像原因必须进 stdout。
+    dead_by_source = {}
+    for d in dead_old:
+        dead_by_source.setdefault(d["source"], []).append(d)
+    cand_new_by_source = {}
+    for c in candidates:
+        if c.get("is_new"):
+            cand_new_by_source.setdefault(c["source"], []).append(c)
+    health_change_by_source = {c["source"]: c for c in health_changes}
+    detail_lines = [f"站源巡检 {time.strftime('%Y-%m-%dT%H:%M:%S%z')} 池revision={revision}"]
+    for name in sorted(set(health) | set(sources)):
+        info = health.get(name)
+        changes = []
+        for c in cand_new_by_source.get(name, []):
+            changes.append(f"新候选 {c['url']} 根{c.get('root_status')} 接口{(c.get('api') or {}).get('status')}")
+        hc = health_change_by_source.get(name)
+        if hc:
+            changes.append(f"健康 {hc['from']}->{hc['to']}")
+        detail_lines.append(f"站源名：{name}")
+        detail_lines.append(f"变更：{'；'.join(changes) if changes else '无'}")
+        if info:
+            st = info["stages"]
+            def _fmt(stage):
+                v = st.get(stage) or {}
+                mark = "skip" if v.get("ok") is None else ("ok" if v.get("ok") else "FAIL")
+                return f"{stage}={mark}({v.get('detail') or ''})"
+            play_ok = (st.get("play") or {}).get("ok")
+            play_word = ("异常" if info["status"] in ("down", "degraded")
+                         else ("未测（仅目录）" if play_ok is None else "正常"))
+            detail_lines.append(
+                f"播放：{play_word} status={info['status']} "
+                f"{_fmt('catalog')} {_fmt('detail')} {_fmt('play')}")
+            if info["status"] in ("down", "degraded"):
+                for a in info.get("mirror_failures", []):
+                    detail_lines.append(
+                        f"镜像失败：{a['mirror']} stage={a['stage']} status={a['status']} "
+                        f"error={a['error']} detail={a['detail']}")
+        else:
+            detail_lines.append("播放：未测（池子组，无独立健康探针）")
+        for d in dead_by_source.get(name, []):
+            warn = "［无可用线警告］" if d["last_alive_warning"] else ""
+            last = "［最后一条］" if d["is_last"] else ""
+            detail_lines.append(
+                f"老地址不可用：{d['url']} status={d['status']} reason={d['reason']} "
+                f"location={d['location']} alive_remaining={d['alive_remaining']}/{d['pool_total']}{warn}{last}")
+        detail_lines.append("")
+
+
     report = {
         "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "elapsed_secs": round(time.time() - started, 1),
@@ -1032,7 +1157,8 @@ def main():
         "first_run_baseline": first_run, "changed": changed,
         "revision_changed": revision_changed,
         "new_anomalies": new_anomalies, "recovered": recovered,
-        "anomalies_all": sorted(anomalies), "partial_failures": partial,
+        "anomalies_all": sorted(anomalies), "anomalies_detail": anomalies,
+        "partial_failures": partial,
         "redirects": redirects,
         "signals_all": signals, "new_signals": new_signals,
         "new_media_hosts": new_media, "media_hosts": media,
@@ -1045,6 +1171,7 @@ def main():
         "candidates": candidates,
         "pool": pool,
         "address_list": address_lines,
+        "detail_lines": detail_lines,
         "note": "只报告不改池；候选等用户大陆实测批准。服务器网络不代表大陆可用。pool为每源池首+候选新地址（编号可点击），address_list为其文本版，每日照贴；signals_all为当前全部信号，new_signals为本轮新出现。",
     }
     if not DRY:
@@ -1057,10 +1184,17 @@ def main():
             "checked_at": report["checked_at"],
         }, ensure_ascii=False, indent=1), encoding="utf-8")
     REPORT_PATH.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+    # stdout 即 workflow 日志：先逐源明细文本，再完整 JSON 摘要（多行，日志可检索取回）。
+    # health_all 含每源 stages+attempts+mirror_failures，dead_old 含全URL/status/reason。
+    print("\n".join(detail_lines))
+    print("===SOURCE_CHECK_JSON===")
     print(json.dumps({k: report[k] for k in
                       ("checked_at", "elapsed_secs", "pool_revision", "changed",
-                       "anomalies_all", "new_signals", "candidates",
-                       "health_changes", "health_down", "health_degraded", "dead_old")}, ensure_ascii=False))
+                       "anomalies_all", "anomalies_detail", "partial_failures",
+                       "new_signals", "candidates", "pool", "address_list",
+                       "health_all", "health_changes", "health_down",
+                       "health_degraded", "dead_old", "detail_lines")},
+                     ensure_ascii=False, indent=1))
     return 0
 
 
