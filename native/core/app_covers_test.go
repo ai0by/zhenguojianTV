@@ -58,6 +58,24 @@ func TestCoverStickyHostAndNegativeCache(t *testing.T) {
 	}
 }
 
+func TestCoverDomainRewriteUsesRemoteTableWithBuiltinFallback(t *testing.T) {
+	resetProviderMirrorCaches()
+	t.Cleanup(resetProviderMirrorCaches)
+	var hosts []string
+	downloader := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		hosts = append(hosts, request.URL.Hostname())
+		return sourceFixtureResponse(request, http.StatusNotFound, "not found"), nil
+	})
+	cache := newNativeCoverCache(t.TempDir(), downloader)
+	_, _ = cache.loadAddress(context.Background(), nativeDrama{
+		ID: "huangguoai:123", Source: sourceHuangguoAI,
+		Cover: "https://pic.tuafjz.cn/upload_01/x.jpg?auth_key=1",
+	}, false)
+	if len(hosts) == 0 || hosts[0] != "pic.efzstic.cn" {
+		t.Fatalf("旧封面域未按内置兜底规则改写: %v", hosts)
+	}
+}
+
 func TestCoverChainBudgetAndCancelExcept(t *testing.T) {
 	oldBudget, oldAttempt := nativeCoverChainBudget, nativeCoverChainAttempt
 	nativeCoverChainBudget, nativeCoverChainAttempt = 300*time.Millisecond, 100*time.Millisecond

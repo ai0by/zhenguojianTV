@@ -54,11 +54,47 @@ func TestDomainRewriteBuiltinRules(t *testing.T) {
 		{source155, domainRewritePlay, "https://2612.v155p.com/20261228/x/index.m3u8", "https://b.v155p261209.com/20261228/x/index.m3u8"},
 		{sourceNaixx, domainRewritePlay, "https://vostrely.com/20261228/x/index.m3u8", "https://bfkjnwevjvnxx.com/20261228/x/index.m3u8"},
 		{sourceNaixx, domainRewritePlay, "https://tsbfnxx.com:65/20261228/x/index.ts", "https://bfkjnwevjvnxx.com/20261228/x/index.ts"},
+		{sourceHuangguoAI, domainRewriteCover, "https://pic.tuafjz.cn/upload_01/x.jpg?auth_key=1", "https://pic.efzstic.cn/upload_01/x.jpg?auth_key=1"},
+		{sourceHuangguoAI, domainRewritePlay, "https://pic.tuafjz.cn/upload_01/x.jpg", "https://pic.tuafjz.cn/upload_01/x.jpg"},
 	}
 	for _, c := range cases {
 		if got := applyDomainRewrite(c.source, c.kind, c.in); got != c.want {
 			t.Fatalf("apply %s/%s %s = %s, want %s", c.source, c.kind, c.in, got, c.want)
 		}
+	}
+}
+
+// 封面域名远端热更新：远端在黄果AI当前封面域上再指一个新域，旧快照里两代
+// 之前的地址（pic.tuafjz.cn）要能沿内置兜底链一次改到位；黄果旧版相对路径
+// 封面基址（legacyImageBaseURL）与旧 upload 域也能被远端规则改走。
+func TestDomainRewriteCoverChainAndRemoteOverride(t *testing.T) {
+	resetDomainRewriteCache()
+	defer resetDomainRewriteCache()
+	body := encryptDomainRewritePlain(t, `{
+		"version":1,"revision":100,"ttlSeconds":3600,"rules":[
+			{"source":"huangguoai","hostFrom":"pic.efzstic.cn","hostTo":"pic.nextcover.cn","kind":"cover"},
+			{"source":"cloudfront","hostFrom":"zzxcvb.kuqawj.cn","hostTo":"pic.legacynew.cn","kind":"cover"},
+			{"source":"huangguoai","hostFrom":"loop-a.example.com","hostTo":"loop-b.example.com","kind":"cover"},
+			{"source":"huangguoai","hostFrom":"loop-b.example.com","hostTo":"loop-a.example.com","kind":"cover"}
+		]}`)
+	rules, _, _ := parseDomainRewriteDocument(body)
+	if len(rules) != 4 {
+		t.Fatalf("parse rules = %v", rules)
+	}
+	domainRewriteCache.Lock()
+	domainRewriteCache.rules = rules
+	domainRewriteCache.Unlock()
+	if got := applyDomainRewrite(sourceHuangguoAI, domainRewriteCover, "https://pic.tuafjz.cn/upload_01/x.jpg?auth_key=1"); got != "https://pic.nextcover.cn/upload_01/x.jpg?auth_key=1" {
+		t.Fatalf("chain = %s", got)
+	}
+	if got := applyDomainRewrite(sourceHuangguoAI, domainRewriteCover, "https://pic.efzstic.cn/upload_01/x.jpg"); got != "https://pic.nextcover.cn/upload_01/x.jpg" {
+		t.Fatalf("remote override = %s", got)
+	}
+	if got := applyDomainRewrite(sourceCloudFront, domainRewriteCover, legacyImageBaseURL+"/cf230705/image/x.jpg"); got != "https://pic.legacynew.cn/cf230705/image/x.jpg" {
+		t.Fatalf("legacy base = %s", got)
+	}
+	if got := applyDomainRewrite(sourceHuangguoAI, domainRewriteCover, "https://loop-a.example.com/x.jpg"); got != "https://loop-b.example.com/x.jpg" {
+		t.Fatalf("cycle = %s", got)
 	}
 }
 

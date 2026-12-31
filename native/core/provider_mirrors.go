@@ -474,6 +474,10 @@ func (d *Downloader) providerBaseCandidates(ctx context.Context, source string, 
 				add(origin)
 			}
 		}
+	} else {
+		// 黄果旧版不吃远程镜像池（线路由官网脚本发现），但它的封面域改写
+		// 规则仍要随镜像池刷新，否则只开旧版时封面域名换不了。
+		go d.refreshDomainRewrites(context.Background())
 	}
 	for _, origin := range builtins {
 		add(origin)

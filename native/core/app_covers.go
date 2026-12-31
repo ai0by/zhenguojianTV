@@ -180,6 +180,11 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		cache.prune("", source)
 	}
 	cache.pruneGlobal("")
+	// 封面缓存建好后后台拉一次远程域名改写表：纯本地剧库/离线启动、没有触发
+	// 站源目录请求时，封面也能拿到最新的封面域名规则（拉不到就用内置兜底）。
+	if downloader != nil {
+		go downloader.refreshDomainRewrites(context.Background())
+	}
 	return cache
 }
 
@@ -213,15 +218,20 @@ func validNativeCoverURL(address *url.URL) bool {
 
 func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDrama, force bool) (string, error) {
 	drama.Cover = repairLegacyCoverURL(drama)
+	rewriteSource := canonicalProviderSource(drama.Source)
+	if rewriteSource == "" {
+		rewriteSource = sourceFromDramaID(drama.ID)
+	}
+	// 封面域名走通用改写表（provider_domain_rewrites.go）：远程
+	// config/domain_rewrites.json 可热更新封面域，拉不到时用内置兜底规则。
+	// 放在这里而不是只在解析时改：旧快照/缓存里存的旧域名地址也能被救活
+	// （黄果AI pic.tuafjz.cn → pic.efzstic.cn、黄果旧版相对路径封面基址等）。
+	drama.Cover = applyDomainRewrite(rewriteSource, domainRewriteCover, drama.Cover)
 	address, err := url.Parse(drama.Cover)
 	if err != nil || !validNativeCoverURL(address) {
 		return "", errNativeCoverAddressInvalid
 	}
-	source := canonicalProviderSource(drama.Source)
-	if source == "" {
-		source = sourceFromDramaID(drama.ID)
-	}
-	source = nativeCoverSourceBucket(source)
+	source := nativeCoverSourceBucket(rewriteSource)
 	referer := nativeCoverReferer(cache.downloader, source, drama.Cover)
 	digest := sha256.Sum256([]byte(source + "\x00" + coverCacheKeyAddress(source, drama.Cover) + "\x00" + referer))
 	key := hex.EncodeToString(digest[:])

@@ -61,7 +61,12 @@ type domainRewriteDocument struct {
 // 155 播放 2612→b.v155p261209（实测更快，b.v155p.com 按 2026-12-09 公告迁移）；
 // 奶香香播放 vostrely→bfkjnwevjvnxx（2026-12-29 公告），分片域 tsbfnxx→同域
 // （443 直连实测比 :65 快）；桃花 AI 短剧封面 98jpg1.vip→jp98jpg5.bar
-// （2026-12-29 实测同路径 200 / 108KB / 26~36MB/s，旧域 TLS 被重置）。
+// （2026-12-29 实测同路径 200 / 108KB / 26~36MB/s，旧域 TLS 被重置）；
+// 黄果AI 封面旧域 pic.tuafjz.cn 已 DNS 失效 → pic.efzstic.cn（2026-12-31 实测，
+// 新站详情页/列表封面都是这个域）。黄果AI 封面、黄果旧版相对路径封面基址
+// （legacyImageBaseURL）与 pic.zdmhyg.cn 都走本表：以后站方再换封面域，只改
+// 远端 config/domain_rewrites.json（source+kind=cover），不用发版；内置规则是
+// 拉不到远端时的本机保底。
 var builtinDomainRewriteRules = []domainRewriteRule{
 	{Source: sourceTaohua, HostFrom: "thm3u8.com", HostTo: "thm3u8.org", Kind: domainRewritePlay},
 	{Source: sourceTaohua, HostFrom: "thm3u8.vip", HostTo: "thm3u8.co", Kind: domainRewritePlay},
@@ -82,6 +87,7 @@ var builtinDomainRewriteRules = []domainRewriteRule{
 	{Source: source155, HostFrom: "b.v155p.com", HostTo: "b.v155p261209.com", Kind: domainRewritePlay},
 	{Source: sourceNaixx, HostFrom: "vostrely.com", HostTo: "bfkjnwevjvnxx.com", Kind: domainRewritePlay},
 	{Source: sourceNaixx, HostFrom: "tsbfnxx.com", HostTo: "bfkjnwevjvnxx.com", Kind: domainRewritePlay},
+	{Source: sourceHuangguoAI, HostFrom: "pic.tuafjz.cn", HostTo: "pic.efzstic.cn", Kind: domainRewriteCover},
 }
 
 var domainRewriteCache struct {
@@ -162,8 +168,28 @@ func currentDomainRewriteRules() []domainRewriteRule {
 	return rules
 }
 
+func matchDomainRewriteRule(rules []domainRewriteRule, source, kind, host, path string) *domainRewriteRule {
+	var fallback *domainRewriteRule
+	for i := range rules {
+		rule := &rules[i]
+		if rule.Source != source || rule.Kind != kind || rule.HostFrom != host {
+			continue
+		}
+		if rule.PathPrefix == "" {
+			fallback = rule
+			continue
+		}
+		if strings.HasPrefix(path, rule.PathPrefix) {
+			return rule
+		}
+	}
+	return fallback
+}
+
 // applyDomainRewrite 按改写表换域名。kind 为 play/cover；
-// pathPrefix 规则优先于无前缀规则。
+// pathPrefix 规则优先于无前缀规则。支持链式改写（旧域→过渡域→现役域），
+// 最多 4 跳并防环：内置兜底把 pic.tuafjz.cn 换到 pic.efzstic.cn 后，远端还能
+// 继续配 pic.efzstic.cn → 下一个域，旧快照里两代之前的地址也能一次到位。
 func applyDomainRewrite(source, kind, raw string) string {
 	canonical := canonicalProviderSource(source)
 	if canonical == "" || strings.TrimSpace(raw) == "" {
@@ -173,30 +199,34 @@ func applyDomainRewrite(source, kind, raw string) string {
 	if err != nil || parsed.Host == "" {
 		return raw
 	}
-	host := strings.ToLower(parsed.Hostname())
-	var fallback *domainRewriteRule
 	rules := currentDomainRewriteRules()
-	for i := range rules {
-		rule := &rules[i]
-		if rule.Source != canonical || rule.Kind != kind || rule.HostFrom != host {
-			continue
-		}
-		if rule.PathPrefix == "" {
-			fallback = rule
-			continue
-		}
-		if strings.HasPrefix(parsed.Path, rule.PathPrefix) {
-			fallback = rule
+	changed := false
+	visited := map[string]bool{}
+	for hops := 0; hops < 4; hops++ {
+		host := strings.ToLower(parsed.Hostname())
+		if visited[host] {
 			break
 		}
+		visited[host] = true
+		rule := matchDomainRewriteRule(rules, canonical, kind, host, parsed.Path)
+		if rule == nil {
+			break
+		}
+		if rule.SchemeTo != "" {
+			parsed.Scheme = rule.SchemeTo
+			changed = true
+		}
+		if rule.HostTo != "" && rule.HostTo != host {
+			if visited[rule.HostTo] {
+				break
+			}
+			parsed.Host = rule.HostTo
+			changed = true
+		}
 	}
-	if fallback == nil {
+	if !changed {
 		return raw
 	}
-	if fallback.SchemeTo != "" {
-		parsed.Scheme = fallback.SchemeTo
-	}
-	parsed.Host = fallback.HostTo
 	return parsed.String()
 }
 
