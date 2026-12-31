@@ -358,6 +358,7 @@ func CatalogSnapshotSources() []string {
 		sourceHuangdou,
 		sourceHuangju,
 		sourceHuangguoAI,
+		sourceXigua,
 		sourceHuangguoVideo,
 		sourceCloudFront,
 		sourceDuanju51,

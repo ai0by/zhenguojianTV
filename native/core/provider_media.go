@@ -47,6 +47,8 @@ func (d *Downloader) providerBaseURL(source string) string {
 	}
 	var configured, fallback string
 	switch source {
+	case sourceXigua:
+		fallback = xiguaBaseMirrors[0]
 	case sourceHuangguoAI:
 		// 兜底用线路池第一条而不是官方域名：huangguoai.com 在国内被 DNS 污染，
 		// 远程镜像配置拉不到时（jsDelivr 被墙）退回它等于整个站源不可用。
@@ -128,6 +130,8 @@ func providerSourceForURL(raw string) string {
 	}
 	host := strings.ToLower(parsed.Hostname())
 	switch {
+	case strings.HasSuffix(host, ".cxkdumxca.cc") || host == "xiguaai.net" || host == "xiguadj.net":
+		return sourceXigua
 	case host == "huangguoai.com" || host == "huangguoai.io" || host == "huangguodrama.io" ||
 		host == "d2f1636icqru0f.cloudfront.net" || host == "d2prlw64zv3q3a.cloudfront.net" ||
 		strings.HasSuffix(host, ".ebjztzjm.cc") || strings.HasSuffix(host, ".gcnvuvpqf.cc") ||
@@ -254,6 +258,8 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 	add(rehostProviderURL(parsed, configured))
 	var mirrors []string
 	switch source {
+	case sourceXigua:
+		mirrors = xiguaBaseMirrors
 	case sourceHuangguoAI:
 		mirrors = huangguoAIBaseMirrors
 	case sourceHuangguoVideo:
@@ -333,6 +339,13 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	// 起播前统一改写主机；旧任务/旧缓存里存的地址也一并纠正。
 	if _, found := maccmsAPIProfiles[chapter.Source]; found {
 		media.URL = rewriteMaccmsAPIMediaHost(chapter.Source, media.URL)
+	}
+	if chapter.Source == sourceXigua && strings.HasPrefix(chapter.VideoURL, "xigua-play://") {
+		var err error
+		media, err = d.resolveXiguaPlayback(ctx, task)
+		if err != nil {
+			return providerMedia{}, err
+		}
 	}
 	if chapter.Source == sourceYeguo && strings.HasPrefix(chapter.VideoURL, "yeguo-play://") {
 		var err error

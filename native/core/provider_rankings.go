@@ -31,6 +31,7 @@ var rankingBoards = []rankingBoard{
 	{ID: "huangdou-search", Source: sourceHuangdou, Name: "搜索榜", Description: "黄豆站点搜索榜。", upstreamKey: "search"},
 	{ID: "huangdou-favorite", Source: sourceHuangdou, Name: "收藏榜", Description: "黄豆站点收藏榜。", upstreamKey: "favorite"},
 	{ID: "huangdou-finish", Source: sourceHuangdou, Name: "完结榜", Description: "黄豆站点完结榜。", upstreamKey: "finish"},
+	{ID: "xigua-hot", Source: sourceXigua, Name: "热播榜", Description: "西瓜短剧按站点热度排序（全分类合并）。", upstreamKey: "hot"},
 	{ID: "huangguo-hot", Source: sourceHuangguoAI, Name: "热播榜", Description: "黄果站点热播 TOP 20；每日更新。", path: "hot"},
 	{ID: "huangguo-recommend", Source: sourceHuangguoAI, Name: "推荐榜", Description: "黄果站点推荐 TOP 20。", path: "recommend"},
 	{ID: "huangguo-potential", Source: sourceHuangguoAI, Name: "潜力榜", Description: "黄果站点潜力 TOP 20。", path: "potential"},
@@ -278,6 +279,15 @@ func (d *Downloader) fetchRankingPage(ctx context.Context, board rankingBoard, p
 			return rankingPage{}, err
 		}
 		return parseJcydmRanking(body, base, board)
+	case sourceXigua:
+		if page < 1 || page > 25 {
+			return rankingPage{}, errors.New("榜单页码无效")
+		}
+		items, hasMore, err := d.fetchXiguaCatalogPageSort(ctx, page, "", "")
+		if err != nil {
+			return rankingPage{}, err
+		}
+		return buildHuangjuRanking(items, board, page, hasMore)
 	case sourceGiri, sourceModu, sourceModuR18, source91MD:
 		return d.fetchComputedRankingPage(ctx, board, page)
 	default:

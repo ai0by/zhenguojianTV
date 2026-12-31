@@ -555,6 +555,7 @@ Set<CatalogSort> _declaredSorts(String id) => switch (id) {
   '91dj' || 'relang' => {CatalogSort.heat, CatalogSort.date},
   '2048ai' => {CatalogSort.date, CatalogSort.heat, CatalogSort.views},
   'huangguoai' => {CatalogSort.date, CatalogSort.views, CatalogSort.score},
+  'xigua' => {CatalogSort.date, CatalogSort.heat, CatalogSort.views, CatalogSort.score},
   _ => const {},
 };
 
@@ -565,6 +566,7 @@ Set<CatalogSort> _declaredRemoteSorts(String id) => switch (id) {
   'yeguo' => {CatalogSort.heat, CatalogSort.date},
   '91dj' || 'relang' => {CatalogSort.heat, CatalogSort.date},
   'huangguoai' => {CatalogSort.date},
+  'xigua' => {CatalogSort.date, CatalogSort.score},
   'huangdou' => {CatalogSort.heat, CatalogSort.date},
   'giri' => {
     CatalogSort.views,

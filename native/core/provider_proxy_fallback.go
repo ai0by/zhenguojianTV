@@ -28,7 +28,7 @@ var blackholeSourceIDs = map[string]bool{
 	"jinguo": true, "2048ai": true, "91dj": true, "relang": true,
 	"senlin": true, "zy155": true, "naixx": true, "heitao": true,
 	"modu-r18": true, "taohua": true, "91md": true, "shayu": true,
-	"huangguo-video": true, "huangguoai": true, "cloudfront": true,
+	"huangguo-video": true, "huangguoai": true, "cloudfront": true, "xigua": true,
 }
 
 func isBlackholeSource(source string) bool {

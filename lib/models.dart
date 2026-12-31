@@ -47,6 +47,8 @@ class SourceSite {
       id == 'wuguo' ||
       // 黄果AI（2026-12）：在线搜索走 /api/search?q=，支持翻页。
       id == 'huangguoai' ||
+      // 西瓜短剧（2026-12）：搜索走 /api/search?q=，支持翻页。
+      id == 'xigua' ||
       // 番剧站（0.8.25）：MX动漫搜索只有一页 12 条；囧次元搜索可翻页。
       id == 'mxdm' ||
       id == 'jcydm';
@@ -73,6 +75,7 @@ class SourceSite {
     'shayu' ||
     'giri' ||
     'huangguoai' ||
+    'xigua' ||
     'faguo' ||
     'wuguo' ||
     'jcydm' => true,
@@ -149,6 +152,7 @@ class SourceSite {
     '黄果AI',
     'AI 入口 · huangguoai.com / 多镜像',
   );
+  static const xigua = SourceSite('xigua', '西瓜短剧', 'AI 短剧 · 成人向');
   static const cloudfront = SourceSite(
     'cloudfront',
     '黄果旧版',
@@ -193,6 +197,7 @@ class SourceSite {
     huangguoVideo,
     huangguoAI,
     cloudfront,
+    xigua,
   ];
 
   /// 当前**可用 / 可展示**的站源。
@@ -236,6 +241,7 @@ class SourceSite {
           huangguoVideo,
           huangguoAI,
           cloudfront,
+          xigua,
         ]
       : [hongguo];
   /// 0.9.3：`allowsSource` / 列表过滤会在每次 build 里被调上千次，原来每次
@@ -281,6 +287,7 @@ class SourceSite {
     'huangguo-video',
     'huangguoai',
     'cloudfront',
+    'xigua',
   };
 
   static bool isBlackhole(String id) => blackholeIds.contains(id);

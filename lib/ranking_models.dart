@@ -22,6 +22,7 @@ class RankingBoard {
     'huangdou-search' ||
     'huangdou-favorite' ||
     'huangdou-finish' => 'huangdou',
+    'xigua-hot' => 'xigua',
     'huangguo-hot' ||
     'huangguo-recommend' ||
     'huangguo-potential' => 'huangguoai',

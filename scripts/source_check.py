@@ -83,6 +83,7 @@ PUBLISH_PAGES = {
     "modu": "https://www.mdzyapi.com/gonggao/",
     "heitao": "https://zy.heitaodj.com/index.php/label/help.html",
     "jinguo": "https://jinguoduanju.app/",
+    "xigua": "https://dythshdn.cc/",
 }
 MACREP_SOURCES = {"senlin", "zy155", "shayu"}
 PLAYLET_SOURCES = {"yeguo", "relang", "91dj"}
@@ -550,6 +551,7 @@ CATALOG_PROBES = {
     "huangdou": "https://hdaisp.com/",
     "huangguo-video": "https://huangguo.video/",
     "huangguoai": "https://hgai65.com/",
+    "xigua": "https://xiguadj.co/",
     "cloudfront": "https://huangguo.video/",
     "huaguo": "https://www.zywest263.com/", "wangguo": "https://www.duanju2.com/",
     "faguo": "https://www.xzyx168.com/", "wuguo": "https://www.duanju55.com/",
@@ -1232,7 +1234,7 @@ def _health_mac_html(name, sources):
 
 def _health_api_full(name, sources):
     attempts = []
-    if name in ("51duanju", "huangguoai"):
+    if name in ("51duanju", "huangguoai", "xigua"):
         return _health_hg(name, sources)
     if name == "huangguo-video":
         return _health_huangguo_video(name, sources)

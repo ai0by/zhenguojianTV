@@ -1057,6 +1057,17 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		result.HasMore = more
 		return result, nil
 	}
+	if query != "" && source == sourceXigua {
+		items, more, err := d.fetchXiguaSearchPage(ctx, page, query)
+		if err != nil {
+			return result, err
+		}
+		for _, drama := range items {
+			result.Items = append(result.Items, nativeNormalize(drama))
+		}
+		result.HasMore = more
+		return result, nil
+	}
 	if query != "" && source == sourceCloudFront {
 		items, more, err := d.searchLegacyDramas(ctx, page, query)
 		if err != nil {
@@ -1165,6 +1176,8 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		}
 	case sourceHuangguoAI:
 		items, result.HasMore, err = d.fetchHuangguoAICatalogPageSort(ctx, page, category, sort)
+	case sourceXigua:
+		items, result.HasMore, err = d.fetchXiguaCatalogPageSort(ctx, page, category, sort)
 	case sourceHuangju:
 		items, result.HasMore, err = d.fetchHuangjuCatalogPageSortBy(ctx, page, category, "", sort)
 	case sourceDuanju51:
@@ -1306,6 +1319,8 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama,
 	switch source {
 	case sourceHuangguoAI:
 		raw, chapters, err = engine.downloader.fetchHuangguoAIDetail(ctx, sourceID)
+	case sourceXigua:
+		raw, chapters, err = engine.downloader.fetchXiguaDetail(ctx, sourceID)
 	case sourceHuangguoVideo:
 		raw, chapters, err = engine.downloader.fetchHuangguoVideoDetail(ctx, sourceID)
 	case sourceCloudFront:

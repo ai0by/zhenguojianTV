@@ -57,6 +57,9 @@ func effectiveCatalogSort(source, sort string) string {
 	case sourceHuangguoAI:
 		// heat 即默认 hot，同序不分桶；只有 date 改变远程序。
 		supported = sort == "date"
+	case sourceXigua:
+		// sort 实测 hot/new/score 三档真生效；heat/views 即默认 hot 不分桶。
+		supported = sort == "date" || sort == "score"
 	case sourceGiri:
 		supported = sort == "views" || sort == "score" || sort == "heat" || sort == "date"
 	}
@@ -93,6 +96,12 @@ func validNativeCategory(source, category string) bool {
 	case sourceHongguo:
 		for _, genre := range hongguoAppGenres {
 			if category == genre.key {
+				return true
+			}
+		}
+	case sourceXigua:
+		for _, entry := range xiguaCategories {
+			if category == entry.ID {
 				return true
 			}
 		}
@@ -266,6 +275,8 @@ func (engine *nativeEngine) nativeCategoriesFull(ctx context.Context, source str
 		return all, nil
 	case sourceHuangguoAI:
 		return append(all, nativeAICategories...), nil
+	case sourceXigua:
+		return append(all, xiguaCategories...), nil
 	case sourceHuangdou:
 		// UI 侧黄豆没有分类（上游 = 一个混排列表）。
 		if !allCategories {

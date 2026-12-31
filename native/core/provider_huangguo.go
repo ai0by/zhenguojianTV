@@ -211,7 +211,7 @@ func isHuangguoProviderSource(source string) bool {
 	switch canonicalProviderSource(source) {
 	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceDuanju51, sourceYeguo, sourceXiangjiao, sourceCloudFront, sourceEZDMW,
 		sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo, sourceSorani, sourceHema,
-		sourceJinguo, sourceMxdm, sourceJcydm, sourceAI2048, source91DJ, sourceRelang, sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu, sourceGiri:
+		sourceJinguo, sourceMxdm, sourceJcydm, sourceAI2048, source91DJ, sourceRelang, sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu, sourceGiri, sourceXigua:
 		return true
 	default:
 		return false
@@ -222,6 +222,9 @@ func canonicalProviderSource(source string) string {
 	trimmed := strings.ToLower(strings.TrimSpace(source))
 	// Giri动漫所有子域（ani/m3u8 接口、akua/ana 媒体、jpg 封面）都归同一个源；
 	// 子域较多，按后缀统一识别，避免漏掉媒体/封面主机。
+	if strings.HasSuffix(trimmed, ".cxkdumxca.cc") {
+		return sourceXigua
+	}
 	if strings.HasSuffix(trimmed, ".girigirilove.com") || strings.HasSuffix(trimmed, ".girigirilove.net") {
 		return sourceGiri
 	}
@@ -257,6 +260,8 @@ func canonicalProviderSource(source string) string {
 		return sourceEZDMW
 	// 0.8.15：青空次元（番剧）。名字 / 域名都收进来，局域网同步与旧存档里的
 	// `sorani:123` 才能正确回落到这个站源。
+	case "xigua", "西瓜", "西瓜短剧", "xiguaai.net", "xiguadj.net":
+		return sourceXigua
 	case "sorani", "青空", "青空次元", "青空动漫", "www.sorani.net", "sorani.net", "api.sorani.cc":
 		return sourceSorani
 	// 0.8.17：河马剧场。名字 / 域名都收进来，局域网同步与旧存档里的
@@ -424,6 +429,9 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 	switch canonicalProviderSource(source) {
 	case sourceHuangguoAI:
 		return d.fetchHuangguoAIChapters(ctx, sourceID)
+	case sourceXigua:
+		drama, chapters, err := d.fetchXiguaDetail(ctx, sourceID)
+		return drama.DisplayTitle(), chapters, err
 	case sourceHuangguoVideo:
 		return d.fetchHuangguoVideoChapters(ctx, sourceID)
 	case sourceHuangdou:
