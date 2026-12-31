@@ -6,6 +6,7 @@ import 'package:duanju_app/core_bridge.dart';
 import 'package:duanju_app/local_profiles.dart';
 import 'package:duanju_app/local_snapshot.dart';
 import 'package:duanju_app/local_store.dart';
+import 'package:duanju_app/main.dart';
 import 'package:duanju_app/models.dart';
 import 'package:duanju_app/source_status.dart';
 import 'package:duanju_app/sources_screen.dart';
@@ -800,6 +801,25 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.sources.map((site) => site.id), contains('hongguo'));
     expect(find.byKey(const ValueKey('update-hongguo')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('hidden source cannot be selected from home source sheet',
+      (tester) async {
+    if (!allSourcesEnabled) return;
+    SharedPreferences.setMockInitialValues({});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await store.setSourceVisible('hongguo', false);
+    await tester.pumpWidget(
+      DuanjuApp(repository: FixtureRepository(), store: store),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('source-switch')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('source-sheet-hongguo')), findsNothing);
+    expect(find.byKey(const ValueKey('source-sheet-ezdmw')), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

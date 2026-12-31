@@ -1120,7 +1120,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ),
   );
 
-  /// 某个作用域下**可展示**的站点全集（权限放行 + 隐藏过滤 + 作用域过滤）。
+  /// 某个作用域下**可展示**的站点全集（权限放行 + 用户展示开关 + 作用域过滤）。
   ///
   /// 直接复用 `LocalStore.sources` 的过滤顺序，但作用域可换 ——
   /// 弹窗里切换作用域时 `store` 还没落盘，得按"目标作用域"现算。
@@ -1128,15 +1128,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final blackhole = scope == SourceScope.blackhole;
     return SourceSite.displayValues
         .where((site) => widget.store.allowsSource(site.id))
+        .where((site) => widget.store.isSourceVisible(site.id))
         .where((site) => SourceSite.isBlackhole(site.id) == blackhole)
         .toList();
   }
 
-  /// 两个作用域的并集（权限放行 + 隐藏过滤），交给站源弹窗自己按
+  /// 两个作用域的并集（权限放行 + 用户展示开关），交给站源弹窗自己按
   /// `_scope` 过滤 —— 弹窗内的切换是本地状态，只有全集才能保证切完
   /// 立刻看到新作用域的站源（0.9.0）。
   List<SourceSite> get _allScopeSites => SourceSite.displayValues
       .where((site) => widget.store.allowsSource(site.id))
+      .where((site) => widget.store.isSourceVisible(site.id))
       .toList();
 
   /// 当前作用域里"仍然存在"的单选源；不存在就退回该作用域第一个。
@@ -4378,7 +4380,7 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
             const SizedBox.shrink(),
           Text(
             tv
-                ? '共 ${widget.allSources.length} 个站源，可同时勾选多个聚合浏览'
+                ? '共 ${groups.fold<int>(0, (sum, group) => sum + group.sources.length)} 个站源，可同时勾选多个聚合浏览'
                 : '可同时勾选多个站源聚合浏览',
             style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
           ),
