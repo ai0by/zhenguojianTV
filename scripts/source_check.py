@@ -1581,12 +1581,24 @@ def main():
     rules = rewrite_rules()
     rewrite_hosts = {str(r.get(k, "")).lower() for r in rules for k in ("hostFrom", "hostTo")} - {""}
     publish_hosts = {host_of(u) for u in PUBLISH_PAGES.values()}
-    # 地址发布页本身不是接口/真实站，用户确认后不再报候选
-    suppressed_hosts = {"51djhub.com", "ygpdnfqn.cc"}
+    # 用户标注保留/不添加，后期表单不再体现：已决定过的候选/老地址不再报。
+    # 含地址发布页（51djhub/ygpdnfqn）、不添加（vu8ps5tv8r/relang17/
+    # ztwqekj7中转/gaqlkrpx）、已在改写表（bfkjnwevjvnxx/thm3u8.org/co）。
+    suppressed_hosts = {"51djhub.com", "ygpdnfqn.cc", "vu8ps5tv8r.cc",
+                        "relang17.com", "ztwqekj7.work", "gaqlkrpx.cc",
+                        "bfkjnwevjvnxx.com", "thm3u8.org", "thm3u8.co"}
+    # 黑桃三条老地址用户标注保留，不再报 dead_old
+    suppressed_dead_old = {"heitaodj.com", "www.heitaodj.com", "ys.heitaodj.com"}
+
+    def is_suppressed(host):
+        host = (host or "").lower()
+        return any(host == s or host.endswith("." + s) for s in suppressed_hosts)
+
     known = pool_hosts | rewrite_hosts | publish_hosts | suppressed_hosts
 
     anomalies, partial, redirects, _results = probe_pool(sources)
-    dead_old = compute_dead_old(_results)
+    dead_old = [d for d in compute_dead_old(_results)
+                if host_of(d["url"]) not in suppressed_dead_old]
     pages, structured, macrep, generic = publish_structured()
     media = media_hosts()
     health = health_checks(sources)
@@ -1617,6 +1629,8 @@ def main():
                 signals.append({"source": name, "kind": f"media_{kind}", "label": f"{kind} host抽样",
                                 "host": h, "url": f"https://{h}/",
                                 "in_pool": h in known, "signal": False})
+
+    signals = [s for s in signals if not is_suppressed(s.get("host"))]
 
     prev = {}
     if STATE_PATH.exists():
@@ -1664,12 +1678,14 @@ def main():
         old_hosts = set((prev_media.get(name) or {}).get("cover_hosts", [])) | \
             set((prev_media.get(name) or {}).get("play_hosts", []))
         cur = set(info["cover_hosts"]) | set(info["play_hosts"])
-        fresh = sorted(h for h in cur - old_hosts if h not in rewrite_hosts) if old_hosts else []
+        fresh = sorted(h for h in cur - old_hosts
+                       if h not in rewrite_hosts and not is_suppressed(h)) if old_hosts else []
         if fresh:
             new_media[name] = fresh
 
     # 通用发布页新域名：连续两轮才报（滤广告轮换）
-    generic_extra = {n: [h for h in hosts if h not in known] for n, hosts in generic.items()}
+    generic_extra = {n: [h for h in hosts if h not in known and not is_suppressed(h)]
+                     for n, hosts in generic.items()}
     generic_extra = {n: v for n, v in generic_extra.items() if v}
     prev_pending = prev.get("publish_pending", {})
     prev_generic = prev.get("generic_extra", {})
