@@ -5,8 +5,41 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 )
+
+var huangguoAICoverField = regexp.MustCompile(`(?is)["'](?:coverSrc|posterSrc|cover_src|poster)["']\s*:\s*["']([^"']+)["']`)
+
+func huangguoAIDetailCover(body, pageURL string) string {
+	for _, match := range huangguoAICoverField.FindAllStringSubmatch(body, -1) {
+		if len(match) < 2 {
+			continue
+		}
+		raw := strings.ReplaceAll(match[1], `\/`, `/`)
+		if address := providerCoverAddress(raw, pageURL); address != "" && !huangguoAIRejectedCover(address) {
+			return address
+		}
+	}
+	return ""
+}
+
+func huangguoAIRejectedCover(address string) bool {
+	lower := strings.ToLower(address)
+	return strings.Contains(lower, "#logo") || strings.Contains(lower, "expose.eisees.com")
+}
+
+func huangguoDetailPathEqual(expected, actual *url.URL) bool {
+	if expected == nil || actual == nil {
+		return false
+	}
+	left := strings.TrimRight(expected.Path, "/")
+	right := strings.TrimRight(actual.Path, "/")
+	if left == right {
+		return true
+	}
+	return strings.Replace(left, "/detail/", "/video/", 1) == strings.Replace(right, "/detail/", "/video/", 1)
+}
 
 func parseHongguoSortDetail(body, id string) (Drama, error) {
 	row := nestedMap(routerLoaderMap(parseRouterData(body), "detail_page", "detail_"), "seriesDetail")
@@ -49,12 +82,12 @@ func parseHuangguoSortDetail(body, pageURL string, patch Drama) (Drama, error) {
 				continue
 			}
 			actual, err := url.Parse(firstNonEmpty(row.URL, row.ID))
-			if err != nil || actual.Host != "" && !strings.EqualFold(actual.Host, expected.Host) && providerSourceForURL(actual.String()) != patch.Source || strings.TrimRight(actual.Path, "/") != strings.TrimRight(expected.Path, "/") || row.Name == "" || patch.Source == sourceHuangguoAI && huangguoTitleNeedsRepair(row.Name, patch.SourceID) {
+			if err != nil || actual.Host != "" && !strings.EqualFold(actual.Host, expected.Host) && providerSourceForURL(actual.String()) != patch.Source || !huangguoDetailPathEqual(expected, actual) || row.Name == "" || patch.Source == sourceHuangguoAI && huangguoTitleNeedsRepair(row.Name, patch.SourceID) {
 				continue
 			}
 			matched = true
 			patch.Title = row.Name
-			if address := firstNonEmpty(providerCoverAddress(row.Image, pageURL), providerCoverAddress(row.Thumbnail, pageURL)); address != "" {
+			if address := firstNonEmpty(providerCoverAddress(row.Image, pageURL), providerCoverAddress(row.Thumbnail, pageURL)); address != "" && !(patch.Source == sourceHuangguoAI && huangguoAIRejectedCover(address)) {
 				patch.Cover, patch.CoverURL = address, address
 			}
 			if date := providerReleaseDate(firstNonEmpty(row.Uploaded, row.Published)); date != "" && (patch.OnlineDate == "" || row.Type == "VideoObject") {
@@ -65,10 +98,16 @@ func parseHuangguoSortDetail(body, pageURL string, patch Drama) (Drama, error) {
 	if !matched {
 		return patch, fmt.Errorf("黄果详情没有返回所请求剧集的元数据")
 	}
+	if patch.Source == sourceHuangguoAI {
+		if cover := huangguoAIDetailCover(body, pageURL); cover != "" {
+			patch.Cover, patch.CoverURL = cover, cover
+		}
+	}
 	if nativeNormalize(patch).Cover == "" {
 		for _, tag := range coverMetaTag.FindAllString(body, -1) {
 			if strings.ToLower(extractAttr(tag, "property", "name")) == "og:image" {
-				if address := providerCoverAddress(extractAttr(tag, "content"), pageURL); address != "" {
+				address := providerCoverAddress(extractAttr(tag, "content"), pageURL)
+				if address != "" && !(patch.Source == sourceHuangguoAI && huangguoAIRejectedCover(address)) {
 					patch.Cover, patch.CoverURL = address, address
 					break
 				}

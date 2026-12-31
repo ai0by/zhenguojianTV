@@ -63,8 +63,11 @@ func (d *Downloader) nativeCoverAddress(ctx context.Context, drama nativeDrama) 
 		return "", errors.New("详情暂未返回海报地址")
 	case sourceHuangguoAI, sourceHuangguoVideo:
 		route := "/detail/" + url.PathEscape(id) + "/"
-		if source == sourceHuangguoAI && !rankingSourceID.MatchString(id) {
-			return "", errors.New("无效的黄果剧集 ID")
+		if source == sourceHuangguoAI {
+			if !rankingSourceID.MatchString(id) {
+				return "", errors.New("无效的黄果剧集 ID")
+			}
+			route = "/video/" + url.PathEscape(id) + "/"
 		}
 		if source == sourceHuangguoVideo {
 			parts := strings.Split(id, "/")

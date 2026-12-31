@@ -455,7 +455,7 @@ func (d *Downloader) fetchHuangguoAIDetail(ctx context.Context, sourceID string)
 	if sourceID == "" {
 		return Drama{}, nil, fmt.Errorf("empty huangguoai sourceID")
 	}
-	detailURL := strings.TrimRight(huangguoAIBaseURL, "/") + "/detail/" + url.PathEscape(sourceID) + "/"
+	detailURL := strings.TrimRight(huangguoAIBaseURL, "/") + "/video/" + url.PathEscape(sourceID) + "/"
 	// 详情页要经镜像域名访问，候选很多；用竞速方式避免串行等待。
 	body, err := d.fetchProviderTextRacing(ctx, detailURL, huangguoAIBaseURL+"/")
 	if err != nil {

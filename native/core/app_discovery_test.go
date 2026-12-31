@@ -134,6 +134,13 @@ func TestNativeCoverMetadataRejectsOtherDramaAndKeepsCurrentHost(t *testing.T) {
 	if _, err := parseHuangguoSortDetail(strings.ReplaceAll(body, "/detail/100/", "/detail/101/"), "https://huangguoai.com/detail/100/", patch); err == nil {
 		t.Fatal("another drama's cover accepted")
 	}
+	detail := `<html><head><meta property="og:image" content="https://expose.eisees.com/upload/1.jpg?auth=1"></head><body>` +
+		`<script type="application/ld+json">{"@graph":[{"@type":"WebPage","@id":"https://huangguoai.com/video/100/#webpage","url":"https://huangguoai.com/video/100/","name":"合成剧目","image":{"@id":"https://huangguoai.com/#logo"}}]}</script>` +
+		`<script>window.__DATA__={"coverSrc":"https:\/\/pic.efzstic.cn\/upload_01\/cover.jpeg?auth_key=1-0-0-abc"}</script></body></html>`
+	fresh, err = parseHuangguoSortDetail(detail, "https://huangguoai.com/detail/100/", patch)
+	if err != nil || nativeNormalize(fresh).Cover != "https://pic.efzstic.cn/upload_01/cover.jpeg?auth_key=1-0-0-abc" {
+		t.Fatalf("AI detail cover not read from coverSrc: %v %q", err, nativeNormalize(fresh).Cover)
+	}
 	d := &Downloader{providerHosts: map[string]string{sourceHuangdou: "https://mirror.example.test"}}
 	if got := nativeCoverReferer(d, sourceHuangdou, "https://new-cover.example.test/synthetic.img"); got != "https://mirror.example.test/home" {
 		t.Fatal("cover referer ignored active source mirror", got)
