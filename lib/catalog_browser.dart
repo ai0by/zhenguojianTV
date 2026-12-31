@@ -421,6 +421,7 @@ class CatalogBrowser {
     String sort = '',
     // 搜索方式（0.9.5）：'remote' 远程优先 / 'local' 仅本地缓存，空等同 remote。
     String searchMode = '',
+    bool television = false,
     bool more = false,
     bool force = false,
     bool useCache = false,
@@ -557,6 +558,7 @@ class CatalogBrowser {
                 page: page,
                 force: force,
                 searchMode: searchMode,
+                television: television,
               )
             : await repository.catalog(
                 source,

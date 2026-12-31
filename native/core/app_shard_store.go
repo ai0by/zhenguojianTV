@@ -99,6 +99,11 @@ type shardIndexCache struct {
 	categoryCounts map[string]int
 	orderMu        sync.Mutex
 	orders         map[string][]int32
+	// pinyinBlob/pinyinOffsets 首字母拼音键打包存储，仅 TV 拼音搜索时
+	// 构建驻留（ensurePinyinKeys），手机模式恒为 nil 不占内存。
+	pinyinMu      sync.Mutex
+	pinyinBlob    []byte
+	pinyinOffsets []int32
 }
 
 // shardCategoryNames 取一条索引条目的分类归属名：主分类 + 标签（去空、

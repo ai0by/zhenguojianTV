@@ -35,6 +35,7 @@ class CategoryRepository extends FixtureRepository {
     String sort = '',
     String searchMode = '',
     bool force = false,
+    bool television = false,
   }) {
     searchModes.add(searchMode);
     return catalog(
