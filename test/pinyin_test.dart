@@ -75,6 +75,12 @@ void main() {
       expect(matchesPinyin('重生', 'zs'), isTrue);
     });
 
+    test('西瓜短剧首字母与全拼命中', () {
+      expect(matchesPinyin('西瓜短剧', 'xg'), isTrue);
+      expect(matchesPinyin('西瓜短剧', 'xgdj'), isTrue);
+      expect(matchesPinyin('西瓜短剧', 'xigua'), isTrue);
+    });
+
     test('顺序错误或不存在字母不命中', () {
       expect(matchesPinyin('黄金大逆转', 'znh'), isFalse);
       expect(matchesPinyin('黄金大逆转', 'hjdq'), isFalse);

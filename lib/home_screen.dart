@@ -1968,7 +1968,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         query: query,
         sort: remoteSort,
         searchMode: _searchMode,
-        television: AppLayout.isTelevision(context),
+        television: AppLayout.peekTelevision(context),
         more: more,
         useCache: useCache,
         force: force,

@@ -113,6 +113,15 @@ class AppLayout extends InheritedWidget {
   static bool isTelevision(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<AppLayout>()?.television ??
       false;
+
+  /// 不建立依赖地读取电视标记，供 initState 阶段触发的加载使用：
+  /// dependOnInheritedWidgetOfExactType 在 initState 完成前调用会抛错。
+  static bool peekTelevision(BuildContext context) {
+    final element =
+        context.getElementForInheritedWidgetOfExactType<AppLayout>();
+    return element?.widget is AppLayout &&
+        (element!.widget as AppLayout).television;
+  }
   static String versionOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<AppLayout>()?.version ??
       appVersion;
