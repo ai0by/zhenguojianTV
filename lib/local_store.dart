@@ -207,19 +207,60 @@ class LocalStore extends ChangeNotifier {
   /// 已废弃（0.9.0），仅为兼容旧调用方保留：等价 `sourceScope == blackhole`。
   bool get blackholeEnabled => sourceScope == SourceScope.blackhole;
 
-  /// 当前**可展示**的站源：权限放行 + 作用域过滤 + 已隐藏站源过滤。
+  /// 当前作用域下**全部**站源（含用户在站源管理里设为「不展示」的）。
   ///
-  /// 0.8.25：青空（sorani）进了 [SourceSite.hiddenIds]（见
-  /// [SourceSite.displayValues]），只是不出现在站源列表 / 首页弹窗 /
-  /// 目录抓取里；[allowsSource] 保持原样，老存档里指向它的历史记录与
-  /// 已下载剧集照常能播。
-  List<SourceSite> get sources {
+  /// 只供站源管理页列出开关使用；展示、目录抓取、自动更新、快照同步
+  /// 一律走 [sources]，不能走这里。
+  List<SourceSite> get allScopeSources {
     final blackhole = sourceScope == SourceScope.blackhole;
     return SourceSite.displayValues
         .where((site) => allowsSource(site.id))
         .where((site) => SourceSite.isBlackhole(site.id) == blackhole)
         .toList();
   }
+
+  /// 用户在站源管理里逐源设为「不展示」的站源 id（每个用户各自一份）。
+  Set<String> get hiddenSources {
+    if (locked) return const {};
+    try {
+      return (jsonDecode(_string(_key('hiddenSources')) ?? '[]') as List)
+          .whereType<String>()
+          .toSet();
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  bool isSourceVisible(String id) => !hiddenSources.contains(id);
+
+  /// 设置某个站源是否展示。不展示的站源不会出现在站源列表 / 首页 /
+  /// 搜索里，也不参与自动更新、全部更新与远程快照同步；
+  /// [allowsSource] 不动，历史记录 / 收藏 / 已下载剧集照常能播。
+  Future<void> setSourceVisible(String id, bool visible) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked || epoch != _epoch) throw StateError('当前用户已变更，请重试');
+      if (!allowsSource(id)) throw StateError('当前用户没有此站源权限');
+      final hidden = hiddenSources;
+      if (visible) {
+        hidden.remove(id);
+      } else {
+        hidden.add(id);
+      }
+      await _commit({_key('hiddenSources'): jsonEncode(hidden.toList()..sort())});
+      _notify();
+    });
+  }
+
+  /// 当前**可展示**的站源：权限放行 + 作用域过滤 + 已隐藏站源过滤。
+  ///
+  /// 0.8.25：青空（sorani）进了 [SourceSite.hiddenIds]（见
+  /// [SourceSite.displayValues]），只是不出现在站源列表 / 首页弹窗 /
+  /// 目录抓取里；[allowsSource] 保持原样，老存档里指向它的历史记录与
+  /// 已下载剧集照常能播。
+  List<SourceSite> get sources => allScopeSources
+      .where((site) => isSourceVisible(site.id))
+      .toList();
 
   void _loadLibrary() {
     _lanDocumentCache = null;
@@ -512,6 +553,7 @@ class LocalStore extends ChangeNotifier {
       return (jsonDecode(_string(_key('multiSources')) ?? '[]') as List)
           .whereType<String>()
           .where(allowsSource)
+          .where(isSourceVisible)
           .toList();
     } catch (_) {
       return const [];
@@ -521,7 +563,7 @@ class LocalStore extends ChangeNotifier {
   /// 保存多选站源；传空列表表示关闭多选（回到单一站源）。
   Future<void> setMultiSources(List<String> sources) {
     final epoch = _epoch;
-    final selected = sources.where(allowsSource).toSet().toList();
+    final selected = sources.where(allowsSource).where(isSourceVisible).toSet().toList();
     final current = multiSources;
     // 没变化就不写（0.9.2）：切换作用域/站源时会连续调好几次，
     // 每次都重写整份快照是切换卡顿的主要来源之一。

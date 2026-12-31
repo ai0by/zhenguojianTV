@@ -116,7 +116,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
     final epoch = widget.store.profileEpoch;
     try {
       await Future.wait([
-        for (final source in widget.store.sources)
+        for (final source in widget.store.allScopeSources)
           (() async {
             final revision = _revisions[source.id] ?? 0;
             try {
@@ -545,7 +545,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
   }
 
   /// 当前正在更新的站源数量，用于按钮上的进度提示。
-  int get _runningCount => widget.store.sources
+  int get _runningCount => widget.store.allScopeSources
       .where(
         (source) =>
             _pending.contains(source.id) ||
@@ -584,6 +584,35 @@ class _SourcesScreenState extends State<SourcesScreen> {
     setState(() {
       if (!_expandedHealth.remove(sourceId)) _expandedHealth.add(sourceId);
     });
+  }
+
+  /// 切换该站源是否展示。隐藏后自动更新、全部更新、远程快照同步以及
+  /// 首页 / 搜索入口都不会再带上它；历史记录与已下载内容照常能播。
+  Future<void> _toggleDisplay(SourceSite source) async {
+    final visible = !widget.store.isSourceVisible(source.id);
+    final epoch = widget.store.profileEpoch;
+    try {
+      await widget.store.setSourceVisible(source.id, visible);
+      if (!visible && widget.store.multiSources.contains(source.id)) {
+        await widget.store.setMultiSources(
+          widget.store.multiSources.where((id) => id != source.id).toList(),
+        );
+      }
+      if (!mounted || epoch != widget.store.profileEpoch) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            visible ? '已展示「${source.name}」' : '已隐藏「${source.name}」，不再自动更新',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (mounted && epoch == widget.store.profileEpoch) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('设置失败：$error')),
+        );
+      }
+    }
   }
 
   /// 电视端的操作按钮：带焦点环、放大、外发光，遥控器停上去一眼可见。
@@ -720,11 +749,17 @@ class _SourcesScreenState extends State<SourcesScreen> {
     animation: widget.store,
     builder: (context, _) {
       final television = AppLayout.isTelevision(context);
-      final sources = widget.store.sources.toList()
+      // 站源管理要能重新打开已设为「不展示」的站源，所以这里列作用域内全集；
+      // 展示侧与自动更新走 `store.sources`（已过滤隐藏源）。
+      final sources = widget.store.allScopeSources.toList()
         ..sort((a, b) {
-          final aFirst = a.id == widget.initialSource ? 0 : 1;
-          final bFirst = b.id == widget.initialSource ? 0 : 1;
-          return aFirst.compareTo(bFirst);
+          final aRank = a.id == widget.initialSource
+              ? 0
+              : (widget.store.isSourceVisible(a.id) ? 1 : 2);
+          final bRank = b.id == widget.initialSource
+              ? 0
+              : (widget.store.isSourceVisible(b.id) ? 1 : 2);
+          return aRank.compareTo(bRank);
         });
       return Scaffold(
         appBar: AppBar(
@@ -743,7 +778,8 @@ class _SourcesScreenState extends State<SourcesScreen> {
                     padding: EdgeInsets.only(bottom: 16),
                     child: Text(
                       '各站源可分别更新和检测。更新会查找新剧、继续加载一页历史内容，并分批补齐资料；离开此页后任务继续。'
-                      '「同步远程数据源」会拉取仓库里由服务器统一抓好的剧库（不再自动同步）。',
+                      '「同步远程数据源」会拉取仓库里由服务器统一抓好的剧库（不再自动同步）。'
+                      '可逐个选择「不展示」：不展示的站源不会出现在首页与搜索中，也不参与自动更新及同步。',
                     ),
                   ),
                   // 一键全部更新 + 手动同步远端剧集（0.8.20）。
@@ -873,7 +909,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
 
   /// 站源 id → 显示名（找不到就原样返回 id）。
   String _sourceName(String id) {
-    for (final site in widget.store.sources) {
+    for (final site in widget.store.allScopeSources) {
       if (site.id == id) return site.name;
     }
     return id;
@@ -949,6 +985,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
     // 花果 / 网果 / 发果本来就不在 index.json 里，给按钮只会点了报错。
     final remoteCount = _snapshot?.counts[source.id];
     final syncingThis = _snapshotSyncing.contains(source.id);
+    final shown = widget.store.isSourceVisible(source.id);
     return Card(
       key: ValueKey('source-${source.id}'),
       margin: const EdgeInsets.only(bottom: 16),
@@ -975,6 +1012,15 @@ class _SourcesScreenState extends State<SourcesScreen> {
                     ),
                   ),
                 ),
+                if (!shown)
+                  Text(
+                    '不展示',
+                    style: TextStyle(
+                      fontSize: television ? 15 : 12,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                if (!shown) const SizedBox(width: 8),
                 Text(
                   '${status?.count ?? 0} 部',
                   style: TextStyle(
@@ -1010,44 +1056,57 @@ class _SourcesScreenState extends State<SourcesScreen> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   _tvAction(
-                    key: ValueKey('update-${source.id}'),
-                    label: '更新',
-                    icon: Icons.sync_rounded,
-                    filled: true,
-                    onPressed: enabled ? () => _run(source, 'update') : null,
+                    key: ValueKey('toggle-display-${source.id}'),
+                    label: shown ? '不展示' : '展示',
+                    icon: shown
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    filled: !shown,
+                    onPressed: () => _toggleDisplay(source),
                   ),
-                  if (remoteCount != null)
+                  if (shown) ...[
                     _tvAction(
-                      key: ValueKey('sync-snapshot-${source.id}'),
-                      label: syncingThis ? '同步中…' : '同步远端',
-                      icon: Icons.cloud_download_outlined,
-                      onPressed: _snapshotAnyBusy
-                          ? null
-                          : () => _syncSnapshot(only: source),
+                      key: ValueKey('update-${source.id}'),
+                      label: '更新',
+                      icon: Icons.sync_rounded,
+                      filled: true,
+                      onPressed: enabled ? () => _run(source, 'update') : null,
                     ),
-                  _tvAction(
-                    key: ValueKey('check-${source.id}'),
-                    label: '检测连接与播放',
-                    icon: Icons.network_check,
-                    onPressed: enabled ? () => _run(source, 'check') : null,
-                  ),
-                  if (status?.running == true)
+                    if (remoteCount != null)
+                      _tvAction(
+                        key: ValueKey('sync-snapshot-${source.id}'),
+                        label: syncingThis ? '同步中…' : '同步远端',
+                        icon: Icons.cloud_download_outlined,
+                        onPressed: _snapshotAnyBusy
+                            ? null
+                            : () => _syncSnapshot(only: source),
+                      ),
                     _tvAction(
-                      key: ValueKey('stop-${source.id}'),
-                      label: '停止',
-                      icon: Icons.stop_circle_outlined,
-                      onPressed: pending ? null : () => _run(source, 'cancel'),
+                      key: ValueKey('check-${source.id}'),
+                      label: '检测连接与播放',
+                      icon: Icons.network_check,
+                      onPressed: enabled ? () => _run(source, 'check') : null,
                     ),
-                  // TV 上 PopupMenuButton 的弹出菜单很难用遥控器操作
-                  // （无焦点环、贴边），改为打开一个可聚焦的居中对话框。
-                  _tvAction(
-                    key: ValueKey('more-${source.id}'),
-                    label: '更多',
-                    icon: Icons.more_horiz_rounded,
-                    onPressed: enabled
-                        ? () => _openMoreActions(source, status)
-                        : null,
-                  ),
+                    if (status?.running == true)
+                      _tvAction(
+                        key: ValueKey('stop-${source.id}'),
+                        label: '停止',
+                        icon: Icons.stop_circle_outlined,
+                        onPressed: pending
+                            ? null
+                            : () => _run(source, 'cancel'),
+                      ),
+                    // TV 上 PopupMenuButton 的弹出菜单很难用遥控器操作
+                    // （无焦点环、贴边），改为打开一个可聚焦的居中对话框。
+                    _tvAction(
+                      key: ValueKey('more-${source.id}'),
+                      label: '更多',
+                      icon: Icons.more_horiz_rounded,
+                      onPressed: enabled
+                          ? () => _openMoreActions(source, status)
+                          : null,
+                    ),
+                  ],
                 ],
               )
             else
@@ -1056,77 +1115,102 @@ class _SourcesScreenState extends State<SourcesScreen> {
                 runSpacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  FilledButton.icon(
-                    key: ValueKey('update-${source.id}'),
-                    onPressed: enabled ? () => _run(source, 'update') : null,
-                    icon: const Icon(Icons.sync_rounded),
-                    label: const Text('更新'),
-                  ),
-                  if (remoteCount != null)
-                    OutlinedButton.icon(
-                      key: ValueKey('sync-snapshot-${source.id}'),
-                      onPressed: _snapshotAnyBusy
-                          ? null
-                          : () => _syncSnapshot(only: source),
-                      icon: syncingThis
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.cloud_download_outlined),
-                      label: Text(syncingThis ? '同步中…' : '同步远端'),
-                    ),
                   OutlinedButton.icon(
-                    key: ValueKey('check-${source.id}'),
-                    onPressed: enabled ? () => _run(source, 'check') : null,
-                    icon: const Icon(Icons.network_check),
-                    label: const Text('检测连接与播放'),
-                  ),
-                  if (status?.running == true)
-                    TextButton(
-                      onPressed: pending ? null : () => _run(source, 'cancel'),
-                      child: const Text('停止'),
+                    key: ValueKey('toggle-display-${source.id}'),
+                    onPressed: () => _toggleDisplay(source),
+                    icon: Icon(
+                      shown
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
                     ),
-                  PopupMenuButton<String>(
-                    tooltip: '${source.name}更多操作',
-                    enabled: enabled,
-                    onSelected: (operation) async {
-                      if (operation == 'clearLocal') {
-                        await _clearSourceData(source);
-                        return;
-                      }
-                      await _run(source, operation);
-                    },
-                    itemBuilder: (_) => [
-                      PopupMenuItem(
-                        value: 'more',
-                        enabled: status?.hasMore ?? true,
-                        child: const Text('继续加载一页'),
-                      ),
-                      const PopupMenuItem(
-                        value: 'metadata',
-                        child: Text('补齐资料'),
-                      ),
-                      if (source.id == 'huangdou')
-                        PopupMenuItem(
-                          value: 'vipMetadata',
-                          enabled: (status?.unknownVip ?? 0) > 0,
-                          child: Text(
-                            '补齐 VIP 资料（${status?.unknownVip ?? 0} 部）',
-                          ),
-                        ),
-                      const PopupMenuItem(
-                        value: 'checkCatalog',
-                        child: Text('仅检测目录'),
-                      ),
-                      const PopupMenuItem(
-                        value: 'clearLocal',
-                        child: Text('清除本机数据'),
-                      ),
-                    ],
+                    label: Text(shown ? '不展示' : '展示'),
                   ),
+                  if (shown) ...[
+                    FilledButton.icon(
+                      key: ValueKey('update-${source.id}'),
+                      onPressed: enabled ? () => _run(source, 'update') : null,
+                      icon: const Icon(Icons.sync_rounded),
+                      label: const Text('更新'),
+                    ),
+                    if (remoteCount != null)
+                      OutlinedButton.icon(
+                        key: ValueKey('sync-snapshot-${source.id}'),
+                        onPressed: _snapshotAnyBusy
+                            ? null
+                            : () => _syncSnapshot(only: source),
+                        icon: syncingThis
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.cloud_download_outlined),
+                        label: Text(syncingThis ? '同步中…' : '同步远端'),
+                      ),
+                    OutlinedButton.icon(
+                      key: ValueKey('check-${source.id}'),
+                      onPressed: enabled ? () => _run(source, 'check') : null,
+                      icon: const Icon(Icons.network_check),
+                      label: const Text('检测连接与播放'),
+                    ),
+                    if (status?.running == true)
+                      TextButton(
+                        onPressed: pending
+                            ? null
+                            : () => _run(source, 'cancel'),
+                        child: const Text('停止'),
+                      ),
+                    PopupMenuButton<String>(
+                      tooltip: '${source.name}更多操作',
+                      enabled: enabled,
+                      onSelected: (operation) async {
+                        if (operation == 'clearLocal') {
+                          await _clearSourceData(source);
+                          return;
+                        }
+                        await _run(source, operation);
+                      },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'more',
+                          enabled: status?.hasMore ?? true,
+                          child: const Text('继续加载一页'),
+                        ),
+                        const PopupMenuItem(
+                          value: 'metadata',
+                          child: Text('补齐资料'),
+                        ),
+                        if (source.id == 'huangdou')
+                          PopupMenuItem(
+                            value: 'vipMetadata',
+                            enabled: (status?.unknownVip ?? 0) > 0,
+                            child: Text(
+                              '补齐 VIP 资料（${status?.unknownVip ?? 0} 部）',
+                            ),
+                          ),
+                        const PopupMenuItem(
+                          value: 'checkCatalog',
+                          child: Text('仅检测目录'),
+                        ),
+                        const PopupMenuItem(
+                          value: 'clearLocal',
+                          child: Text('清除本机数据'),
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
+              ),
+            if (!shown)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  '已设为不展示：不出现在首页与搜索，也不参与自动更新',
+                  style: TextStyle(
+                    fontSize: television ? 14 : 12,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
               ),
             if (busy) ...[
               const SizedBox(height: 12),

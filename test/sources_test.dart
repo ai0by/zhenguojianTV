@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:duanju_app/app_build.dart';
 import 'package:duanju_app/core_bridge.dart';
 import 'package:duanju_app/local_profiles.dart';
+import 'package:duanju_app/local_snapshot.dart';
 import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/models.dart';
 import 'package:duanju_app/source_status.dart';
@@ -746,5 +747,60 @@ void main() {
     // 旧原生 / 旧索引没有 shards 字段：兼容为空，走整源同步。
     expect(CatalogSnapshotInfo.fromJson(const {}).shards, isEmpty);
     expect(const CatalogSnapshotInfo().shards, isEmpty);
+  });
+
+  test('source display toggle hides from auto-update scope but stays playable',
+      () async {
+    if (!allSourcesEnabled) return;
+    SharedPreferences.setMockInitialValues({});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    expect(LocalSnapshot.owns('hiddenSources'), isTrue);
+    expect(LocalSnapshot.owns('profile.default.hiddenSources'), isTrue);
+    expect(store.sources.map((site) => site.id), contains('hongguo'));
+
+    await store.setSourceVisible('hongguo', false);
+    expect(store.isSourceVisible('hongguo'), isFalse);
+    expect(store.sources.map((site) => site.id), isNot(contains('hongguo')));
+    expect(store.allScopeSources.map((site) => site.id), contains('hongguo'));
+    // 隐藏只影响展示与自动更新，历史 / 已下载 / 收藏仍可解析播放。
+    expect(store.allowsSource('hongguo'), isTrue);
+    expect(store.source, isNot('hongguo'));
+
+    await store.setSourceVisible('hongguo', true);
+    expect(store.sources.map((site) => site.id), contains('hongguo'));
+  });
+
+  testWidgets('sources screen can hide and re-show a source', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    final repository = SourceFixtureRepository();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SourcesScreen(
+          repository: repository,
+          store: store,
+          initialSource: 'hongguo',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final toggle = find.byKey(const ValueKey('toggle-display-hongguo'));
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(store.sources.map((site) => site.id), isNot(contains('hongguo')));
+    expect(find.byKey(const ValueKey('update-hongguo')), findsNothing);
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已设为不展示'), findsOneWidget);
+
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(store.sources.map((site) => site.id), contains('hongguo'));
+    expect(find.byKey(const ValueKey('update-hongguo')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

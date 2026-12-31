@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 // 西瓜短剧（2026-12-31 接入）：hg 模板 AI 成人短剧站，黄果旧版金币墙后
@@ -29,20 +28,11 @@ var xiguaBaseMirrors = []string{
 	"https://xiguadj.net",
 }
 
-var xiguaCategories = []nativeCategory{
-	{ID: "ai-duanju", Name: "AI 短剧"},
-	{ID: "ai-xiguayuanchuang", Name: "西瓜原创"},
-	{ID: "ai-manju", Name: "AI 漫剧"},
-	{ID: "ai-mogai", Name: "AI 魔改"},
-}
-
-// xiguaExcludedMarkers 暗示未成年/非自愿/偷拍流出/乱伦/探花/换脸的
-// 标题与标签标记：目录/搜索/详情全挡，不采集不 surfacing。
-// 2026-12-31 全量 1073 部核查命中约一成（多为标签命中）。
+// xiguaExcludedMarkers 仅保留未成年人相关的硬性拦截：目录 / 搜索 / 详情
+// 全挡，不采集不展示。其余题材关键字不再过滤，按站点全集收录。
 var xiguaExcludedMarkers = []string{
-	"萝莉", "幼女", "未成年", "学生", "校园", "乱伦", "探花", "偷拍",
-	"流出", "换脸", "强奸", "迷奸", "母子", "父女", "兄妹", "姐弟",
-	"黑料", "破解",
+	"萝莉", "幼女", "未成年", "儿童", "正太", "小学生", "中学生",
+	"初中生", "高中生", "学生", "校园",
 }
 
 func xiguaExcluded(title string, tags []string) bool {
@@ -135,10 +125,11 @@ func parseXiguaCards(raw []byte, category string) ([]Drama, int) {
 	return out, payload.Data.Pagination.Pages
 }
 
-// fetchXiguaCatalogPageSort 目录接口 sort 只认 hot/new/score（2026-12-31
-// 实测：views/date/bogus 均回落 hot 序，new 按 created_at 倒序，
-// score 序与 hot 不同）。date→new、score→score，其余默认 hot。
-func (d *Downloader) fetchXiguaCatalogPageSort(ctx context.Context, page int, category, sort string) ([]Drama, bool, error) {
+// fetchXiguaCatalogPageSort 走 `/api/videos` 全集目录（不按分类白名单分
+// 片请求，category 入参忽略），一次翻页覆盖全站 1074 部。sort 实测只认
+// hot/new/score（views/date/bogus 均回落 hot）：date→new、score→score，
+// 其余默认 hot。
+func (d *Downloader) fetchXiguaCatalogPageSort(ctx context.Context, page int, _, sort string) ([]Drama, bool, error) {
 	sortValue := "hot"
 	switch normalizeCatalogSort(sort) {
 	case "date":
@@ -146,72 +137,15 @@ func (d *Downloader) fetchXiguaCatalogPageSort(ctx context.Context, page int, ca
 	case "score":
 		sortValue = "score"
 	}
-	categories := xiguaCategories
-	if category != "" {
-		for _, entry := range categories {
-			if entry.ID == category {
-				categories = []nativeCategory{entry}
-				break
-			}
-		}
+	base := strings.TrimRight(d.providerBaseURL(sourceXigua), "/")
+	address := fmt.Sprintf("%s/api/videos?sort=%s&page=%d&size=24",
+		base, sortValue, max(1, page))
+	body, err := d.fetchProviderText(ctx, address, base+"/")
+	if err != nil {
+		return nil, true, err
 	}
-	type result struct {
-		items []Drama
-		more  bool
-		err   error
-	}
-	results := make([]result, len(categories))
-	slots := make(chan struct{}, 2)
-	var group sync.WaitGroup
-	for index, entry := range categories {
-		group.Add(1)
-		go func(index int, entry nativeCategory) {
-			defer group.Done()
-			select {
-			case slots <- struct{}{}:
-				defer func() { <-slots }()
-			case <-ctx.Done():
-				results[index].err = ctx.Err()
-				return
-			}
-			base := d.providerBaseURL(sourceXigua)
-			address := fmt.Sprintf("%s/api/videos/category/%s?sort=%s&page=%d&size=24",
-				base, url.PathEscape(entry.ID), sortValue, max(1, page))
-			body, err := d.fetchProviderText(ctx, address, base+"/"+entry.ID+"/")
-			if err != nil {
-				results[index].err = fmt.Errorf("%s: %w", entry.Name, err)
-				return
-			}
-			items, pages := parseXiguaCards([]byte(body), entry.Name)
-			results[index].items = items
-			results[index].more = pages > max(1, page)
-		}(index, entry)
-	}
-	group.Wait()
-	var items []Drama
-	var failures []error
-	more := false
-	for _, r := range results {
-		items = append(items, r.items...)
-		more = more || r.more || r.err != nil
-		if r.err != nil {
-			failures = append(failures, r.err)
-		}
-	}
-	return items, more, joinErrors(failures)
-}
-
-func joinErrors(errs []error) error {
-	var texts []string
-	for _, err := range errs {
-		if err != nil {
-			texts = append(texts, err.Error())
-		}
-	}
-	if len(texts) == 0 {
-		return nil
-	}
-	return fmt.Errorf("%s", strings.Join(texts, "; "))
+	items, pages := parseXiguaCards([]byte(body), "")
+	return items, pages > max(1, page), nil
 }
 
 // fetchXiguaSearchPage 搜索走 /api/search?q=（向量搜索，无结果也回

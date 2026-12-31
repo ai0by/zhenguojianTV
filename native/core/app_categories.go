@@ -99,12 +99,6 @@ func validNativeCategory(source, category string) bool {
 				return true
 			}
 		}
-	case sourceXigua:
-		for _, entry := range xiguaCategories {
-			if category == entry.ID {
-				return true
-			}
-		}
 	case sourceHuangguoAI:
 		for _, entry := range nativeAICategories {
 			if category == entry.ID {
@@ -275,8 +269,6 @@ func (engine *nativeEngine) nativeCategoriesFull(ctx context.Context, source str
 		return all, nil
 	case sourceHuangguoAI:
 		return append(all, nativeAICategories...), nil
-	case sourceXigua:
-		return append(all, xiguaCategories...), nil
 	case sourceHuangdou:
 		// UI 侧黄豆没有分类（上游 = 一个混排列表）。
 		if !allCategories {
@@ -309,7 +301,7 @@ func (engine *nativeEngine) nativeCategoriesFull(ctx context.Context, source str
 		}
 		return append(all, giriCategories...), nil
 	case sourceYeguo, sourceXiangjiao, sourceEZDMW, sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo,
-		sourceMxdm, sourceJcydm:
+		sourceMxdm, sourceJcydm, sourceXigua:
 		return all, nil
 	case sourceSenlin, source155, sourceNaixx, sourceChangzhang, sourceHeitao, sourceModu, sourceModuR18, sourceTaohua, source91MD, sourceShayu:
 		profile, _ := maccmsAPIProfileFor(source)
