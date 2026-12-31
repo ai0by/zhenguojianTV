@@ -55,6 +55,7 @@ func legacyFixtureLogin(t *testing.T, request *http.Request) {
 		Store  bool   `json:"isAppStore"`
 	}
 	if err != nil || json.Unmarshal(plain, &fields) != nil || len(fields.Device) != 29 || fields.System != "ios" || fields.Store ||
+		!legacyDeviceIDPattern.MatchString(fields.Device) ||
 		!strings.Contains(request.Header.Get("X-User-Agent"), "DevID="+fields.Device+";") {
 		t.Error("login must carry a fresh consistent H5 device identity")
 	}
@@ -77,15 +78,28 @@ func TestLegacyAnonymousCatalogAndSessionReuse(t *testing.T) {
 			loginCalls.Add(1)
 			legacyFixtureLogin(t, request)
 			return legacyFixtureResponse(request, map[string]string{"token": "own-anonymous-session"}), nil
-		case "/api/app/playlet-tab/all":
+		case "/api/app/media/drama/list":
 			if request.Header.Get("Authorization") != "own-anonymous-session" {
 				t.Error("catalog lost its session")
 			}
-			return legacyFixtureResponse(request, map[string]any{"list": []Tab{{ID: "current-tab", Name: "当前分类"}}}), nil
-		case "/api/app/playlet/home/tab/current-tab":
-			return legacyFixtureResponse(request, map[string]any{"list": []Drama{{ID: "current-drama", Title: "无图剧库样本", TotalEpisode: 2}}}), nil
-		case "/api/app/playlet/detail/current-drama":
-			return legacyFixtureResponse(request, map[string]any{"title": "无图剧库样本", "chapters": []Chapter{{ID: "episode-1", VideoURL: "opaque-video-id"}}}), nil
+			return legacyFixtureResponse(request, map[string]any{
+				"total": 1, "hasNext": false,
+				"list": []legacyMedia{{ID: "current-drama", Title: "无图剧库样本", TotalEpisode: 2, VerticalCover: "cf230705/image/sample.jpg"}},
+			}), nil
+		case "/api/app/media/info":
+			if request.Header.Get("Authorization") != "own-anonymous-session" {
+				t.Error("detail lost its session")
+			}
+			return legacyFixtureResponse(request, legacyMedia{
+				ID: "current-drama", Title: "无图剧库样本", TotalEpisode: 2,
+				Summary: "合成简介", VerticalCover: "cf230705/image/sample.jpg",
+				TagDetails: []legacyTag{{ID: "tag-1", Name: "合成标签"}},
+			}), nil
+		case "/api/app/media_content/list":
+			return legacyFixtureResponse(request, map[string]any{
+				"total": 1, "hasNext": false,
+				"list": []legacyContent{{ID: "episode-1", MediaID: "current-drama", EpisodeNumber: 1, Name: "第1集", CanPlay: true, IsFree: true, VideoURL: "opaque-video-id"}},
+			}), nil
 		default:
 			t.Errorf("unexpected request blocked: %s", request.URL.Path)
 			return nil, errors.New("unexpected endpoint")
@@ -93,11 +107,12 @@ func TestLegacyAnonymousCatalogAndSessionReuse(t *testing.T) {
 	})
 	d := legacyFixtureDownloader(t, transport)
 	items, _, err := d.fetchLegacyCatalogPage(context.Background(), 1)
-	if err != nil || len(items) != 1 || items[0].Source != "cloudfront" || items[0].ChannelName != "当前分类" {
+	if err != nil || len(items) != 1 || items[0].Source != "cloudfront" ||
+		items[0].Cover != "https://zzxcvb.kuqawj.cn/cf230705/image/sample.jpg" {
 		t.Fatalf("catalog: count=%d error=%v", len(items), err)
 	}
 	_, chapters, err := d.fetchLegacyChapters(context.Background(), "current-drama")
-	if err != nil || len(chapters) != 1 {
+	if err != nil || len(chapters) != 1 || chapters[0].VIP || chapters[0].VideoURL != "opaque-video-id" {
 		t.Fatalf("chapters: count=%d error=%v", len(chapters), err)
 	}
 	if d.cfg.Token != "" || d.cfg.AESKeyHex != "" || d.cfg.InterfaceKey != "" {
@@ -172,14 +187,14 @@ func TestLegacyExpiredAnonymousSessionRefreshesOnce(t *testing.T) {
 		if request.Header.Get("Authorization") == "expired-session" {
 			return sourceFixtureResponse(request, 200, `{"code":5005,"msg":"no token"}`), nil
 		}
-		return legacyFixtureResponse(request, []Tab{{ID: "valid", Name: "当前分类"}}), nil
+		return legacyFixtureResponse(request, map[string]any{"list": []legacyTopic{{TopicID: "valid", Name: "当前分类"}}}), nil
 	})
-	state := legacySessionState{Version: 1, Scope: d.legacySessionScope(), DeviceID: "0123456789ABCDEF1789290000000", Token: "expired-session", Protocol: fixtureLegacyProtocol, UpdatedAt: time.Now()}
+	state := legacySessionState{Version: legacySessionVersion, Scope: d.legacySessionScope(), DeviceID: "AbCdEfGhIjKlMnOp1789290000000", Token: "expired-session", Protocol: fixtureLegacyProtocol, UpdatedAt: time.Now()}
 	if err := d.saveLegacySession(state); err != nil {
 		t.Fatal(err)
 	}
-	var tabs legacyTabList
-	if err := d.fetchAPI(context.Background(), "/api/app/playlet-tab/all", nil, &tabs); err != nil || len(tabs) != 1 {
+	var topics legacyTopicPage
+	if err := d.fetchAPI(context.Background(), "/api/app/media/drama/topics", nil, &topics); err != nil || len(topics.List) != 1 {
 		t.Fatal("anonymous recovery failed", err)
 	}
 	if logins.Load() != 1 {
@@ -191,15 +206,15 @@ func TestLegacyExplicitTokenIsPreservedWithoutMediaKey(t *testing.T) {
 	var calls atomic.Int32
 	d := legacyFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		calls.Add(1)
-		if request.URL.Path != "/api/app/playlet-tab/all" || request.Header.Get("Authorization") != "configured-session" {
+		if request.URL.Path != "/api/app/media/drama/topics" || request.Header.Get("Authorization") != "configured-session" {
 			t.Error("explicit configuration was replaced or sent to another endpoint")
 		}
 		return sourceFixtureResponse(request, 200, `{"code":5005,"msg":"expired configured session"}`), nil
 	})
 	d.cfg.Token = "configured-session"
 	d.cfg.InterfaceKey, d.cfg.ParamKey, d.cfg.ParamIV = fixtureLegacyProtocol.InterfaceKey, fixtureLegacyProtocol.ParamKey, fixtureLegacyProtocol.ParamIV
-	var tabs legacyTabList
-	if err := d.fetchAPI(context.Background(), "/api/app/playlet-tab/all", nil, &tabs); err == nil {
+	var topics legacyTopicPage
+	if err := d.fetchAPI(context.Background(), "/api/app/media/drama/topics", nil, &topics); err == nil {
 		t.Fatal("expired explicit token was ignored")
 	}
 	if calls.Load() != 1 || d.cfg.Token != "configured-session" {
@@ -256,9 +271,18 @@ func TestLegacyInvalidToken5009RefreshesOnce(t *testing.T) {
 		if request.Header.Get("Authorization") == "expired-session" {
 			return sourceFixtureResponse(request, 200, `{"code":5009,"msg":"invalid token","tip":"用户信息已经过期，请重新登陆"}`), nil
 		}
-		return legacyFixtureResponse(request, map[string]any{"title": "样本", "chapters": []Chapter{{ID: "episode-1", VideoURL: "opaque-video-id"}}}), nil
+		switch request.URL.Path {
+		case "/api/app/media/info":
+			return legacyFixtureResponse(request, legacyMedia{ID: "current-drama", Title: "样本"}), nil
+		case "/api/app/media_content/list":
+			return legacyFixtureResponse(request, map[string]any{
+				"hasNext": false,
+				"list":    []legacyContent{{ID: "episode-1", EpisodeNumber: 1, CanPlay: true, VideoURL: "opaque-video-id"}},
+			}), nil
+		}
+		return nil, errors.New("unexpected endpoint")
 	})
-	state := legacySessionState{Version: 1, Scope: d.legacySessionScope(), DeviceID: "0123456789ABCDEF1789290000000", Token: "expired-session", Protocol: fixtureLegacyProtocol, UpdatedAt: time.Now()}
+	state := legacySessionState{Version: legacySessionVersion, Scope: d.legacySessionScope(), DeviceID: "AbCdEfGhIjKlMnOp1789290000000", Token: "expired-session", Protocol: fixtureLegacyProtocol, UpdatedAt: time.Now()}
 	if err := d.saveLegacySession(state); err != nil {
 		t.Fatal(err)
 	}
@@ -272,9 +296,9 @@ func TestLegacyInvalidToken5009RefreshesOnce(t *testing.T) {
 }
 
 func TestParseAPIHostsFromPublishedArray(t *testing.T) {
-	script := `x('[\"https://hgghts.rlkfus.cn\",\"https://d18ka9rqpfd3lo.cloudfront.net\",\"https://4a6xf.com\"]');y("https://unrelated.example.com")`
+	script := `x('[\"https://d31pgsjbfnn8fq.cloudfront.net\",\"https://d3g495gr5mf1dy.cloudfront.net\",\"https://adjasdhk.rlkfus.cn\"]');y("https://unrelated.example.com")`
 	hosts := parseAPIHosts(script)
-	want := []string{"https://hgghts.rlkfus.cn", "https://d18ka9rqpfd3lo.cloudfront.net", "https://4a6xf.com"}
+	want := []string{"https://d31pgsjbfnn8fq.cloudfront.net", "https://d3g495gr5mf1dy.cloudfront.net", "https://adjasdhk.rlkfus.cn"}
 	if strings.Join(hosts, ",") != strings.Join(want, ",") {
 		t.Fatalf("hosts = %v, want %v", hosts, want)
 	}

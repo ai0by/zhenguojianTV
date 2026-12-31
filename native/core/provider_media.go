@@ -40,6 +40,11 @@ const (
 
 func (d *Downloader) providerBaseURL(source string) string {
 	source = canonicalProviderSource(source)
+	// 黄果旧版新站（2026-12-31）：远程镜像配置里还留着旧线路，且该源的
+	// base 只用于封面 Referer，统一用前端域名。
+	if source == sourceCloudFront {
+		return legacyFrontendURL
+	}
 	var configured, fallback string
 	switch source {
 	case sourceHuangguoAI:
@@ -89,8 +94,10 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = mxdmBaseURL
 	case sourceJcydm:
 		fallback = jcydmBaseURL
+	case sourceCloudFront:
+		fallback = legacyFrontendURL
 	default:
-		fallback = "https://d2pypzndaqisk.cloudfront.net"
+		fallback = defaultAPIBase
 	}
 	if configured != "" {
 		return strings.TrimRight(configured, "/")

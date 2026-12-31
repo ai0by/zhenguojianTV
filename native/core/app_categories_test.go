@@ -129,23 +129,23 @@ func TestMaccmsCategoriesFromInterfaceClassAndCache(t *testing.T) {
 
 func TestLegacyResource404KeepsHealthyEndpoint(t *testing.T) {
 	d := legacyFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
-		if strings.Contains(request.URL.Path, "/detail/") {
+		if request.URL.Path == "/api/app/media/info" {
 			return sourceFixtureResponse(request, 404, "removed drama"), nil
 		}
-		return legacyFixtureResponse(request, []Tab{{ID: "active", Name: "合成分类"}}), nil
+		return legacyFixtureResponse(request, map[string]any{"list": []legacyTopic{{TopicID: "active", Name: "合成分类"}}}), nil
 	})
 	d.cfg.Token = "fixture-session"
 	d.cfg.InterfaceKey, d.cfg.ParamKey, d.cfg.ParamIV = fixtureLegacyProtocol.InterfaceKey, fixtureLegacyProtocol.ParamKey, fixtureLegacyProtocol.ParamIV
 	d.apiBase = d.cfg.APIBase
-	var detail detailResponse
-	if err := d.fetchAPI(context.Background(), "/api/app/playlet/detail/removed", nil, &detail); err == nil {
+	var media legacyMedia
+	if err := d.fetchAPI(context.Background(), "/api/app/media/info", map[string]string{"id": "removed"}, &media); err == nil {
 		t.Fatal("a missing drama was treated as available")
 	}
 	if d.apiBase != d.cfg.APIBase || len(d.apiFailures) != 0 {
 		t.Fatal("one removed drama disabled a healthy API host")
 	}
-	var tabs legacyTabList
-	if err := d.fetchAPI(context.Background(), "/api/app/playlet-tab/all", nil, &tabs); err != nil || len(tabs) != 1 {
+	var topics legacyTopicPage
+	if err := d.fetchAPI(context.Background(), "/api/app/media/drama/topics", nil, &topics); err != nil || len(topics.List) != 1 {
 		t.Fatal("catalog did not remain usable", err)
 	}
 }

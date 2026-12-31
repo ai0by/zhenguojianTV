@@ -395,6 +395,14 @@ abstract class AppRepository {
   });
   Future<StageData> stage(String source) async => const StageData();
   Future<String> cover(Drama drama, {bool force = false});
+
+  /// 带 owner 的封面请求（0.9.5）：同一个组件对同一张封面的自动重试只占一个
+  /// 等待名额，销毁时按 owner 精确释放。以前的计数按 `cover()` 调用次数累加、
+  /// 只在 dispose 减一次，重试越多计数越大，既取消不掉已离屏的排队请求，
+  /// 又可能误扣别的组件导致封面被当成离屏取消（显示成一直不加载）。
+  Future<String> coverFor(Drama drama, Object owner, {bool force = false}) =>
+      cover(drama, force: force);
+  void releaseCover(Drama drama, Object owner) => cancelCover(drama);
   void invalidateCovers({Set<String> keepSources = const {}}) {}
   void cancelCover(Drama drama) {}
   Future<DramaDetail> detail(Drama drama);
@@ -442,7 +450,11 @@ class NativeRepository extends AppRepository {
   final _coverQueue = <_CoverQueueEntry>[];
   final _coverInFlight = <String, Future<String>>{};
   final _coverWaiters = <String, int>{};
+  final _coverOwners = <String, Set<Object>>{};
   final _coverPaths = <String, Map<String, String>>{};
+
+  String _coverKey(Drama drama) =>
+      '${access?.profileEpoch}|${drama.source}|${drama.id}|${drama.cover}';
 
   @override
   void invalidateCovers({Set<String> keepSources = const {}}) {
@@ -466,14 +478,42 @@ class NativeRepository extends AppRepository {
 
   @override
   void cancelCover(Drama drama) {
-    final key =
-        '${access?.profileEpoch}|${drama.source}|${drama.id}|${drama.cover}';
+    final key = _coverKey(drama);
     final waiters = (_coverWaiters[key] ?? 1) - 1;
     if (waiters > 0) {
       _coverWaiters[key] = waiters;
       return;
     }
     _coverWaiters.remove(key);
+    _cancelQueuedCover(key);
+  }
+
+  @override
+  Future<String> coverFor(Drama drama, Object owner, {bool force = false}) {
+    final key = _coverKey(drama);
+    final owners = _coverOwners.putIfAbsent(key, () => <Object>{});
+    if (owners.add(owner)) {
+      _coverWaiters[key] = (_coverWaiters[key] ?? 0) + 1;
+    }
+    return _coverShared(drama, key, force: force);
+  }
+
+  @override
+  void releaseCover(Drama drama, Object owner) {
+    final key = _coverKey(drama);
+    final owners = _coverOwners[key];
+    if (owners == null || !owners.remove(owner)) return;
+    if (owners.isEmpty) _coverOwners.remove(key);
+    final waiters = (_coverWaiters[key] ?? 1) - 1;
+    if (waiters > 0) {
+      _coverWaiters[key] = waiters;
+      return;
+    }
+    _coverWaiters.remove(key);
+    _cancelQueuedCover(key);
+  }
+
+  void _cancelQueuedCover(String key) {
     for (final entry in _coverQueue.where((e) => e.key == key)) {
       entry.cancelled = true;
       if (!entry.completer.isCompleted) {
@@ -1294,11 +1334,18 @@ class NativeRepository extends AppRepository {
       );
   @override
   Future<String> cover(Drama drama, {bool force = false}) {
-    final key =
-        '${access?.profileEpoch}|${drama.source}|${drama.id}|${drama.cover}';
+    final key = _coverKey(drama);
+    _coverWaiters[key] = (_coverWaiters[key] ?? 0) + 1;
+    return _coverShared(drama, key, force: force);
+  }
+
+  Future<String> _coverShared(
+    Drama drama,
+    String key, {
+    required bool force,
+  }) {
     final generation = _coverGeneration;
     final flightKey = '$generation|$key';
-    _coverWaiters[key] = (_coverWaiters[key] ?? 0) + 1;
     final pending = _coverInFlight[flightKey];
     if (pending != null) return pending;
     if (!force) {

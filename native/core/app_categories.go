@@ -374,12 +374,11 @@ func (engine *nativeEngine) nativeCategoriesFull(ctx context.Context, source str
 	var err error
 	switch source {
 	case sourceCloudFront:
-		var tabs legacyTabList
-		err = d.fetchAPI(ctx, "/api/app/playlet-tab/all", nil, &tabs)
-		for _, tab := range tabs {
-			if validNativeCategory(source, tab.ID) && tab.ID != "" && tab.Name != "" {
-				all = append(all, nativeCategory{ID: tab.ID, Name: tab.Name})
-			}
+		// 新站（2026-12-31）分类改为短剧专题：热门推荐 / 最新上架 / 大家爱看。
+		var categories []nativeCategory
+		categories, err = d.fetchLegacyTopics(ctx)
+		if err == nil {
+			all = append(all, categories...)
 		}
 	case sourceHuangguoVideo:
 		address := d.providerBaseURL(source) + "/videos"

@@ -155,3 +155,24 @@ func TestNativeDetailForceBypassesLocalFastPath(t *testing.T) {
 		t.Fatalf("force 失败应保留本地分集: %+v", chapters)
 	}
 }
+
+func TestSourceStatusCountsShardStore(t *testing.T) {
+	engine := &nativeEngine{
+		directory:     t.TempDir(),
+		catalogs:      map[string][]nativeDrama{},
+		catalogStates: map[string]nativeCatalogState{},
+	}
+	payload := catalogSnapshotPayload{Source: source91MD, Part: "p001", Items: []nativeDrama{
+		{ID: "91md:1", Source: source91MD, Title: "示例甲", Category: "麻豆视频"},
+		{ID: "91md:2", Source: source91MD, Title: "示例乙", Category: "麻豆视频"},
+	}}
+	if err := engine.applyCatalogSnapshotPart(source91MD, payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(engine.catalogs[source91MD]) != 0 {
+		t.Fatalf("分片源不应写内存桶: %d", len(engine.catalogs[source91MD]))
+	}
+	if status := engine.sourceStatus(source91MD); status.Count != 2 {
+		t.Fatalf("分片源本机数据应按落盘分片计数，实际 %d", status.Count)
+	}
+}

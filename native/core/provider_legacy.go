@@ -187,12 +187,21 @@ func decryptResponse(dataStr string, interfaceKey []byte) ([]byte, error) {
 }
 
 func (d *Downloader) fetchAPI(ctx context.Context, apiPath string, params any, out any) error {
+	return d.fetchAPIMethod(ctx, http.MethodGet, apiPath, params, out)
+}
+
+// postAPI 走新站 JSON 请求体接口（如 POST /api/app/video/play 取试看策略）。
+func (d *Downloader) postAPI(ctx context.Context, apiPath string, params any, out any) error {
+	return d.fetchAPIMethod(ctx, http.MethodPost, apiPath, params, out)
+}
+
+func (d *Downloader) fetchAPIMethod(ctx context.Context, method, apiPath string, params any, out any) error {
 	for attempt := 0; attempt < 2; attempt++ {
 		access, err := d.legacyCredentials(ctx)
 		if err != nil {
 			return err
 		}
-		payload, err := d.legacyRequest(ctx, http.MethodGet, apiPath, params, access)
+		payload, err := d.legacyRequest(ctx, method, apiPath, params, access)
 		if attempt == 0 && access.Anonymous && isLegacyTokenExpired(err) {
 			d.invalidateLegacyToken(access)
 			continue

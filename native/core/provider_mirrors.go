@@ -468,9 +468,11 @@ func (d *Downloader) providerBaseCandidates(ctx context.Context, source string, 
 			add(origin)
 		}
 	}
-	if remote := d.remoteProviderMirrors(ctx); remote != nil {
-		for _, origin := range remote[source] {
-			add(origin)
+	if canonicalProviderSource(source) != sourceCloudFront {
+		if remote := d.remoteProviderMirrors(ctx); remote != nil {
+			for _, origin := range remote[source] {
+				add(origin)
+			}
 		}
 	}
 	for _, origin := range builtins {

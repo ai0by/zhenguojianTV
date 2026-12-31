@@ -1057,6 +1057,17 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 		result.HasMore = more
 		return result, nil
 	}
+	if query != "" && source == sourceCloudFront {
+		items, more, err := d.searchLegacyDramas(ctx, page, query)
+		if err != nil {
+			return result, err
+		}
+		for _, drama := range items {
+			result.Items = append(result.Items, nativeNormalize(drama))
+		}
+		result.HasMore = more
+		return result, nil
+	}
 	// 森林资源（2026-12）：MacCMS JSON 采集接口，搜索走 wd 参数，
 	// 结果只按标题边界词过滤（分类白名单已删除，不再按分类过滤）。
 	if query != "" {

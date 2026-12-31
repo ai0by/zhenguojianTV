@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -28,5 +29,14 @@ func TestLegacyLiveCatalogDetail(t *testing.T) {
 	if err != nil || len(chapters) == 0 {
 		t.Fatalf("detail: chapters=%d error=%v", len(chapters), err)
 	}
-	t.Logf("catalog=%d detail chapters=%d endpoint=%s", len(items), len(chapters), d.apiBase)
+	media, err := d.resolveLegacyMedia(ctx, Task{DramaID: items[0].ID, Chapter: chapters[0], Index: 1})
+	if err != nil {
+		if !strings.Contains(err.Error(), "付费解锁") {
+			t.Fatalf("resolve first chapter: %v", err)
+		}
+		t.Logf("first chapter has no preview: %v", err)
+	} else if media.URL == "" || media.Duration <= 0 {
+		t.Fatalf("resolve first chapter returned empty media: %+v", media)
+	}
+	t.Logf("catalog=%d detail chapters=%d endpoint=%s preview=%s", len(items), len(chapters), d.apiBase, media.Duration)
 }

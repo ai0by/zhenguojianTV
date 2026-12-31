@@ -230,6 +230,9 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   bool _retryQueued = false;
   String _coverErrorCode = '';
   String? _failedPath;
+  /// 当前在 repository 侧登记等待名额的那张封面（按实际请求的 drama 记，
+  /// 自动重试可能换成元数据刷新后的新地址）。销毁/换片时按它精确释放。
+  Drama? _waiterDrama;
 
   /// 0.9.4：失败后自动重试（1.5s / 3s / 6s，最多 3 次）。
   ///
@@ -265,6 +268,11 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
         oldWidget.drama.id != widget.drama.id ||
         oldWidget.drama.cover != widget.drama.cover ||
         oldWidget.drama.source != widget.drama.source) {
+      final previous = _waiterDrama;
+      _waiterDrama = null;
+      if (previous != null) {
+        oldWidget.repository.releaseCover(previous, this);
+      }
       _autoRetryTimer?.cancel();
       _autoRetryTimer = null;
       _autoRetries = 0;
@@ -286,7 +294,17 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
         : widget.drama;
     late final Future<String> request;
     try {
-      request = widget.repository.cover(drama, force: force);
+      final previous = _waiterDrama;
+      if (previous != null &&
+          (previous.id != drama.id ||
+              previous.cover != drama.cover ||
+              previous.source != drama.source)) {
+        // 元数据刷新后封面地址变了：旧地址的等待名额先还掉，再登记新地址。
+        _waiterDrama = null;
+        widget.repository.releaseCover(previous, this);
+      }
+      _waiterDrama = drama;
+      request = widget.repository.coverFor(drama, this, force: force);
     } catch (_) {
       return Future<String>.error(AppFailure('海报暂不可用'));
     }
@@ -322,7 +340,13 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   @override
   void dispose() {
     _autoRetryTimer?.cancel();
-    widget.repository.cancelCover(widget.drama);
+    final waiter = _waiterDrama;
+    _waiterDrama = null;
+    if (waiter != null) {
+      widget.repository.releaseCover(waiter, this);
+    } else {
+      widget.repository.cancelCover(widget.drama);
+    }
     widget.repository.catalogUpdates.removeListener(_metadataChanged);
     super.dispose();
   }
@@ -375,7 +399,10 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     _coverErrorCode = error is AppFailure ? error.code : '';
     if (_retryOnFailure) _queueRetry();
     if (_coverErrorCode == 'cover_queue_timeout') {
-      // 排队超时不自动重试抢槽，留手动重试。
+      // 排队超时只是没轮到下载槽，封面本身没失败：按普通请求（非 force、
+      // 不抢优先级）稍后重排，否则整屏封面里排在后面的那几张会一直停在
+      // 重试图标上，只能手动点（0.9.5 恢复自动重试并修正等待计数泄漏）。
+      _scheduleAutoRetry(force: false);
     } else if (_coverErrorCode != 'cover_stale' &&
         _coverErrorCode != 'cover_negative') {
       _scheduleAutoRetry();

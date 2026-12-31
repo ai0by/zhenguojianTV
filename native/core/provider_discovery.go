@@ -15,15 +15,14 @@ import (
 
 const legacyFrontendURL = "https://d2pypzndaqisk.cloudfront.net"
 
-// 2026-12-19 实测：官网前端公布的 API 线路已换成 hgghts.rlkfus.cn /
-// 4a6xf.com（详情 1.5 秒回包），旧 CloudFront 线路 ping 仍通但详情
-// 请求挂起不回。新线路排前面，旧线路只作兜底。
+// 2026-12-31 实测：黄果旧版整站换成新站「黄果短剧2」，新前端 main-*.js
+// 公布的 API 线路数组换成下面三条（三条 /api/app/ping/check 均回 code 200）。
+// 旧线路 hgghts.rlkfus.cn / 4a6xf.com / d18ka9rqpfd3lo.cloudfront.net 的
+// ping 还通（旧协议），但新站接口在它们上面 404，不再放进候选浪费探测。
 var apiFallbackHosts = []string{
-	"https://hgghts.rlkfus.cn",
-	"https://4a6xf.com",
-	"https://d18ka9rqpfd3lo.cloudfront.net",
-	defaultAPIBase,
-	"https://d37n0wjehmw08f.cloudfront.net",
+	"https://d31pgsjbfnn8fq.cloudfront.net",
+	"https://d3g495gr5mf1dy.cloudfront.net",
+	"https://adjasdhk.rlkfus.cn",
 }
 
 func (d *Downloader) apiEndpoint(ctx context.Context) (string, error) {

@@ -151,7 +151,15 @@ func (engine *nativeEngine) sourceStatusLocked(source string) nativeSourceStatus
 	if warning != "" && !record.Running && stage == "已完成" {
 		stage = "等待保存"
 	}
-	return nativeSourceStatus{Source: source, Count: len(engine.catalogs[source]), UnknownVIP: unknownVIP, Page: max(1, state.Page), HasMore: !found || state.HasMore,
+	// 分片缓存源的数据落在 shard-store，内存 catalogs 只是 overlay；
+	// 只数内存会把同步完的站源显示成 0 部，必须取落盘分片总数与 overlay 的较大值。
+	count := len(engine.catalogs[source])
+	if isShardCacheSource(source) {
+		if stored := engine.shardStoreCount(source); stored > count {
+			count = stored
+		}
+	}
+	return nativeSourceStatus{Source: source, Count: count, UnknownVIP: unknownVIP, Page: max(1, state.Page), HasMore: !found || state.HasMore,
 		UpdatedAt: state.UpdatedAt, Operation: record.Operation, Running: record.Running, Stage: stage,
 		Completed: record.Completed, Total: record.Total, Added: record.Added, Error: record.Error,
 		StorageError: warning,

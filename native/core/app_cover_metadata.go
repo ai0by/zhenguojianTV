@@ -48,14 +48,14 @@ func (d *Downloader) nativeCoverAddress(ctx context.Context, drama nativeDrama) 
 		if !rankingSourceID.MatchString(id) {
 			return "", errors.New("无效的黄果剧集 ID")
 		}
-		var raw Drama
-		if err := d.fetchAPI(ctx, "/api/app/playlet/detail/"+url.PathEscape(id), nil, &raw); err != nil {
+		var media legacyMedia
+		if err := d.fetchAPI(ctx, "/api/app/media/info", map[string]string{"id": id}, &media); err != nil {
 			return "", err
 		}
-		if raw.ID != "" && raw.ID != id && raw.ID != drama.ID {
+		if media.ID != "" && media.ID != id {
 			return "", errors.New("黄果详情与请求剧集不符")
 		}
-		for _, value := range []any{raw.Cover, raw.CoverURL, raw.CoverURLSnake, raw.Image, raw.ImageURL, raw.ImageURLSnake, raw.Img, raw.Pic, raw.Picture, raw.Poster, raw.Thumb, raw.Thumbnail} {
+		for _, value := range []any{media.VerticalCover, media.HorizontalCover} {
 			if address := legacyCoverURL(value); address != "" {
 				return address, nil
 			}

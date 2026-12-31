@@ -5,6 +5,10 @@ import (
 	"strings"
 )
 
+// legacyCoverURL 把黄果封面字段转成绝对地址。
+//
+// 新站（2026-12-31 起）封面是相对路径（如 `cf230705/image/...jpg`），
+// 拼在新站图片 CDN 上；旧站 `upload/` 系列仍按老域名兼容旧缓存。
 func legacyCoverURL(value any) string {
 	address := strings.TrimSpace(coverPathFromAny(value))
 	if address == "" {
@@ -30,7 +34,7 @@ func legacyCoverURL(value any) string {
 	if strings.HasPrefix(address, "upload/") || strings.HasPrefix(address, "upload_01/") {
 		return "https://pic.zdmhyg.cn/" + address
 	}
-	return "https://zzzznnn.lkkwip.cn/" + address
+	return legacyImageBaseURL + "/" + address
 }
 
 func repairLegacyCoverURL(drama nativeDrama) string {

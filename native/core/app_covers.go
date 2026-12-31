@@ -330,8 +330,9 @@ func (cache *nativeCoverCache) noteCoverOrigin(source, address string, success b
 	}
 }
 
-// orderedCoverAddresses：preferred 完整 origin（协议+域名）排首且未熔断时
-// 只试前 3 个候选、单跳预算给足；熔断中的 preferred 降到链尾。
+// orderedCoverAddresses：preferred 完整 origin（协议+域名）排首；熔断中只降
+// 到第二候选（不丢链尾），完整保留其余候选——404 等快速失败走完整个链是
+// 廉价的，截断到 3 个会让「只能从非首选域名取到」的个别封面直接漏掉。
 func (cache *nativeCoverCache) orderedCoverAddresses(source, raw string) []string {
 	addresses := coverDownloadAddresses(source, raw)
 	if len(addresses) < 2 {
@@ -357,13 +358,28 @@ func (cache *nativeCoverCache) orderedCoverAddresses(source, raw string) []strin
 	hit := ordered[index]
 	ordered = append(ordered[:index], ordered[index+1:]...)
 	if time.Now().Before(preferred.BlockedUntil) {
-		return append(ordered, hit)
+		if len(ordered) == 0 {
+			return []string{hit}
+		}
+		// 熔断只降一位：仍排在第一个替代候选之后，预算内必能试到；
+		// 放到链尾时多候选源（桃花 20 个）在 18s 预算内根本走不到它。
+		return append([]string{ordered[0], hit}, ordered[1:]...)
 	}
-	ordered = append([]string{hit}, ordered...)
-	if len(ordered) > 3 {
-		ordered = ordered[:3]
+	return append([]string{hit}, ordered...)
+}
+
+// nativeCoverOriginFailure 判断一次失败是否属于「整个 origin 不可用」。
+// 404/410/403/无效图片是单张封面的问题，不能拿来熔断首选域名，否则同一源
+// 里几张坏封面就会把正常域名熔断 5 分钟，拖累整屏封面。
+func nativeCoverOriginFailure(err error) bool {
+	if err == nil || errors.Is(err, errNativeCoverInvalid) || errors.Is(err, errNativeCoverAddressInvalid) {
+		return false
 	}
-	return ordered
+	var httpErr nativeCoverHTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.status == http.StatusRequestTimeout || httpErr.status == http.StatusTooManyRequests || httpErr.status >= 500
+	}
+	return true
 }
 
 type nativeCoverAttempt struct {
@@ -425,7 +441,9 @@ func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, ge
 			if fetchCtx.Err() != nil {
 				break
 			}
-			cache.noteCoverOrigin(source, current.address, false)
+			if nativeCoverOriginFailure(err) {
+				cache.noteCoverOrigin(source, current.address, false)
+			}
 			var httpErr nativeCoverHTTPError
 			if errors.As(err, &httpErr) && httpErr.status == http.StatusForbidden {
 				if origin := nativeCoverOrigin(current.address); origin != "" && current.referer != origin+"/" {

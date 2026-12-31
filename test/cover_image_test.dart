@@ -112,7 +112,8 @@ void main() {
     final repository = AutoRetryCoverRepository();
     await tester.pumpWidget(coverWidget(repository));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 1600));
+    // 首次自动重试延迟为 1500ms + 随机 0~1199ms，必须盖过上限才会触发。
+    await tester.pump(const Duration(milliseconds: 3000));
     await tester.pump();
     // 失败写入 45s 负缓存，自动重试必须 force，否则被负缓存吞掉。
     expect(repository.attempts, [false, true]);
@@ -122,7 +123,7 @@ void main() {
     );
     await tester.pumpWidget(coverWidget(queued));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 1600));
+    await tester.pump(const Duration(milliseconds: 3000));
     await tester.pump();
     expect(queued.attempts, [false, false]);
     expect(tester.takeException(), isNull);

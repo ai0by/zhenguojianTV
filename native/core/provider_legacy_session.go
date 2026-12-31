@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,34 @@ import (
 	"sync"
 	"time"
 )
+
+// legacySessionVersion 2：新站要求 DevID 为「16 位 base62 + 13 位毫秒」，
+// 旧版（16 位大写 hex + 毫秒）登录会回 4001 参数错误，读到旧版本会话直接丢弃。
+const legacySessionVersion = 2
+
+// defaultLegacyProtocol 是新站前端 main-*.js 当前公布的协议常量。官网脚本
+// 抓取失败（被墙/超时）时用它兜底，避免整条链路不可用；脚本能抓到且解析
+// 失败说明官方已换参数，仍按协议变化报错。
+var defaultLegacyProtocol = legacyProtocol{
+	InterfaceKey: "65dc07d1b7915c6b2937432b091837a7",
+	ParamKey:     "BxJand%xf5h3sycH",
+	ParamIV:      "BxJand%xf5h3sycH",
+}
+
+const legacyDeviceAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+var legacyDeviceIDPattern = regexp.MustCompile(`^[A-Za-z0-9]{16}[0-9]{13}$`)
+
+func newLegacyDeviceID() string {
+	prefix := make([]byte, 16)
+	if _, err := rand.Read(prefix); err != nil {
+		return ""
+	}
+	for index := range prefix {
+		prefix[index] = legacyDeviceAlphabet[int(prefix[index])%len(legacyDeviceAlphabet)]
+	}
+	return string(prefix) + strconv.FormatInt(time.Now().UnixMilli(), 10)
+}
 
 type legacyProtocol struct {
 	InterfaceKey string `json:"interfaceKey"`
@@ -110,15 +139,15 @@ func (d *Downloader) legacySessionScope() string {
 }
 
 func (d *Downloader) loadLegacySession() legacySessionState {
-	empty := legacySessionState{Version: 1, Scope: d.legacySessionScope()}
+	empty := legacySessionState{Version: legacySessionVersion, Scope: d.legacySessionScope()}
 	file, err := os.Open(filepath.Join(d.cfg.dataDir, "huangguo-session.json"))
 	if err != nil {
 		return empty
 	}
 	defer file.Close()
 	var state legacySessionState
-	if json.NewDecoder(io.LimitReader(file, 16*1024)).Decode(&state) != nil || state.Version != 1 || state.Scope != empty.Scope ||
-		!regexp.MustCompile(`^[A-Fa-f0-9]{16}[0-9]{13}$`).MatchString(state.DeviceID) || !validLegacyToken(state.Token) {
+	if json.NewDecoder(io.LimitReader(file, 16*1024)).Decode(&state) != nil || state.Version != legacySessionVersion || state.Scope != empty.Scope ||
+		!legacyDeviceIDPattern.MatchString(state.DeviceID) || !validLegacyToken(state.Token) {
 		return empty
 	}
 	return state
@@ -155,11 +184,15 @@ func (d *Downloader) bootstrapLegacySession(ctx context.Context, state legacySes
 	if needsProtocol && (!validLegacyProtocol(protocol) || time.Since(state.UpdatedAt) > 24*time.Hour) {
 		script, err := d.fetchLegacyFrontendScript(ctx)
 		if err != nil {
-			return access, state, fmt.Errorf("获取黄果官网协议失败: %w", publicError(err))
-		}
-		protocol, err = parseLegacyProtocol(script)
-		if err != nil {
-			return access, state, err
+			if !validLegacyProtocol(defaultLegacyProtocol) {
+				return access, state, fmt.Errorf("获取黄果官网协议失败: %w", publicError(err))
+			}
+			protocol = defaultLegacyProtocol
+		} else {
+			protocol, err = parseLegacyProtocol(script)
+			if err != nil {
+				return access, state, err
+			}
 		}
 		state.Protocol, state.UpdatedAt = protocol, time.Now()
 	}
@@ -173,11 +206,10 @@ func (d *Downloader) bootstrapLegacySession(ctx context.Context, state legacySes
 	}
 	if access.Anonymous {
 		if state.DeviceID == "" {
-			prefix := strings.ToUpper(randomHex(8))
-			if prefix == "" {
+			state.DeviceID = newLegacyDeviceID()
+			if state.DeviceID == "" {
 				return access, state, errors.New("无法生成黄果访客标识")
 			}
-			state.DeviceID = prefix + strconv.FormatInt(time.Now().UnixMilli(), 10)
 		}
 		access.DeviceID, access.Token = state.DeviceID, state.Token
 		if access.Token == "" {
@@ -227,10 +259,14 @@ func isLegacyLoginThrottle(err error) bool {
 
 func parseLegacyProtocol(script string) (legacyProtocol, error) {
 	value := func(name string) string {
-		pattern := `["']` + regexp.QuoteMeta(name) + `["']\s*[:,]\s*["']([^"'\\\r\n]+)["']`
-		match := regexp.MustCompile(pattern).FindStringSubmatch(script)
-		if len(match) == 2 {
-			return match[1]
+		for _, pattern := range []string{
+			`["']` + regexp.QuoteMeta(name) + `["']\s*[:,]\s*["']([^"'\\\r\n]+)["']`,
+			`["']?` + regexp.QuoteMeta(name) + `["']?\s*:\s*["']([^"'\\\r\n]+)["']`,
+		} {
+			match := regexp.MustCompile(pattern).FindStringSubmatch(script)
+			if len(match) == 2 {
+				return match[1]
+			}
 		}
 		return ""
 	}
@@ -253,8 +289,12 @@ func (d *Downloader) invalidateLegacyToken(access legacyAccess) {
 }
 
 func (access legacyAccess) userAgent() string {
-	if access.DeviceID == "" {
-		return xUserAgent
+	ua := xUserAgent
+	if access.DeviceID != "" {
+		ua = strings.Replace(ua, "DevID=00000000000000000000000000000", "DevID="+access.DeviceID, 1)
 	}
-	return strings.Replace(xUserAgent, "DevID=00000000000000000000000000000", "DevID="+access.DeviceID, 1)
+	if sid := randomHex(16); sid != "" {
+		ua = strings.Replace(ua, "SID=00000000000000000000000000000000", "SID="+sid, 1)
+	}
+	return ua
 }
