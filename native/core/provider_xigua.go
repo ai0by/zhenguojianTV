@@ -28,23 +28,6 @@ var xiguaBaseMirrors = []string{
 	"https://xiguadj.net",
 }
 
-// xiguaExcludedMarkers 仅保留未成年人相关的硬性拦截：目录 / 搜索 / 详情
-// 全挡，不采集不展示。其余题材关键字不再过滤，按站点全集收录。
-var xiguaExcludedMarkers = []string{
-	"萝莉", "幼女", "未成年", "儿童", "正太", "小学生", "中学生",
-	"初中生", "高中生", "学生", "校园",
-}
-
-func xiguaExcluded(title string, tags []string) bool {
-	haystack := title + " " + strings.Join(tags, " ")
-	for _, marker := range xiguaExcludedMarkers {
-		if strings.Contains(haystack, marker) {
-			return true
-		}
-	}
-	return false
-}
-
 type xiguaCard struct {
 	ID           json.Number `json:"id"`
 	Title        string      `json:"title"`
@@ -62,7 +45,7 @@ type xiguaCard struct {
 func (card xiguaCard) drama(category string) (Drama, bool) {
 	sourceID := strings.TrimSpace(card.ID.String())
 	title := strings.TrimSpace(card.Title)
-	if sourceID == "" || title == "" || xiguaExcluded(title, card.Tags) {
+	if sourceID == "" || title == "" {
 		return Drama{}, false
 	}
 	eps := card.EpisodeCount
@@ -189,9 +172,6 @@ func (d *Downloader) fetchXiguaDetail(ctx context.Context, sourceID string) (Dra
 	}
 	drama, ok := payload.Data.xiguaCard.drama("")
 	if !ok {
-		if xiguaExcluded(payload.Data.Title, payload.Data.Tags) {
-			return Drama{}, nil, errContentExcluded
-		}
 		return Drama{}, nil, fmt.Errorf("西瓜详情为空")
 	}
 	var chapters []Chapter
