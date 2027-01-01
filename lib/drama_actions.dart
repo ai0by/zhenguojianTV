@@ -21,15 +21,19 @@ Future<void> showDramaActions(
     if (onContinue != null && store.watched(drama.id) != null)
       ('continue', '继续观看', Icons.play_arrow_rounded),
     (
-      'favorite',
+      'follow',
       following == null ? '加入追剧' : '取消追剧',
-      Icons.bookmark_outline,
+      following == null
+          ? Icons.notifications_none_rounded
+          : Icons.notifications_off_outlined,
     ),
     (
       'folder',
-      following == null ? '收藏到文件夹' : '移动到收藏夹',
+      store.isFavorite(drama.id) ? '移动到收藏夹' : '收藏到文件夹',
       Icons.folder_outlined,
     ),
+    if (store.isFavorite(drama.id))
+      ('unfavorite', '取消收藏', Icons.star_outline_rounded),
     for (final status in FollowStatus.values)
       (
         'status:${status.name}',
@@ -97,7 +101,9 @@ Future<void> showDramaActions(
   switch (choice) {
     case 'continue':
       onContinue?.call();
-    case 'favorite':
+    case 'follow':
+      await saveUserChange(context, () => store.toggleFollow(drama));
+    case 'unfavorite':
       await saveUserChange(context, () => store.toggleFavorite(drama));
     case 'folder':
       await showFavoriteFolderPicker(context, store: store, drama: drama);
@@ -136,7 +142,6 @@ class DramaActionButton extends StatelessWidget {
     ),
   );
 }
-
 
 Future<String?> promptFavoriteFolderName(
   BuildContext context, {
@@ -177,6 +182,7 @@ Future<void> showFavoriteFolderPicker(
   BuildContext context, {
   required LocalStore store,
   required Drama drama,
+  bool allowRemove = false,
 }) async {
   final epoch = store.profileEpoch;
   while (context.mounted && epoch == store.profileEpoch) {
@@ -211,6 +217,18 @@ Future<void> showFavoriteFolderPicker(
                 ],
               ),
             ),
+          if (allowRemove && current != null)
+            SimpleDialogOption(
+              key: const ValueKey('favorite-folder-remove'),
+              onPressed: () => Navigator.pop(context, '__remove__'),
+              child: const Row(
+                children: [
+                  Icon(Icons.star_outline_rounded, size: 22),
+                  SizedBox(width: 14),
+                  Text('取消收藏'),
+                ],
+              ),
+            ),
           SimpleDialogOption(
             key: const ValueKey('favorite-folder-create'),
             onPressed: () => Navigator.pop(context, '__create__'),
@@ -229,6 +247,10 @@ Future<void> showFavoriteFolderPicker(
       return;
     }
     try {
+      if (choice == '__remove__') {
+        await store.toggleFavorite(drama);
+        return;
+      }
       if (choice == '__create__') {
         final name = await promptFavoriteFolderName(context);
         if (name == null || !context.mounted) return;
@@ -251,9 +273,7 @@ Future<void> showFavoriteFolderPicker(
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            error is StateError ? error.message : '未能保存，请重试。',
-          ),
+          content: Text(error is StateError ? error.message : '未能保存，请重试。'),
         ),
       );
       if (choice != '__create__') return;

@@ -172,3 +172,118 @@ func TestCoverSingleCandidateAltSchemeAnd403Referer(t *testing.T) {
 		t.Fatalf("未重试: %v", seen)
 	}
 }
+
+func TestCoverCacheKeyDomainIndependentAllSources(t *testing.T) {
+	// 全源域名无关：换封面域名/协议同路径同键，源不同键不同。
+	a := coverCacheKeyAddress(sourceHuangguoAI, "https://pic.tuafjz.cn/upload_01/x.jpg?auth_key=1")
+	b := coverCacheKeyAddress(sourceHuangguoAI, "http://pic.efzstic.cn/upload_01/x.jpg?auth_key=1")
+	if a != b {
+		t.Fatalf("换域名应同键: %q vs %q", a, b)
+	}
+	if a == coverCacheKeyAddress(sourceSenlin, "https://2604.senlin2026.com/upload_01/x.jpg?auth_key=1") {
+		t.Fatal("不同源不应同键")
+	}
+	// 相对路径/无效 URL 原样回退。
+	if got := coverCacheKeyAddress(sourceSenlin, "/upload/vod/x.jpg"); got != "/upload/vod/x.jpg" {
+		t.Fatalf("相对路径应原样入键: %q", got)
+	}
+	if got := coverCacheKeyAddress(sourceSenlin, "://bad url"); got != "://bad url" {
+		t.Fatalf("无效 URL 应原样入键: %q", got)
+	}
+}
+
+func TestCoverProxyInterleaveOrder(t *testing.T) {
+	templates := []string{"https://p1.example/?url={url}", "https://p2.example/?url={url}", "https://p3.example/?url={url}"}
+	addresses := []string{"https://a.example/x.jpg", "https://b.example/x.jpg", "https://c.example/x.jpg", "https://d.example/x.jpg"}
+	attempts := nativeCoverAttempts(addresses, "https://ref.example/", templates, addresses[0])
+	var labels []string
+	for _, attempt := range attempts {
+		labels = append(labels, nativeCoverAttemptLabel(attempt))
+		if attempt.referer != "https://ref.example/" {
+			t.Fatalf("代理尝试 referer 应为原 referer: %+v", attempt)
+		}
+	}
+	want := []string{"a.example", "b.example", "代理 p1.example", "c.example", "代理 p2.example", "d.example", "代理 p3.example"}
+	if strings.Join(labels, ",") != strings.Join(want, ",") {
+		t.Fatalf("穿插顺序错误: %v want %v", labels, want)
+	}
+	// 单域名源：直连,代理1,代理2,…,alt-scheme 链尾。
+	attempts = nativeCoverAttempts(addresses[:1], "", templates, addresses[0])
+	labels = labels[:0]
+	for _, attempt := range attempts {
+		labels = append(labels, nativeCoverAttemptLabel(attempt))
+	}
+	want = []string{"a.example", "代理 p1.example", "代理 p2.example", "代理 p3.example", "a.example"}
+	if strings.Join(labels, ",") != strings.Join(want, ",") {
+		t.Fatalf("单域名穿插顺序错误: %v want %v", labels, want)
+	}
+	// 无代理模板保持旧链：直连 + alt-scheme。
+	attempts = nativeCoverAttempts(addresses[:1], "", nil, addresses[0])
+	if len(attempts) != 2 || attempts[1].address != "http://a.example/x.jpg" {
+		t.Fatalf("无代理单候选链错误: %+v", attempts)
+	}
+}
+
+func TestCoverProxyFallbackInterleavedAndFailureDetails(t *testing.T) {
+	jpeg := "\xff\xd8\xff\xe0synthetic"
+	withProxyPoolForTest(t, []string{
+		"https://p1.example/?url={url}",
+		"https://p2.example/?url={url}",
+	}, true)
+	var hosts []string
+	downloader := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		hosts = append(hosts, request.URL.Host)
+		if request.URL.Host == "p1.example" {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
+				Body: io.NopCloser(strings.NewReader(jpeg)), ContentLength: int64(len(jpeg)), Request: request}, nil
+		}
+		return sourceFixtureResponse(request, http.StatusNotFound, "not found"), nil
+	})
+	cache := newNativeCoverCache(t.TempDir(), downloader)
+	// 森林两直连域名全 404 后穿插代理1 成功。
+	if _, err := cache.loadAddress(context.Background(), nativeDrama{
+		ID: "senlin:601", Source: sourceSenlin,
+		Cover: "https://1028.slp261028.top/upload/vod/a.jpg",
+	}, false); err != nil {
+		t.Fatalf("代理穿插应救回封面: %v hosts=%v", err, hosts)
+	}
+	want := []string{"2604.senlin2026.com", "2605.senlin2026.com", "p1.example"}
+	if strings.Join(hosts, ",") != strings.Join(want, ",") {
+		t.Fatalf("尝试顺序错误: %v want %v", hosts, want)
+	}
+
+	// 全部失败：错误含每次尝试 host+简述，且类型判断不被破坏（404 仍触发 repair）。
+	hosts = nil
+	downloader = sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		hosts = append(hosts, request.URL.Host)
+		return sourceFixtureResponse(request, http.StatusNotFound, "not found"), nil
+	})
+	cache = newNativeCoverCache(t.TempDir(), downloader)
+	_, err := cache.loadAddress(context.Background(), nativeDrama{
+		ID: "senlin:602", Source: sourceSenlin,
+		Cover: "https://1028.slp261028.top/upload/vod/b.jpg",
+	}, true)
+	if err == nil {
+		t.Fatal("全失败应报错")
+	}
+	for _, part := range []string{"2604.senlin2026.com: HTTP 404", "代理 p1.example: HTTP 404", "代理 p2.example: HTTP 404"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Fatalf("失败原因缺 %q: %v", part, err)
+		}
+	}
+	if !nativeCoverNeedsRepair(err) {
+		t.Fatalf("链错误应保留 repair 判定: %v", err)
+	}
+
+	// 普通源不穿插代理。
+	hosts = nil
+	cache = newNativeCoverCache(t.TempDir(), downloader)
+	_, _ = cache.loadAddress(context.Background(), nativeDrama{
+		ID: "hongguo:603", Source: sourceHongguo, Cover: "https://img.test/a.jpg",
+	}, false)
+	for _, host := range hosts {
+		if strings.HasPrefix(host, "p1.") || strings.HasPrefix(host, "p2.") {
+			t.Fatalf("普通源不应走代理: %v", hosts)
+		}
+	}
+}

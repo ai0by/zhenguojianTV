@@ -33,6 +33,10 @@ const nativeCoverNegativeTTL = 45 * time.Second
 var nativeCoverChainBudget = 18 * time.Second
 var nativeCoverChainAttempt = 6 * time.Second
 
+// 手动重载（force）放宽链预算，走完全部直连+代理尝试；
+// 自动加载保持 18s 不拖整屏。
+var nativeCoverForceChainBudget = 60 * time.Second
+
 type nativeCoverHTTPError struct{ status int }
 
 func (err nativeCoverHTTPError) Error() string {
@@ -233,7 +237,9 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 	}
 	source := nativeCoverSourceBucket(rewriteSource)
 	referer := nativeCoverReferer(cache.downloader, source, drama.Cover)
-	digest := sha256.Sum256([]byte(source + "\x00" + coverCacheKeyAddress(source, drama.Cover) + "\x00" + referer))
+	// 缓存键域名无关：只带源 bucket + 路径键，Referer 不入键，
+	// 换镜像/封面域名都命中同一张缓存。
+	digest := sha256.Sum256([]byte(source + "\x00" + coverCacheKeyAddress(source, drama.Cover)))
 	key := hex.EncodeToString(digest[:])
 	path := cache.pathFor(source, key)
 	cache.mu.Lock()
@@ -272,7 +278,7 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 		fetchCtx, cancel := context.WithCancel(context.Background())
 		call = &nativeCoverCall{source: source, done: make(chan struct{}), cancel: cancel}
 		cache.pending[key] = call
-		go cache.fetch(fetchCtx, source, cache.generations[source], key, drama, referer, fallback, call)
+		go cache.fetch(fetchCtx, source, cache.generations[source], key, drama, referer, fallback, force, call)
 	}
 	call.waiters++
 	cache.mu.Unlock()
@@ -395,13 +401,71 @@ func nativeCoverOriginFailure(err error) bool {
 type nativeCoverAttempt struct {
 	address string
 	referer string
+	proxy   bool
 }
 
-func nativeCoverAttempts(addresses []string, referer string) []nativeCoverAttempt {
-	attempts := make([]nativeCoverAttempt, 0, len(addresses)+1)
-	for _, address := range addresses {
-		attempts = append(attempts, nativeCoverAttempt{address, referer})
+// nativeCoverChainError 携带每次尝试的 host+失败简述，供前端长按显示原因；
+// Unwrap 保留最后一个原始错误，nativeCoverNeedsRepair 等类型判断不受影响。
+type nativeCoverChainError struct {
+	err     error
+	details string
+}
+
+func (chainErr *nativeCoverChainError) Error() string {
+	return "海报加载失败（" + chainErr.details + "）"
+}
+
+func (chainErr *nativeCoverChainError) Unwrap() error { return chainErr.err }
+
+// nativeCoverAttemptBrief 把单次尝试错误压成一句简述（不带完整 URL，
+// 代理地址里嵌着编码后的原地址，整串贴出来没法看）。
+func nativeCoverAttemptBrief(err error) string {
+	var httpErr nativeCoverHTTPError
+	if errors.As(err, &httpErr) {
+		return fmt.Sprintf("HTTP %d", httpErr.status)
 	}
+	if errors.Is(err, errNativeCoverInvalid) {
+		return "返回的不是有效图片"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "超时"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "已取消"
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		err = urlErr.Err
+	}
+	brief := err.Error()
+	if runes := []rune(brief); len(runes) > 60 {
+		brief = string(runes[:60]) + "…"
+	}
+	return brief
+}
+
+func nativeCoverAttemptLabel(attempt nativeCoverAttempt) string {
+	host := attempt.address
+	if parsed, err := url.Parse(attempt.address); err == nil && parsed.Host != "" {
+		host = parsed.Host
+	}
+	if attempt.proxy {
+		return "代理 " + host
+	}
+	return host
+}
+
+// nativeCoverAttempts 构造尝试链：直连候选在前；代理模板非空时穿插——
+// 前两个直连域名失败后交替 直连/代理（直连1,直连2,代理1,直连3,代理2,…），
+// 单域名源为 直连,代理1,代理2,…。代理套原封面 URL（expandProxyTemplate，
+// 与 JSON 兜底同一编码方式），referer 用原 referer。
+// 单候选的 alt-scheme 尝试无代理时紧跟直连（旧行为），有代理时排链尾。
+func nativeCoverAttempts(addresses []string, referer string, proxyTemplates []string, original string) []nativeCoverAttempt {
+	direct := make([]nativeCoverAttempt, 0, len(addresses)+1)
+	for _, address := range addresses {
+		direct = append(direct, nativeCoverAttempt{address: address, referer: referer})
+	}
+	var altScheme *nativeCoverAttempt
 	if len(addresses) == 1 {
 		if parsed, err := url.Parse(addresses[0]); err == nil {
 			alt := *parsed
@@ -410,24 +474,64 @@ func nativeCoverAttempts(addresses []string, referer string) []nativeCoverAttemp
 			} else {
 				alt.Scheme = "https"
 			}
-			attempts = append(attempts, nativeCoverAttempt{alt.String(), referer})
+			altScheme = &nativeCoverAttempt{address: alt.String(), referer: referer}
 		}
+	}
+	proxies := make([]nativeCoverAttempt, 0, len(proxyTemplates))
+	for _, template := range proxyTemplates {
+		address := expandProxyTemplate(template, original)
+		if parsed, err := url.Parse(address); err != nil || parsed.Host == "" {
+			continue
+		}
+		proxies = append(proxies, nativeCoverAttempt{address: address, referer: referer, proxy: true})
+	}
+	if len(proxies) == 0 {
+		if altScheme != nil {
+			direct = append(direct, *altScheme)
+		}
+		return direct
+	}
+	attempts := make([]nativeCoverAttempt, 0, len(direct)+len(proxies)+1)
+	head := min(2, len(direct))
+	attempts = append(attempts, direct[:head]...)
+	rest := direct[head:]
+	for i := 0; i < len(rest) || i < len(proxies); i++ {
+		if i < len(proxies) {
+			attempts = append(attempts, proxies[i])
+		}
+		if i < len(rest) {
+			attempts = append(attempts, rest[i])
+		}
+	}
+	if altScheme != nil {
+		attempts = append(attempts, *altScheme)
 	}
 	return attempts
 }
 
-func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, generation int64, key string, drama nativeDrama, referer, fallback string, call *nativeCoverCall) {
+func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, generation int64, key string, drama nativeDrama, referer, fallback string, force bool, call *nativeCoverCall) {
 	var data []byte
 	var err error
+	var attemptDetails []string
 	queueCtx, queueCancel := context.WithTimeout(fetchCtx, 45*time.Second)
 	select {
 	case cache.slots <- struct{}{}:
 		queueCancel()
 		addresses := cache.orderedCoverAddresses(source, drama.Cover)
-		attempts := nativeCoverAttempts(addresses, referer)
+		// 封面代理穿插：开关开+黑洞源才取代理池（普通源纯直连）；
+		// 前两个直连域名失败后交替尝试代理，见 nativeCoverAttempts。
+		var proxyTemplates []string
+		if proxyFallbackAllowed(source) {
+			proxyTemplates = cache.downloader.proxyPool(fetchCtx)
+		}
+		attempts := nativeCoverAttempts(addresses, referer, proxyTemplates, drama.Cover)
 		budget := nativeCoverChainBudget
-		if len(addresses) == 1 {
+		if len(addresses) == 1 && len(proxyTemplates) == 0 {
 			budget = 20 * time.Second
+		}
+		if force {
+			// 手动重载走完全部直连+代理尝试，不被自动加载预算截断。
+			budget = nativeCoverForceChainBudget
 		}
 		deadline := time.Now().Add(budget)
 		for attempt := 0; attempt < len(attempts); attempt++ {
@@ -435,38 +539,47 @@ func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, ge
 			remaining := time.Until(deadline)
 			if remaining <= 0 {
 				err = context.DeadlineExceeded
+				attemptDetails = append(attemptDetails, "链预算耗尽，未试完剩余候选")
 				break
 			}
 			timeout := min(12*time.Second, remaining)
-			if len(addresses) > 1 {
+			if len(attempts) > 2 {
 				timeout = min(nativeCoverChainAttempt, remaining)
 			}
 			ctx, cancel := context.WithTimeout(fetchCtx, timeout)
 			data, err = cache.download(ctx, current.address, current.referer)
 			cancel()
 			if err == nil {
-				cache.noteCoverOrigin(source, current.address, true)
+				if !current.proxy {
+					cache.noteCoverOrigin(source, current.address, true)
+				}
 				break
 			}
+			attemptDetails = append(attemptDetails,
+				nativeCoverAttemptLabel(current)+": "+nativeCoverAttemptBrief(err))
 			if fetchCtx.Err() != nil {
 				break
 			}
-			if nativeCoverOriginFailure(err) {
+			if !current.proxy && nativeCoverOriginFailure(err) {
 				cache.noteCoverOrigin(source, current.address, false)
 			}
 			var httpErr nativeCoverHTTPError
-			if errors.As(err, &httpErr) && httpErr.status == http.StatusForbidden {
+			if !current.proxy && errors.As(err, &httpErr) && httpErr.status == http.StatusForbidden {
 				if origin := nativeCoverOrigin(current.address); origin != "" && current.referer != origin+"/" {
 					attempts = append(attempts[:attempt+1:attempt+1],
-						append([]nativeCoverAttempt{{current.address, origin + "/"}}, attempts[attempt+1:]...)...)
+						append([]nativeCoverAttempt{{address: current.address, referer: origin + "/"}}, attempts[attempt+1:]...)...)
 					continue
 				}
 			}
-			if len(addresses) == 1 && errors.As(err, &httpErr) &&
+			// 单候选 4xx（非 403）且无代理可穿插时，alt-scheme 重试无意义，
+			// 提前放弃（旧行为）；有代理时不能放弃——域名被墙常以
+			// 403/404 形态出现，代理可能救回。
+			if len(addresses) == 1 && len(proxyTemplates) == 0 && !current.proxy &&
+				errors.As(err, &httpErr) &&
 				httpErr.status != http.StatusForbidden && httpErr.status < 500 {
 				break
 			}
-			if attempt == 0 && len(addresses) == 1 {
+			if attempt == 0 && len(addresses) == 1 && !current.proxy {
 				timer := time.NewTimer(300 * time.Millisecond)
 				select {
 				case <-fetchCtx.Done():
@@ -478,6 +591,13 @@ func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, ge
 					break
 				}
 			}
+		}
+		if err != nil && fetchCtx.Err() == nil && len(attemptDetails) > 0 {
+			if len(attemptDetails) > 12 {
+				attemptDetails = append(attemptDetails[:12],
+					fmt.Sprintf("…其余 %d 次尝试略", len(attemptDetails)-12))
+			}
+			err = &nativeCoverChainError{err: err, details: strings.Join(attemptDetails, "；")}
 		}
 		<-cache.slots
 	case <-queueCtx.Done():

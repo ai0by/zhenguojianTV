@@ -251,7 +251,7 @@ func coverDownloadAddresses(source, raw string) []string {
 			httpCandidate.Scheme = "http"
 			httpCandidate.Host = "un.shayu260522.top"
 			addresses := []string{httpCandidate.String()}
-			// 封面不走代理（代理只套接口 JSON），https 该域名无有效 TLS，放最后。
+			// https 该域名无有效 TLS，放最后（代理穿插在 app_covers 尝试链里）。
 			httpsCandidate := *parsed
 			httpsCandidate.Scheme = "https"
 			httpsCandidate.Host = "un.shayu260522.top"
@@ -332,43 +332,23 @@ func coverDownloadAddresses(source, raw string) []string {
 		candidate.Host = host
 		addresses = append(addresses, candidate.String())
 	}
-	// 封面不走代理（代理只套接口 JSON）。
 	return addresses
 }
 
-// coverCacheKeyAddress：森林封面缓存 key 按原图路径归一，死域名旧地址、
-// 改写后 2604 地址、回退 2605 地址共用同一份缓存，不重复下载。
+// coverCacheKeyAddress：封面缓存 key 全源按原图路径归一（域名无关），
+// 死域名旧地址、改写后地址、回退别名地址共用同一份缓存，不重复下载。
+// 源 bucket 仍参与区分（digest 里另带 source，这里也带 canonical 前缀）。
+// 相对路径/无效 URL 无 host 可剥，原样入键回退。
 func coverCacheKeyAddress(source, raw string) string {
-	if canonical := canonicalProviderSource(source); canonical == sourceShayu || canonical == source91MD {
-		parsed, err := url.Parse(strings.TrimSpace(raw))
-		if err != nil || parsed.Host == "" {
-			return raw
-		}
-		key := canonical + "-cover:" + parsed.EscapedPath()
-		if parsed.RawQuery != "" {
-			key += "?" + parsed.RawQuery
-		}
-		return key
-	}
-	if canonicalProviderSource(source) == sourceTaohua {
-		parsed, err := url.Parse(strings.TrimSpace(raw))
-		if err != nil || !isTaohuaCoverHost(parsed.Hostname()) {
-			return raw
-		}
-		key := "taohua-cover:" + parsed.EscapedPath()
-		if parsed.RawQuery != "" {
-			key += "?" + parsed.RawQuery
-		}
-		return key
-	}
-	if canonicalProviderSource(source) != sourceSenlin {
-		return raw
-	}
 	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || !isSenlinCoverHost(parsed.Hostname()) {
+	if err != nil || parsed.Host == "" {
 		return raw
 	}
-	key := "senlin-cover:" + parsed.EscapedPath()
+	canonical := canonicalProviderSource(source)
+	if canonical == "" {
+		canonical = source
+	}
+	key := canonical + "-cover:" + parsed.EscapedPath()
 	if parsed.RawQuery != "" {
 		key += "?" + parsed.RawQuery
 	}

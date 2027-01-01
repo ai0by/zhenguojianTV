@@ -12,6 +12,8 @@ class LocalSnapshot {
   static const libraryKeys = {
     'history',
     'favorites',
+    // 0.10.5：独立追剧名单（与收藏完全拆开），存 Drama 列表 JSON。
+    'followDramas',
     'favoriteFolders',
     'favoriteFolderAssignments',
     'followStates',
@@ -61,7 +63,7 @@ class LocalSnapshot {
 
   /// 每个用户各自一份的键（0.9.3：正则提到静态，`owns` 以前每次调用都新建）。
   static final _profileKey = RegExp(
-    r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|favoriteFolders|favoriteFolderAssignments|followStates|mediaHistory|source|multiSources|hiddenSources|hideVip|sourceScope|scopeUnlocked|eggUnlocked|blackhole|playback|precache|downloadPreferences|catalogView|recentSearches(\.(normal|blackhole))?|phoneHomeV8|searchMode|discoverSections|lanRecords|lanSettings|lanReceipts)$',
+    r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|followDramas|favoriteFolders|favoriteFolderAssignments|followStates|mediaHistory|source|multiSources|hiddenSources|hideVip|sourceScope|scopeUnlocked|eggUnlocked|blackhole|playback|precache|downloadPreferences|catalogView|recentSearches(\.(normal|blackhole))?|phoneHomeV8|searchMode|discoverSections|lanRecords|lanSettings|lanReceipts)$',
   );
   static const _booleanKeys = {
     'hideVip',

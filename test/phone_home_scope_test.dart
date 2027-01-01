@@ -23,6 +23,8 @@ void main() {
     'scope isolation covers history, favorites and search history',
     () async {
       final store = await create();
+      await store.toggleFollow(normal);
+      await store.toggleFollow(blackhole);
       await store.toggleFavorite(normal);
       await store.toggleFavorite(blackhole);
       await store.saveWatch(
@@ -49,6 +51,7 @@ void main() {
       expect(store.visibleInCurrentScope('xigua'), isFalse);
       expect(store.historyInScope.single.drama.id, normal.id);
       expect(store.followDramas.single.id, normal.id);
+      expect(store.collectionDramas.single.id, normal.id);
       expect(store.recentSearches, ['普通搜索']);
 
       await store.unlockBlackhole(SourceSite.blackholePassword);
@@ -56,6 +59,7 @@ void main() {
       expect(store.visibleInCurrentScope('xigua'), isTrue);
       expect(store.historyInScope.single.drama.id, blackhole.id);
       expect(store.followDramas.single.id, blackhole.id);
+      expect(store.collectionDramas.single.id, blackhole.id);
       expect(store.recentSearches, isEmpty);
       await store.rememberSearch('黑洞搜索');
       expect(store.recentSearches, ['黑洞搜索']);
@@ -66,21 +70,23 @@ void main() {
     skip: !allSourcesEnabled,
   );
 
-  test(
-    'default folder is follow, custom folder is collection',
-    () async {
-      final store = await create();
-      final folder = await store.createFavoriteFolder('周末看');
-      await store.toggleFavorite(normal);
-      await store.toggleFavorite(
-        const Drama(id: 'hema:1', source: 'hema', title: '收藏剧'),
-        folderId: folder.id,
-      );
-      expect(store.followDramas.single.id, normal.id);
-      expect(store.collectionDramas.single.id, 'hema:1');
-      expect(store.followingDrama('hema:1'), isNull);
-      expect(store.followingDrama(normal.id), isNotNull);
-    },
-    skip: !allSourcesEnabled,
-  );
+  test('follow and collection are independent', () async {
+    final store = await create();
+    final folder = await store.createFavoriteFolder('周末看');
+    await store.toggleFollow(normal);
+    await store.toggleFavorite(normal);
+    await store.toggleFavorite(
+      const Drama(id: 'hema:1', source: 'hema', title: '收藏剧'),
+      folderId: folder.id,
+    );
+    expect(store.followDramas.single.id, normal.id);
+    expect(store.collectionDramas.length, 2);
+    expect(store.followingDrama('hema:1'), isNull);
+    expect(store.followingDrama(normal.id), isNotNull);
+    await store.toggleFavorite(normal);
+    expect(store.isFollowing(normal.id), isTrue);
+    await store.toggleFollow(normal);
+    expect(store.isFavorite(normal.id), isFalse);
+    expect(store.collectionDramas.single.id, 'hema:1');
+  }, skip: !allSourcesEnabled);
 }

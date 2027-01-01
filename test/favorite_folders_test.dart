@@ -25,9 +25,7 @@ void main() {
     return (store, platform);
   }
 
-  Future<LocalStore> restart(
-    InMemorySharedPreferencesStore platform,
-  ) async {
+  Future<LocalStore> restart(InMemorySharedPreferencesStore platform) async {
     SharedPreferences.resetStatic();
     SharedPreferencesStorePlatform.instance = platform;
     final store = LocalStore(await SharedPreferences.getInstance());
@@ -35,27 +33,22 @@ void main() {
     return store;
   }
 
-  test('legacy favorites migrate into the default folder', () async {
+  test('legacy default-folder favorites migrate into follow list', () async {
     final (store, _) = await create({
       'favorites': jsonEncode([drama.toJson()]),
     });
     expect(store.favoriteFolders.single.isDefault, isTrue);
-    expect(store.favoriteFolderId(drama.id), FavoriteFolder.defaultId);
-    expect(store.favoritesInFolder(FavoriteFolder.defaultId).single.id, drama.id);
+    expect(store.followDramas.single.id, drama.id);
+    expect(store.favorites, isEmpty);
+    expect(store.isFollowing(drama.id), isTrue);
   });
 
   test('create, assign, move, rename and delete folders', () async {
     final (store, platform) = await create();
     final folder = await store.createFavoriteFolder(' 周末看 ');
     expect(folder.name, '周末看');
-    await expectLater(
-      store.createFavoriteFolder('周末看'),
-      throwsStateError,
-    );
-    await expectLater(
-      store.createFavoriteFolder('默认收藏夹'),
-      throwsStateError,
-    );
+    await expectLater(store.createFavoriteFolder('周末看'), throwsStateError);
+    await expectLater(store.createFavoriteFolder('默认收藏'), throwsStateError);
     await store.toggleFavorite(drama, folderId: folder.id);
     await store.toggleFavorite(next);
     expect(store.favoriteFolderCount(folder.id), 1);
@@ -107,9 +100,11 @@ void main() {
     final library = (data['libraries'] as Map)['default'] as Map;
     library.remove('favoriteFolders');
     library.remove('favoriteFolderAssignments');
+    library.remove('followDramas');
     final (restored, _) = await create();
     await restored.importBackup(jsonEncode(data));
-    expect(restored.favoriteFolderId(drama.id), FavoriteFolder.defaultId);
+    expect(restored.followDramas.single.id, drama.id);
+    expect(restored.favorites, isEmpty);
   });
 
   test('batch move and batch remove favorites', () async {
@@ -129,17 +124,11 @@ void main() {
       store.moveFavorites([third.id], 'folder-missing'),
       throwsStateError,
     );
-    expect(
-      await store.moveFavorites([drama.id], FavoriteFolder.defaultId),
-      1,
-    );
+    expect(await store.moveFavorites([drama.id], FavoriteFolder.defaultId), 1);
     expect(store.favoriteFolderId(drama.id), FavoriteFolder.defaultId);
     final restored = await restart(platform);
     expect(restored.favoriteFolderId(next.id), folder.id);
-    expect(
-      await restored.removeFavorites([next.id, third.id, 'missing:9']),
-      2,
-    );
+    expect(await restored.removeFavorites([next.id, third.id, 'missing:9']), 2);
     expect(restored.favorites.single.id, drama.id);
     expect(restored.following(next.id), isNull);
     await restored.toggleFavorite(next);

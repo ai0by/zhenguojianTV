@@ -6,10 +6,7 @@ class FavoriteFolder {
   });
 
   static const defaultId = 'default';
-  static const defaultFolder = FavoriteFolder(
-    id: defaultId,
-    name: '默认收藏夹',
-  );
+  static const defaultFolder = FavoriteFolder(id: defaultId, name: '默认收藏');
   static const maxFolders = 100;
   static const maxNameRunes = 30;
 

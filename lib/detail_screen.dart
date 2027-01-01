@@ -697,93 +697,161 @@ class _DetailScreenState extends State<DetailScreen> {
   }
 
   Widget _followingControls(Drama drama) {
-    final state = widget.store.following(drama.id);
-    return Wrap(
-      spacing: 8,
-      runSpacing: 4,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        PopupMenuButton<String>(
-          key: const ValueKey('follow-status'),
-          tooltip: '追剧与观看状态',
-          onSelected: (value) async {
-            if (_profileEpoch != widget.store.profileEpoch) return;
-            if (value == 'remove') {
-              await saveUserChange(
-                context,
-                () => widget.store.toggleFavorite(drama),
-              );
-            } else {
-              final status = FollowStatus.values.firstWhere(
-                (status) => status.name == value,
-              );
-              await saveUserChange(
-                context,
-                () => widget.store.setFollowStatus(drama, status),
-              );
-            }
-          },
-          itemBuilder: (_) => [
-            for (final status in FollowStatus.values)
-              CheckedPopupMenuItem(
-                value: status.name,
-                checked: state?.status == status,
-                child: Text(status.label),
-              ),
-            if (state != null)
-              const PopupMenuItem(value: 'remove', child: Text('取消追剧')),
-          ],
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 48),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: state == null
-                  ? Theme.of(context).colorScheme.surfaceContainerHighest
-                  : Theme.of(context).colorScheme.secondaryContainer,
+    final store = widget.store;
+    final state = store.following(drama.id);
+    final favorited = store.isFavorite(drama.id);
+    final colors = Theme.of(context).colorScheme;
+    Widget button({
+      required Key key,
+      required IconData icon,
+      required String label,
+      required String sub,
+      required bool active,
+      required VoidCallback onPressed,
+      VoidCallback? onLongPress,
+    }) {
+      return Expanded(
+        child: OutlinedButton(
+          key: key,
+          onPressed: onPressed,
+          onLongPress: onLongPress,
+          style: OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            backgroundColor: active
+                ? colors.secondaryContainer
+                : colors.surfaceContainerHighest,
+            side: BorderSide(
+              color: active ? colors.primary : colors.outlineVariant,
+            ),
+            shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  state?.status == FollowStatus.watched
-                      ? Icons.check_circle_outline
-                      : state == null
-                      ? Icons.bookmark_add_outlined
-                      : Icons.bookmark_rounded,
-                  size: 20,
-                ),
-                const SizedBox(width: 8),
-                Text(state?.label ?? '加入追剧'),
-                const SizedBox(width: 4),
-                const Icon(Icons.expand_more_rounded, size: 18),
-              ],
-            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 19),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                sub,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+              ),
+            ],
           ),
         ),
-        ActionChip(
-          key: const ValueKey('favorite-folder'),
-          avatar: const Icon(Icons.folder_outlined, size: 18),
-          label: Text(
-            state == null
-                ? '收藏到文件夹'
-                : widget.store.favoriteFolderOf(drama.id).name,
-          ),
-          onPressed: () => showFavoriteFolderPicker(
-            context,
-            store: widget.store,
-            drama: drama,
-          ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            button(
+              key: const ValueKey('favorite-folder'),
+              icon: favorited ? Icons.star_rounded : Icons.star_outline_rounded,
+              label: favorited ? '已收藏' : '收藏',
+              sub: favorited ? store.favoriteFolderOf(drama.id).name : '点开选收藏夹',
+              active: favorited,
+              onPressed: () => showFavoriteFolderPicker(
+                context,
+                store: store,
+                drama: drama,
+                allowRemove: true,
+              ),
+            ),
+            const SizedBox(width: 10),
+            button(
+              key: const ValueKey('follow-toggle'),
+              icon: state == null
+                  ? Icons.notifications_none_rounded
+                  : Icons.notifications_active_rounded,
+              label: state == null ? '追剧' : '已追剧',
+              sub: state == null
+                  ? '有新集提醒我'
+                  : state.newEpisodes > 0
+                  ? '${state.newEpisodes} 集更新'
+                  : '有新集提醒我',
+              active: state != null,
+              onPressed: () {
+                if (_profileEpoch != store.profileEpoch) return;
+                saveUserChange(context, () => store.toggleFollow(drama));
+              },
+              onLongPress: state == null
+                  ? null
+                  : () => _followStatusMenu(drama, state),
+            ),
+          ],
         ),
         if (state != null && state.newEpisodes > 0)
-          ActionChip(
-            label: Text('${state.newEpisodes} 集更新 · 标为已读'),
-            onPressed: () => saveUserChange(
-              context,
-              () => widget.store.markUpdatesRead(drama.id),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: ActionChip(
+              label: Text('${state.newEpisodes} 集更新 · 标为已读'),
+              onPressed: () => saveUserChange(
+                context,
+                () => store.markUpdatesRead(drama.id),
+              ),
             ),
           ),
       ],
     );
+  }
+
+  Future<void> _followStatusMenu(Drama drama, FollowState state) async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final status in FollowStatus.values)
+              ListTile(
+                leading: Icon(
+                  status == state.status
+                      ? Icons.check_circle_rounded
+                      : Icons.circle_outlined,
+                ),
+                title: Text('标记${status.label}'),
+                onTap: () => Navigator.pop(sheetContext, status.name),
+              ),
+            ListTile(
+              leading: const Icon(Icons.notifications_off_outlined),
+              title: const Text('取消追剧'),
+              onTap: () => Navigator.pop(sheetContext, 'remove'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    if (_profileEpoch != widget.store.profileEpoch) return;
+    if (choice == 'remove') {
+      await saveUserChange(context, () => widget.store.toggleFollow(drama));
+    } else {
+      final status = FollowStatus.values.firstWhere(
+        (value) => value.name == choice,
+      );
+      await saveUserChange(
+        context,
+        () => widget.store.setFollowStatus(drama, status),
+      );
+    }
   }
 }

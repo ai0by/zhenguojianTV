@@ -30,6 +30,7 @@ class LocalStore extends ChangeNotifier {
   int get lanUrgentRevision => _lanUrgentRevision;
   final Map<String, WatchEntry> _history = {};
   final Map<String, Drama> _favorites = {};
+  final Map<String, Drama> _followList = {};
   final Map<String, FollowState> _followStates = {};
   List<FavoriteFolder> _favoriteFolders = [];
   final Map<String, String> _favoriteFolderAssignments = {};
@@ -96,6 +97,7 @@ class LocalStore extends ChangeNotifier {
     _current = 'default';
     _history.clear();
     _favorites.clear();
+    _followList.clear();
     _followStates.clear();
     _favoriteFolders = [];
     _favoriteFolderAssignments.clear();
@@ -247,7 +249,9 @@ class LocalStore extends ChangeNotifier {
       } else {
         hidden.add(id);
       }
-      await _commit({_key('hiddenSources'): jsonEncode(hidden.toList()..sort())});
+      await _commit({
+        _key('hiddenSources'): jsonEncode(hidden.toList()..sort()),
+      });
       _notify();
     });
   }
@@ -258,14 +262,14 @@ class LocalStore extends ChangeNotifier {
   /// [SourceSite.displayValues]），只是不出现在站源列表 / 首页弹窗 /
   /// 目录抓取里；[allowsSource] 保持原样，老存档里指向它的历史记录与
   /// 已下载剧集照常能播。
-  List<SourceSite> get sources => allScopeSources
-      .where((site) => isSourceVisible(site.id))
-      .toList();
+  List<SourceSite> get sources =>
+      allScopeSources.where((site) => isSourceVisible(site.id)).toList();
 
   void _loadLibrary() {
     _lanDocumentCache = null;
     _history.clear();
     _favorites.clear();
+    _followList.clear();
     _followStates.clear();
     _favoriteFolders = [];
     _favoriteFolderAssignments.clear();
@@ -305,13 +309,41 @@ class LocalStore extends ChangeNotifier {
         }
       }
     } catch (_) {}
+    // 0.10.5：追剧名单与收藏完全拆开。新键不存在 = 老存档：默认夹
+    // （无 assignment 或 assignment=default）的收藏迁入追剧名单并从
+    // favorites 移除，自定义夹保留为收藏。迁移先在内存生效，落盘由
+    // _commit 在首次写入时一并带上（见 _commit 注入），杀进程未落盘
+    // 时下次加载按同一规则重迁，结果一致。
+    final rawFollow = _string(_key('followDramas'));
+    if (rawFollow != null) {
+      for (final row in readJsonList(rawFollow)) {
+        try {
+          final drama = Drama.fromJson(row);
+          _followList[drama.id] = drama;
+        } catch (_) {}
+      }
+    } else {
+      final migrated = _favorites.values
+          .where(
+            (drama) =>
+                _favoriteFolderAssignments[drama.id] == null ||
+                _favoriteFolderAssignments[drama.id] ==
+                    FavoriteFolder.defaultId,
+          )
+          .toList();
+      for (final drama in migrated) {
+        _followList[drama.id] = drama;
+        _favorites.remove(drama.id);
+        _favoriteFolderAssignments.remove(drama.id);
+      }
+    }
     Map<String, dynamic> states = {};
     try {
       states = Map<String, dynamic>.from(
         jsonDecode(_string(_key('followStates')) ?? '{}') as Map,
       );
     } catch (_) {}
-    for (final drama in _favorites.values) {
+    for (final drama in _followList.values) {
       try {
         _followStates[drama.id] = FollowState.fromJson(
           Map<String, dynamic>.from(states[drama.id] as Map),
@@ -339,60 +371,55 @@ class LocalStore extends ChangeNotifier {
   /// 手机版作用域隔离的统一判定（0.10.0）：权限放行且与当前作用域同侧。
   bool visibleInCurrentScope(String source) =>
       allowsSource(source) &&
-      SourceSite.isBlackhole(source) ==
-          (sourceScope == SourceScope.blackhole);
+      SourceSite.isBlackhole(source) == (sourceScope == SourceScope.blackhole);
 
   List<WatchEntry> get historyInScope => history
       .where((entry) => visibleInCurrentScope(entry.drama.source))
       .toList();
 
-  List<Drama> get favoritesInScope => favorites
+  List<Drama> get favoritesInScope =>
+      favorites.where((drama) => visibleInCurrentScope(drama.source)).toList();
+
+  /// 追剧名单（0.10.5 起与收藏完全独立），只列当前作用域。
+  List<Drama> get followDramas => _followList.values
       .where((drama) => visibleInCurrentScope(drama.source))
+      .toList()
+      .reversed
       .toList();
 
-  /// 追剧 = 默认收藏夹（0.10.0 语义定死），且只列当前作用域。
-  List<Drama> get followDramas => favoritesInScope
-      .where(
-          (drama) => favoriteFolderId(drama.id) == FavoriteFolder.defaultId)
-      .toList();
+  /// 收藏 = 全部收藏夹（含默认收藏夹），只列当前作用域。
+  List<Drama> get collectionDramas => favoritesInScope;
 
-  /// 收藏 = 自定义命名夹，只存档不查更新，只列当前作用域。
-  List<Drama> get collectionDramas => favoritesInScope
-      .where(
-          (drama) => favoriteFolderId(drama.id) != FavoriteFolder.defaultId)
-      .toList();
+  bool isFollowing(String id) =>
+      _followList[id] != null && allowsSource(_followList[id]!.source);
 
-  FollowState? followingDrama(String id) =>
-      favoriteFolderId(id) == FavoriteFolder.defaultId ? following(id) : null;
+  FollowState? followingDrama(String id) => following(id);
 
   int favoriteFolderCountInScope(String folderId) => favoritesInScope
       .where((drama) => favoriteFolderId(drama.id) == folderId)
       .length;
 
   /// 手机首页落盘状态（快照 / 固定分类 / 固定榜单），按用户档隔离。
-  String get phoneHomeState =>
-      locked ? '' : _string(_key('phoneHomeV8')) ?? '';
+  String get phoneHomeState => locked ? '' : _string(_key('phoneHomeV8')) ?? '';
 
   Future<void> setPhoneHomeState(String value) =>
       _setting(_key('phoneHomeV8'), value);
 
-  /// 追剧查更新回写：只认默认夹，合并最新集数并观察新集。
+  /// 追剧查更新回写：只认追剧名单，合并最新集数并观察新集。
   Future<void> observeFollow(Drama drama) {
     final epoch = _epoch;
     return _queue(() async {
-      if (epoch != _epoch ||
-          !_favorites.containsKey(drama.id) ||
-          favoriteFolderId(drama.id) != FavoriteFolder.defaultId) {
+      if (epoch != _epoch || !_followList.containsKey(drama.id)) {
         return;
       }
-      final current = _favorites[drama.id]!.merge(drama);
-      final entries = Map.of(_favorites)..[drama.id] = current;
+      final current = _followList[drama.id]!.merge(drama);
+      final entries = Map.of(_followList)..[drama.id] = current;
       final states = Map.of(_followStates);
-      states[drama.id] = (states[drama.id] ??
-              FollowState.initial(current, _history[drama.id]))
-          .observe(current);
+      states[drama.id] =
+          (states[drama.id] ?? FollowState.initial(current, _history[drama.id]))
+              .observe(current);
       await _commit({
-        _key('favorites'): jsonEncode(
+        _key('followDramas'): jsonEncode(
           entries.values.map((entry) => entry.toJson()).toList(),
         ),
         _key('followStates'): _encodeFollowStates(states),
@@ -401,6 +428,7 @@ class LocalStore extends ChangeNotifier {
       _notify();
     });
   }
+
   List<FavoriteFolder> get favoriteFolders => [
     FavoriteFolder.defaultFolder,
     ..._favoriteFolders,
@@ -409,8 +437,9 @@ class LocalStore extends ChangeNotifier {
   String favoriteFolderId(String dramaId) =>
       _favoriteFolderAssignments[dramaId] ?? FavoriteFolder.defaultId;
 
-  FavoriteFolder favoriteFolderOf(String dramaId) => favoriteFolders
-      .firstWhere((folder) => folder.id == favoriteFolderId(dramaId));
+  FavoriteFolder favoriteFolderOf(String dramaId) => favoriteFolders.firstWhere(
+    (folder) => folder.id == favoriteFolderId(dramaId),
+  );
 
   List<Drama> favoritesInFolder(String? folderId) => folderId == null
       ? favorites
@@ -418,9 +447,8 @@ class LocalStore extends ChangeNotifier {
             .where((drama) => favoriteFolderId(drama.id) == folderId)
             .toList();
 
-  int favoriteFolderCount(String folderId) => favorites
-      .where((drama) => favoriteFolderId(drama.id) == folderId)
-      .length;
+  int favoriteFolderCount(String folderId) =>
+      favorites.where((drama) => favoriteFolderId(drama.id) == folderId).length;
 
   WatchEntry? watched(String id) {
     WatchEntry? entry = _history[id];
@@ -435,9 +463,10 @@ class LocalStore extends ChangeNotifier {
   bool isFavorite(String id) =>
       _favorites[id] != null && allowsSource(_favorites[id]!.source);
   FollowState? following(String id) =>
-      isFavorite(id) ? _followStates[id] : null;
+      isFollowing(id) ? _followStates[id] : null;
   bool get hideVip =>
       _configurationError == null ? _bool(_key('hideVip')) ?? true : true;
+
   /// 界面模式：`auto` 按设备自动识别、`television` 强制电视布局、
   /// `standard` 强制手机/电脑布局。
   ///
@@ -489,8 +518,7 @@ class LocalStore extends ChangeNotifier {
   ///
   /// 只有红果的剧集有弹幕（播放计划里带 `danmakuId`），其余站源开关无效、
   /// 入口也不显示。关掉后不再发起弹幕请求。
-  bool get danmakuEnabled =>
-      !locked && (_bool(_key('danmakuEnabled')) ?? true);
+  bool get danmakuEnabled => !locked && (_bool(_key('danmakuEnabled')) ?? true);
   String get source {
     if (locked) return '';
     final value = _string(_key('source')) ?? '';
@@ -572,7 +600,13 @@ class LocalStore extends ChangeNotifier {
 
   Future<void> setDiscoverSections(List<String> value) => _setting(
     _key('discoverSections'),
-    jsonEncode(value.map((name) => name.trim()).where((n) => n.isNotEmpty).toSet().toList()),
+    jsonEncode(
+      value
+          .map((name) => name.trim())
+          .where((n) => n.isNotEmpty)
+          .toSet()
+          .toList(),
+    ),
   );
 
   String get _recentSearchesKey => _key('recentSearches.${sourceScope.id}');
@@ -582,7 +616,8 @@ class LocalStore extends ChangeNotifier {
     try {
       final scoped = _string(_recentSearchesKey);
       // 老存档的合并历史只归普通作用域，黑洞不继承，避免串话。
-      final raw = scoped ??
+      final raw =
+          scoped ??
           (sourceScope == SourceScope.normal
               ? _string(_key('recentSearches'))
               : null);
@@ -637,7 +672,11 @@ class LocalStore extends ChangeNotifier {
   /// 保存多选站源；传空列表表示关闭多选（回到单一站源）。
   Future<void> setMultiSources(List<String> sources) {
     final epoch = _epoch;
-    final selected = sources.where(allowsSource).where(isSourceVisible).toSet().toList();
+    final selected = sources
+        .where(allowsSource)
+        .where(isSourceVisible)
+        .toSet()
+        .toList();
     final current = multiSources;
     // 没变化就不写（0.9.2）：切换作用域/站源时会连续调好几次，
     // 每次都重写整份快照是切换卡顿的主要来源之一。
@@ -699,6 +738,24 @@ class LocalStore extends ChangeNotifier {
       values.remove(key);
     }
     values.addAll(changes);
+    // 0.10.5 迁移落盘：老存档没有 followDramas 键时，首次写入把内存里
+    // 已迁好的追剧名单 + 收藏一并带上，避免下次加载把新进默认夹的
+    // 收藏又迁进追剧。replace（备份恢复）由 _installBackup 显式写键。
+    if (!replace && !values.containsKey(_key('followDramas'))) {
+      values[_key('followDramas')] = jsonEncode(
+        _followList.values.map((entry) => entry.toJson()).toList(),
+      );
+      values.putIfAbsent(
+        _key('favorites'),
+        () => jsonEncode(
+          _favorites.values.map((entry) => entry.toJson()).toList(),
+        ),
+      );
+      values.putIfAbsent(
+        _key('favoriteFolderAssignments'),
+        () => _encodeFolderAssignments(_favoriteFolderAssignments),
+      );
+    }
     if (trackSync && !replace) {
       _trackLanChanges(
         values,
@@ -720,7 +777,7 @@ class LocalStore extends ChangeNotifier {
           !replace &&
           {...changes.keys, ...remove}.any(
             (key) =>
-                key == _key('favorites') ||
+                key == _key('followDramas') ||
                 key == _key('history') ||
                 key == _key('followStates'),
           )) {
@@ -752,12 +809,15 @@ class LocalStore extends ChangeNotifier {
       _setting('autoUpdateCatalog', value, admin: true);
   Future<void> setAutoPlayOnMobile(bool value) =>
       _setting('autoPlayOnMobile', value);
+
   /// 电视兼容模式开关（0.8.3）。
   Future<void> setTvCompatMode(bool value) =>
       _setting(_key('tvCompatMode'), value);
+
   /// 弹幕开关（0.8.11）。
   Future<void> setDanmakuEnabled(bool value) =>
       _setting(_key('danmakuEnabled'), value);
+
   /// 切换站源作用域（0.9.0）：普通 ↔ 黑洞，可反复切换。
   ///
   /// 切进黑洞时把 [scopeUnlocked] 一起落盘（口令校验由调用方先做），
@@ -824,9 +884,8 @@ class LocalStore extends ChangeNotifier {
   ///
   /// 注意 `true` = 黑洞**不检查口令**，只供内部迁移与测试使用；
   /// 用户入口必须走 [unlockBlackhole]。
-  Future<void> setBlackholeEnabled(bool value) => setSourceScope(
-    value ? SourceScope.blackhole : SourceScope.normal,
-  );
+  Future<void> setBlackholeEnabled(bool value) =>
+      setSourceScope(value ? SourceScope.blackhole : SourceScope.normal);
   Future<void> setHideVip(bool value) => _setting(_key('hideVip'), value);
   Future<void> setSource(String value) {
     if (!allowsSource(value)) return Future.error(StateError('当前用户没有此站源权限'));
@@ -909,7 +968,7 @@ class LocalStore extends ChangeNotifier {
     return _queue(() async {
       if (locked || epoch != _epoch) return;
       if (id == FavoriteFolder.defaultId) {
-        throw StateError('默认收藏夹不能改名');
+        throw StateError('默认收藏不能改名');
       }
       final valid = FavoriteFolder.validateName(name);
       _checkFolderName(valid, exceptId: id);
@@ -939,7 +998,7 @@ class LocalStore extends ChangeNotifier {
     return _queue(() async {
       if (locked || epoch != _epoch) return;
       if (id == FavoriteFolder.defaultId) {
-        throw StateError('默认收藏夹不能删除');
+        throw StateError('默认收藏不能删除');
       }
       if (!_favoriteFolders.any((folder) => folder.id == id)) {
         throw StateError('收藏夹不存在');
@@ -1022,18 +1081,15 @@ class LocalStore extends ChangeNotifier {
       final targets = ids.where(_favorites.containsKey).toList();
       if (targets.isEmpty) return 0;
       final entries = Map.of(_favorites);
-      final states = Map.of(_followStates);
       final assignments = Map.of(_favoriteFolderAssignments);
       for (final id in targets) {
         entries.remove(id);
-        states.remove(id);
         assignments.remove(id);
       }
       await _commit({
         _key('favorites'): jsonEncode(
           entries.values.map((entry) => entry.toJson()).toList(),
         ),
-        _key('followStates'): _encodeFollowStates(states),
         _key('favoriteFolderAssignments'): _encodeFolderAssignments(
           assignments,
         ),
@@ -1044,26 +1100,24 @@ class LocalStore extends ChangeNotifier {
     });
   }
 
+  /// 收藏开关（0.10.5 起只管收藏，与追剧互不影响）。
   Future<void> toggleFavorite(Drama drama, {String? folderId}) {
     final epoch = _epoch;
     return _queue(() async {
       if (!allowsSource(drama.source) || epoch != _epoch) return;
       final entries = Map.of(_favorites);
-      final states = Map.of(_followStates);
       final assignments = Map.of(_favoriteFolderAssignments);
       if (entries.containsKey(drama.id)) {
         entries.remove(drama.id);
-        states.remove(drama.id);
         assignments.remove(drama.id);
       } else {
-        if (entries.length >= 20000) throw StateError('追剧数量已达上限，请先整理追剧');
+        if (entries.length >= 20000) throw StateError('收藏数量已达上限，请先整理收藏');
         if (folderId != null &&
             folderId != FavoriteFolder.defaultId &&
             !_favoriteFolders.any((folder) => folder.id == folderId)) {
           throw StateError('收藏夹不存在');
         }
         entries[drama.id] = drama;
-        states[drama.id] = FollowState.initial(drama, _history[drama.id]);
         if (folderId != null && folderId != FavoriteFolder.defaultId) {
           assignments[drama.id] = folderId;
         }
@@ -1072,10 +1126,35 @@ class LocalStore extends ChangeNotifier {
         _key('favorites'): jsonEncode(
           entries.values.map((entry) => entry.toJson()).toList(),
         ),
-        _key('followStates'): _encodeFollowStates(states),
         _key('favoriteFolderAssignments'): _encodeFolderAssignments(
           assignments,
         ),
+      });
+      _loadLibrary();
+      _notify();
+    });
+  }
+
+  /// 追剧开关（0.10.5 独立名单）：已收藏的也可以追剧，取消追剧不动收藏。
+  Future<void> toggleFollow(Drama drama) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (!allowsSource(drama.source) || epoch != _epoch) return;
+      final entries = Map.of(_followList);
+      final states = Map.of(_followStates);
+      if (entries.containsKey(drama.id)) {
+        entries.remove(drama.id);
+        states.remove(drama.id);
+      } else {
+        if (entries.length >= 20000) throw StateError('追剧数量已达上限，请先整理追剧');
+        entries[drama.id] = drama;
+        states[drama.id] = FollowState.initial(drama, _history[drama.id]);
+      }
+      await _commit({
+        _key('followDramas'): jsonEncode(
+          entries.values.map((entry) => entry.toJson()).toList(),
+        ),
+        _key('followStates'): _encodeFollowStates(states),
       });
       _loadLibrary();
       _notify();
@@ -1090,11 +1169,11 @@ class LocalStore extends ChangeNotifier {
     final epoch = _epoch;
     return _queue(() async {
       if (!allowsSource(drama.source) || epoch != _epoch) return;
-      if (!_favorites.containsKey(drama.id) && _favorites.length >= 20000) {
+      if (!_followList.containsKey(drama.id) && _followList.length >= 20000) {
         throw StateError('追剧数量已达上限，请先整理追剧');
       }
-      final current = _favorites[drama.id]?.merge(drama) ?? drama;
-      final entries = Map.of(_favorites)..[drama.id] = current;
+      final current = _followList[drama.id]?.merge(drama) ?? drama;
+      final entries = Map.of(_followList)..[drama.id] = current;
       final state =
           (_followStates[drama.id] ??
                   FollowState.initial(current, _history[drama.id]))
@@ -1102,7 +1181,7 @@ class LocalStore extends ChangeNotifier {
               .withStatus(status);
       final states = Map.of(_followStates)..[drama.id] = state;
       await _commit({
-        _key('favorites'): jsonEncode(
+        _key('followDramas'): jsonEncode(
           entries.values.map((entry) => entry.toJson()).toList(),
         ),
         _key('followStates'): _encodeFollowStates(states),
@@ -1115,7 +1194,7 @@ class LocalStore extends ChangeNotifier {
   Future<void> markUpdatesRead(String id) {
     final epoch = _epoch;
     return _queue(() async {
-      if (!isFavorite(id) || epoch != _epoch) return;
+      if (!isFollowing(id) || epoch != _epoch) return;
       final states = Map.of(_followStates)
         ..[id] = _followStates[id]!.markRead();
       await _commit({_key('followStates'): _encodeFollowStates(states)});
@@ -1142,29 +1221,28 @@ class LocalStore extends ChangeNotifier {
       final entries = Map.of(_history)..[entry.drama.id] = current;
       final sorted = entries.values.toList()
         ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-      final written = {
-        for (final row in sorted.take(300)) row.drama.id: row,
-      };
+      final written = {for (final row in sorted.take(300)) row.drama.id: row};
       final following = _followStates[entry.drama.id];
       final states = Map.of(_followStates);
-      final favorites = Map.of(_favorites);
+      final favorites = Map.of(_followList);
       if (following != null) {
         states[entry.drama.id] = following.afterPlayback(current);
         favorites[entry.drama.id] = favorites[entry.drama.id]!.merge(
           current.drama,
         );
       }
-      await _commit({
-        _key('history'): jsonEncode(
-          sorted.take(300).map((entry) => entry.toJson()).toList(),
-        ),
-        if (following != null) ...{
-          _key('followStates'): _encodeFollowStates(states),
-          _key('favorites'): jsonEncode(
-            favorites.values.map((entry) => entry.toJson()).toList(),
+      await _commit(
+        {
+          _key('history'): jsonEncode(
+            sorted.take(300).map((entry) => entry.toJson()).toList(),
           ),
+          if (following != null) ...{
+            _key('followStates'): _encodeFollowStates(states),
+            _key('followDramas'): jsonEncode(
+              favorites.values.map((entry) => entry.toJson()).toList(),
+            ),
+          },
         },
-      },
         syncUrgent: false,
         syncFavorites: favorites,
         syncStates: states,
@@ -1181,7 +1259,7 @@ class LocalStore extends ChangeNotifier {
         ..addAll(written);
       if (following != null) {
         _followStates[entry.drama.id] = states[entry.drama.id]!;
-        _favorites[entry.drama.id] = favorites[entry.drama.id]!;
+        _followList[entry.drama.id] = favorites[entry.drama.id]!;
       }
       _lanDocumentCache = null;
       // 纯进度更新（每 5 秒一次）不通知界面：最近观看里的进度条在切到该页时
@@ -1240,6 +1318,30 @@ class LocalStore extends ChangeNotifier {
     });
   }
 
+  /// 只清当前作用域（普通 / 黑洞）的观看历史，另一侧保留。
+  Future<void> clearHistoryInScope() {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked || epoch != _epoch) return;
+      final kept =
+          _history.values
+              .where((entry) => !visibleInCurrentScope(entry.drama.source))
+              .toList()
+            ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      final removedIds = _history.keys
+          .where((id) => kept.every((entry) => entry.drama.id != id))
+          .toSet();
+      if (removedIds.isEmpty) return;
+      await _commit({
+        _key('history'): jsonEncode(
+          kept.map((entry) => entry.toJson()).toList(),
+        ),
+      }, clearSyncProgress: removedIds);
+      _loadLibrary();
+      _notify();
+    });
+  }
+
   Future<void> removeHistory(String id) {
     final epoch = _epoch;
     return _queue(() async {
@@ -1267,6 +1369,7 @@ class LocalStore extends ChangeNotifier {
       if (locked || epoch != _epoch) return;
       final changes = <String, Object>{};
       final favorites = Map.of(_favorites);
+      final follows = Map.of(_followList);
       final history = Map.of(_history);
       final states = Map.of(_followStates);
       for (final drama in updates) {
@@ -1274,7 +1377,11 @@ class LocalStore extends ChangeNotifier {
         final favorite = favorites[drama.id];
         if (favorite != null) {
           favorites[drama.id] = favorite.merge(drama);
-          states[drama.id] = states[drama.id]!.observe(favorites[drama.id]!);
+        }
+        final followed = follows[drama.id];
+        if (followed != null) {
+          follows[drama.id] = followed.merge(drama);
+          states[drama.id] = states[drama.id]!.observe(follows[drama.id]!);
         }
         final watched = history[drama.id];
         if (watched != null) {
@@ -1300,6 +1407,15 @@ class LocalStore extends ChangeNotifier {
           )) {
         changes[_key('favorites')] = favoriteJson;
       }
+      final followJson = jsonEncode(
+        follows.values.map((entry) => entry.toJson()).toList(),
+      );
+      if (followJson !=
+          jsonEncode(
+            _followList.values.map((entry) => entry.toJson()).toList(),
+          )) {
+        changes[_key('followDramas')] = followJson;
+      }
       if (historyJson !=
           jsonEncode(_history.values.map((entry) => entry.toJson()).toList())) {
         changes[_key('history')] = historyJson;
@@ -1310,7 +1426,7 @@ class LocalStore extends ChangeNotifier {
       if (changes.isEmpty) return;
       await _commit(
         changes,
-        syncFavorites: favorites,
+        syncFavorites: follows,
         syncStates: states,
         syncHistory: history,
       );
@@ -1318,6 +1434,9 @@ class LocalStore extends ChangeNotifier {
       _favorites
         ..clear()
         ..addAll(favorites);
+      _followList
+        ..clear()
+        ..addAll(follows);
       _history
         ..clear()
         ..addAll(history);
@@ -1470,7 +1589,13 @@ class LocalStore extends ChangeNotifier {
           profile.id: {
             ..._backupFollowSync(profile.id),
             'history': readJsonList(_string(_key('history', profile.id))),
-            'favorites': readJsonList(_string(_key('favorites', profile.id))),
+            // 当前用户用内存态：老存档迁移可能还没落盘，原始键仍是旧形态。
+            'favorites': profile.id == _current
+                ? _favorites.values.map((drama) => drama.toJson()).toList()
+                : readJsonList(_string(_key('favorites', profile.id))),
+            'followDramas': profile.id == _current
+                ? _followList.values.map((drama) => drama.toJson()).toList()
+                : readJsonList(_string(_key('followDramas', profile.id))),
             'favoriteFolders': readJsonList(
               _string(_key('favoriteFolders', profile.id)),
             ),
@@ -1547,23 +1672,32 @@ class LocalStore extends ChangeNotifier {
       final library = libraries[profile.id] as Map;
       final history = library['history'] as List,
           favorites = library['favorites'] as List;
+      // 老备份没有 followDramas：追剧状态挂在默认夹收藏上，恢复时迁移。
+      final followDramas = library['followDramas'] as List? ?? const [];
       final media = library['mediaHistory'] as Map? ?? {};
       if (media.length > 300 ||
           history.length > 300 ||
-          favorites.length > 20000) {
+          favorites.length > 20000 ||
+          followDramas.length > 20000) {
         throw const FormatException('备份记录过多');
       }
       for (final row in [...history, ...media.values]) {
         WatchEntry.fromJson(Map<String, dynamic>.from(row as Map));
       }
-      for (final row in favorites) {
+      for (final row in [...favorites, ...followDramas]) {
         Drama.fromJson(Map<String, dynamic>.from(row as Map));
       }
       final states = library['followStates'] as Map? ?? {};
       final favoriteIds = favorites.map((row) => (row as Map)['id']).toSet();
+      final followIds = followDramas.map((row) => (row as Map)['id']).toSet();
       _readBackupFollowSync(library);
       if (states.length > 20000 ||
-          states.keys.any((id) => id is! String || !favoriteIds.contains(id))) {
+          states.keys.any(
+            (id) =>
+                id is! String ||
+                !(followIds.contains(id) ||
+                    (followDramas.isEmpty && favoriteIds.contains(id))),
+          )) {
         throw const FormatException('备份追剧状态无效');
       }
       for (final row in states.values) {
@@ -1582,8 +1716,7 @@ class LocalStore extends ChangeNotifier {
           throw const FormatException('备份收藏夹无效');
         }
       }
-      final assignments =
-          library['favoriteFolderAssignments'] as Map? ?? {};
+      final assignments = library['favoriteFolderAssignments'] as Map? ?? {};
       if (assignments.length > 20000 ||
           assignments.entries.any(
             (entry) =>
@@ -1642,13 +1775,33 @@ class LocalStore extends ChangeNotifier {
     for (final profile in profiles) {
       final library = libraries[profile.id] as Map;
       final syncRecords = _readBackupFollowSync(library);
+      // 老备份无 followDramas：默认夹（无 assignment）收藏迁入追剧名单。
+      var backupFavorites = library['favorites'] as List;
+      var backupFollows = library['followDramas'] as List?;
+      if (backupFollows == null) {
+        final assignments = library['favoriteFolderAssignments'] as Map? ?? {};
+        backupFollows = backupFavorites
+            .where(
+              (row) =>
+                  assignments[(row as Map)['id']] == null ||
+                  assignments[row['id']] == FavoriteFolder.defaultId,
+            )
+            .toList();
+        final followIds = backupFollows
+            .map((row) => (row as Map)['id'])
+            .toSet();
+        backupFavorites = backupFavorites
+            .where((row) => !followIds.contains((row as Map)['id']))
+            .toList();
+      }
       values.addAll({
         if (syncRecords != null)
           _key('lanRecords', profile.id): jsonEncode(
             LanDocument(replica: lanID(), records: syncRecords).toJson(),
           ),
         _key('history', profile.id): jsonEncode(library['history']),
-        _key('favorites', profile.id): jsonEncode(library['favorites']),
+        _key('favorites', profile.id): jsonEncode(backupFavorites),
+        _key('followDramas', profile.id): jsonEncode(backupFollows),
         _key('favoriteFolders', profile.id): jsonEncode(
           library['favoriteFolders'] ?? [],
         ),
@@ -1684,8 +1837,7 @@ class LocalStore extends ChangeNotifier {
           library['sourceScope'] as String?,
         ).id,
         _key('scopeUnlocked', profile.id):
-            library['scopeUnlocked'] == true ||
-            library['blackhole'] == true,
+            library['scopeUnlocked'] == true || library['blackhole'] == true,
         // 0.9.3：彩蛋解锁位；老备份缺这一项时按「已输过口令」兼容。
         _key('eggUnlocked', profile.id):
             library['eggUnlocked'] == true ||

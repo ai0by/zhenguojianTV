@@ -25,9 +25,19 @@ extension LocalStoreSync on LocalStore {
         throw const FormatException('备份同步记录重复');
       records[record.id] = record;
     }
-    final favorites = (library['favorites'] as List)
-        .map((row) => (row as Map)['id'])
-        .toSet();
+    // 新备份追剧名单在 followDramas；老备份在默认夹收藏里。
+    final rawFollows = library['followDramas'] as List?;
+    final assignments = library['favoriteFolderAssignments'] as Map? ?? {};
+    final favorites = rawFollows != null
+        ? rawFollows.map((row) => (row as Map)['id']).toSet()
+        : (library['favorites'] as List)
+              .where(
+                (row) =>
+                    assignments[(row as Map)['id']] == null ||
+                    assignments[row['id']] == FavoriteFolder.defaultId,
+              )
+              .map((row) => (row as Map)['id'])
+              .toSet();
     final followed = records.values
         .where((record) => record.followed)
         .map((record) => record.id)
@@ -50,7 +60,7 @@ extension LocalStoreSync on LocalStore {
     if (raw == null) {
       document.reconcile(
         previous: const {},
-        favorites: _favorites,
+        favorites: _followList,
         states: _followStates,
         history: _history,
         oldHistory: const {},
@@ -91,7 +101,7 @@ extension LocalStoreSync on LocalStore {
     if (locked ||
         !keys.any(
           (key) =>
-              key == _key('favorites') ||
+              key == _key('followDramas') ||
               key == _key('history') ||
               key == _key('followStates'),
         )) {
@@ -103,7 +113,7 @@ extension LocalStoreSync on LocalStore {
     // 播放时每 5 秒保存一次进度，收藏多的时候这一步很可观。
     final favorites = knownFavorites ?? <String, Drama>{};
     if (knownFavorites == null) {
-      for (final row in readJsonList(values[_key('favorites')] as String?)) {
+      for (final row in readJsonList(values[_key('followDramas')] as String?)) {
         final drama = Drama.fromJson(row);
         favorites[drama.id] = drama;
       }
@@ -127,7 +137,7 @@ extension LocalStoreSync on LocalStore {
       }
     }
     document.reconcile(
-      previous: _favorites,
+      previous: _followList,
       favorites: favorites,
       states: states,
       history: history,
@@ -169,7 +179,7 @@ extension LocalStoreSync on LocalStore {
               incoming.length) {
         throw const FormatException('同步记录数量无效');
       }
-      final favorites = Map.of(_favorites);
+      final favorites = Map.of(_followList);
       final states = Map.of(_followStates);
       final history = Map.of(_history);
       for (final record in incoming) {
@@ -205,13 +215,13 @@ extension LocalStoreSync on LocalStore {
           'savedAt': DateTime.now().toUtc().toIso8601String(),
         });
       await _commit({
-        _key('favorites'): jsonEncode(
+        _key('followDramas'): jsonEncode(
           favorites.values.map((drama) => drama.toJson()).toList(),
         ),
         _key('followStates'): _encodeFollowStates(states),
         _key('favoriteFolderAssignments'): _encodeFolderAssignments({
           for (final entry in _favoriteFolderAssignments.entries)
-            if (favorites.containsKey(entry.key)) entry.key: entry.value,
+            if (_favorites.containsKey(entry.key)) entry.key: entry.value,
         }),
         _key('history'): jsonEncode(
           sorted.take(300).map((entry) => entry.toJson()).toList(),
@@ -251,7 +261,7 @@ extension LocalStoreSync on LocalStore {
       }
       final next = record.withField(field, document.edit(cell, choice.value));
       document.records[id] = next;
-      final favorites = Map.of(_favorites);
+      final favorites = Map.of(_followList);
       final states = Map.of(_followStates);
       final history = Map.of(_history);
       if (next.followed) {
@@ -269,13 +279,13 @@ extension LocalStoreSync on LocalStore {
       final sorted = history.values.toList()
         ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       await _commit({
-        _key('favorites'): jsonEncode(
+        _key('followDramas'): jsonEncode(
           favorites.values.map((drama) => drama.toJson()).toList(),
         ),
         _key('followStates'): _encodeFollowStates(states),
         _key('favoriteFolderAssignments'): _encodeFolderAssignments({
           for (final entry in _favoriteFolderAssignments.entries)
-            if (favorites.containsKey(entry.key)) entry.key: entry.value,
+            if (_favorites.containsKey(entry.key)) entry.key: entry.value,
         }),
         _key('history'): jsonEncode(
           sorted.take(300).map((entry) => entry.toJson()).toList(),

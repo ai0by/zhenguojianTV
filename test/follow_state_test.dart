@@ -65,7 +65,7 @@ void main() {
     'episode notices keep their read baseline across refresh and restart',
     () async {
       final store = await create();
-      await store.toggleFavorite(drama(0));
+      await store.toggleFollow(drama(0));
       expect(store.following('hongguo:follow')!.readEpisodes, isNull);
       await store.refreshDrama(drama(10));
       expect(store.following('hongguo:follow')!.newEpisodes, 0);
@@ -89,7 +89,7 @@ void main() {
     'actual playback advances automatic status and new episodes reopen it',
     () async {
       final store = await create();
-      await store.toggleFavorite(drama(10));
+      await store.toggleFollow(drama(10));
       await store.saveWatch(watch(episode: 1, position: 0));
       expect(store.following('hongguo:follow')!.status, FollowStatus.planned);
       await store.saveWatch(watch());
@@ -108,21 +108,17 @@ void main() {
     },
   );
 
-  test(
-    'older favorites are readable without rewriting the original snapshot',
-    () async {
-      final favorites = jsonEncode([drama(10).toJson()]);
-      final store = await create({
-        'favorites': favorites,
-        'history': jsonEncode([watch().toJson()]),
-      });
-      expect(store.following('hongguo:follow')!.status, FollowStatus.watching);
-      expect(store.following('hongguo:follow')!.newEpisodes, 0);
-      await store.refreshDrama(drama(10));
-      expect(store.preferences.getString('favorites'), favorites);
-      expect(store.preferences.containsKey(LocalSnapshot.storageKey), isFalse);
-    },
-  );
+  test('older default-folder favorites migrate into the follow list', () async {
+    final favorites = jsonEncode([drama(10).toJson()]);
+    final store = await create({
+      'favorites': favorites,
+      'history': jsonEncode([watch().toJson()]),
+    });
+    expect(store.following('hongguo:follow')!.status, FollowStatus.watching);
+    expect(store.following('hongguo:follow')!.newEpisodes, 0);
+    expect(store.followDramas.single.id, 'hongguo:follow');
+    expect(store.favorites, isEmpty);
+  });
 
   test(
     'backup restores read baselines and accepts older backups without states',
@@ -132,7 +128,7 @@ void main() {
       await store.setFollowStatus(drama(10), FollowStatus.watched);
       await store.refreshDrama(drama(13));
       final backup = await store.exportBackup();
-      await store.toggleFavorite(drama(10));
+      await store.toggleFollow(drama(10));
       await store.clearHistory();
       await store.importBackup(backup);
       expect(store.following('hongguo:follow')!.manuallyWatched, isTrue);
@@ -150,7 +146,7 @@ void main() {
 
   test('malformed state backup cannot change existing records', () async {
     final store = await create();
-    await store.toggleFavorite(drama(10));
+    await store.toggleFollow(drama(10));
     final before = await store.exportBackup();
     final invalid = jsonDecode(before) as Map<String, dynamic>;
     final states =
@@ -195,7 +191,7 @@ void main() {
     SharedPreferencesStorePlatform.instance = platform;
     final store = LocalStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
-    await store.toggleFavorite(drama(10));
+    await store.toggleFollow(drama(10));
     await store.saveWatch(watch());
     final before = await store.exportBackup();
     platform.reject = true;

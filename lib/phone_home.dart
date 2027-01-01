@@ -20,7 +20,6 @@ import 'lan_screen.dart';
 import 'local_store.dart';
 import 'models.dart';
 import 'ranking_models.dart';
-import 'saved_library.dart';
 import 'settings_screen.dart';
 import 'update_entry.dart';
 import 'vertical_feed_screen.dart';
@@ -28,7 +27,6 @@ import 'widgets.dart';
 
 /// 手机版首页重设计（0.10.0）：五 bar 外壳 + 首页落盘快照 + 大类聚合。
 /// 只在手机端启用；TV / Windows 继续走 HomeScreen 原有路径。
-
 
 class _SourceSlice {
   const _SourceSlice(this.source, [this.keywords = const []]);
@@ -500,7 +498,7 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
         .toList();
     await Future.wait([
       for (final id in missing)
-      _refreshSection(id, generation: generation, force: false),
+        _refreshSection(id, generation: generation, force: false),
     ]);
     if (!mounted || generation != _generation) return;
     await _ensureHomeRankings(generation);
@@ -608,7 +606,14 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
     return null;
   }
 
-  Future<({List<Drama> items, int failures, List<String> details, Map<String, int> alt})>
+  Future<
+    ({
+      List<Drama> items,
+      int failures,
+      List<String> details,
+      Map<String, int> alt,
+    })
+  >
   _sampleSlices(
     List<_SourceSlice> slices, {
     required int generation,
@@ -638,9 +643,7 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
           final category = await _resolveCategory(slice);
           if (category == null) {
             failures++;
-            details.add(
-              '${SourceSite.byId(slice.source).name}：分类菜单为空或未找到对应分类',
-            );
+            details.add('${SourceSite.byId(slice.source).name}：分类菜单为空或未找到对应分类');
           } else {
             final page = await repository
                 .catalog(slice.source, category: category, force: force)
@@ -698,7 +701,11 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
     return (items: items, failures: failures, details: details, alt: alt);
   }
 
-  Future<void> _refreshSection(String id, {int? generation, bool force = true}) {
+  Future<void> _refreshSection(
+    String id, {
+    int? generation,
+    bool force = true,
+  }) {
     final key = '${scope.id}:$id';
     final existing = _refreshing[key];
     if (existing != null) return existing;
@@ -730,6 +737,7 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
             ),
           );
           await _state.save();
+          unawaited(_prefetchCovers(result.items));
         }
         if (mounted) {
           setState(() {
@@ -750,6 +758,20 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
     }();
     _refreshing[key] = future;
     return future;
+  }
+
+  /// 栏目刷新后后台串行预取采样池封面进缓存，低优先级不堵前台队列。
+  Future<void> _prefetchCovers(List<Drama> items) async {
+    for (final drama in items) {
+      if (!mounted) return;
+      final owner = Object();
+      try {
+        await repository.coverFor(drama, owner);
+      } catch (_) {
+      } finally {
+        repository.releaseCover(drama, owner);
+      }
+    }
   }
 
   List<_SourceSlice> _slicesFor(String id) {
@@ -774,7 +796,9 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
       if (!mounted || generation != _generation) return;
       setState(() => _pullStatus = '正在刷新 ${i + 1}/${ids.length} 栏目');
       await _refreshSection(ids[i], generation: generation);
-      if ((_refreshProgress['${scope.id}:${ids[i]}'] ?? '').contains('失败')) failures++;
+      if ((_refreshProgress['${scope.id}:${ids[i]}'] ?? '').contains('失败')) {
+        failures++;
+      }
     }
     await _ensureBoards(generation);
     for (final id in _homeRankBoards) {
@@ -893,6 +917,7 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
                   repository: repository,
                   store: store,
                   onOpen: _openDrama,
+                  onResume: (drama) => _openDrama(drama, resume: true),
                 )
               : const SizedBox.shrink(),
         ],
@@ -949,7 +974,9 @@ class CatalogBrowserPlaceholder {
 extension _HomePageUi on _PhoneHomeScreenState {
   List<Drama> _randomFive(List<Drama> pool, String seedKey) {
     if (pool.length <= 5) return pool;
-    final copy = [...pool]..shuffle(Random(seedKey.hashCode + _generation));
+    // 种子不带切换代次：同一栏目刷新前展示同一批，封面全命中缓存；
+    // 点栏目刷新换新采样池后自然换批。
+    final copy = [...pool]..shuffle(Random(seedKey.hashCode));
     return copy.take(5).toList();
   }
 
@@ -1012,9 +1039,7 @@ extension _HomePageUi on _PhoneHomeScreenState {
                 child: Text(
                   status,
                   style: theme.textTheme.bodySmall?.copyWith(
-                    color: onStatusTap == null
-                        ? null
-                        : theme.colorScheme.error,
+                    color: onStatusTap == null ? null : theme.colorScheme.error,
                     decoration: onStatusTap == null
                         ? null
                         : TextDecoration.underline,
@@ -1035,8 +1060,7 @@ extension _HomePageUi on _PhoneHomeScreenState {
                 onPressed: onRefresh,
                 icon: const Icon(Icons.refresh_rounded, size: 17),
               ),
-            if (onRefresh != null && onMore != null)
-              const SizedBox(width: 10),
+            if (onRefresh != null && onMore != null) const SizedBox(width: 10),
             if (onMore != null)
               OutlinedButton(
                 onPressed: onMore,
@@ -1046,9 +1070,7 @@ extension _HomePageUi on _PhoneHomeScreenState {
                     horizontal: 12,
                     vertical: 6,
                   ),
-                  side: BorderSide(
-                    color: theme.colorScheme.outlineVariant,
-                  ),
+                  side: BorderSide(color: theme.colorScheme.outlineVariant),
                   shape: const StadiumBorder(),
                   textStyle: const TextStyle(fontSize: 12.5),
                 ),
@@ -1470,8 +1492,7 @@ extension _HomePageUi on _PhoneHomeScreenState {
                     _timeLabel(_state.section(scope, category.id).updatedAt),
                 onRefresh: () => unawaited(_refreshSection(category.id)),
                 onStatusTap:
-                    (_refreshFailures['${scope.id}:${category.id}'] ??
-                            const [])
+                    (_refreshFailures['${scope.id}:${category.id}'] ?? const [])
                         .isEmpty
                     ? null
                     : () => _showRefreshFailures(
@@ -1639,6 +1660,7 @@ extension _HomePageUi on _PhoneHomeScreenState {
                         repository: repository,
                         radius: 6,
                         showEpisodeBadge: false,
+                        showVipBadge: false,
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -1929,9 +1951,7 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
     await _browser.loadCategories(_group);
     if (!mounted || generation != _generation) return;
     setState(() {
-      _categories = _browser
-          .categories(_group)
-          .toList();
+      _categories = _browser.categories(_group).toList();
       _categoriesLoading = false;
     });
   }
@@ -2170,8 +2190,7 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
                     for (final entry in _sortedTags(tagCounts))
                       FilterChip(
                         visualDensity: VisualDensity.compact,
-                        materialTapTargetSize:
-                            MaterialTapTargetSize.shrinkWrap,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         label: Text(entry.key),
                         selected: _draftTags.contains(entry.key),
                         onSelected: (selected) => setState(() {
@@ -3146,10 +3165,12 @@ class _PhoneMinePage extends StatelessWidget {
     required this.repository,
     required this.store,
     required this.onOpen,
+    required this.onResume,
   });
   final AppRepository repository;
   final LocalStore store;
   final ValueChanged<Drama> onOpen;
+  final ValueChanged<Drama> onResume;
 
   @override
   Widget build(BuildContext context) {
@@ -3162,10 +3183,16 @@ class _PhoneMinePage extends StatelessWidget {
             final nb = store.followingDrama(b.id)?.newEpisodes ?? 0;
             return nb.compareTo(na);
           });
-        final customFolders = store.favoriteFolders
-            .where((folder) => !folder.isDefault)
-            .toList();
-        final history = store.historyInScope.take(6).toList();
+        final updatedCount = follows
+            .where(
+              (drama) => (store.followingDrama(drama.id)?.newEpisodes ?? 0) > 0,
+            )
+            .length;
+        final collections = store.collectionDramas;
+        final history = store.historyInScope;
+        void push(Widget page) => Navigator.of(
+          context,
+        ).push(MaterialPageRoute<void>(builder: (_) => page));
         return SafeArea(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
@@ -3183,13 +3210,8 @@ class _PhoneMinePage extends StatelessWidget {
                   IconButton(
                     key: const ValueKey('phone-mine-settings'),
                     tooltip: '设置',
-                    onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => SettingsScreen(
-                          repository: repository,
-                          store: store,
-                        ),
-                      ),
+                    onPressed: () => push(
+                      SettingsScreen(repository: repository, store: store),
                     ),
                     icon: const Icon(Icons.settings_rounded),
                   ),
@@ -3197,12 +3219,71 @@ class _PhoneMinePage extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               _LanCard(repository: repository, store: store, onOpen: onOpen),
+              const SizedBox(height: 14),
+              _entryRow(
+                context,
+                icon: Icons.notifications_none_rounded,
+                title: '追剧',
+                subtitle:
+                    '${follows.length} 部${updatedCount > 0 ? ' · $updatedCount 部有更新' : ''}',
+                onTap: () => push(
+                  _PhoneFollowPage(
+                    repository: repository,
+                    store: store,
+                    onOpen: onOpen,
+                  ),
+                ),
+              ),
+              _entryRow(
+                context,
+                icon: Icons.star_outline_rounded,
+                title: '我的收藏',
+                subtitle:
+                    '${collections.length} 部 · ${store.favoriteFolders.length} 个收藏夹',
+                onTap: () => push(
+                  _PhoneCollectionPage(
+                    repository: repository,
+                    store: store,
+                    onOpen: onOpen,
+                  ),
+                ),
+              ),
+              _entryRow(
+                context,
+                icon: Icons.history_rounded,
+                title: '观看历史',
+                subtitle: '${history.length} 条',
+                onTap: () => push(
+                  _PhoneHistoryPage(
+                    repository: repository,
+                    store: store,
+                    onResume: onResume,
+                  ),
+                ),
+              ),
+              if (store.canDownload)
+                _entryRow(
+                  context,
+                  icon: Icons.download_outlined,
+                  title: '下载管理',
+                  subtitle: '',
+                  onTap: () => push(
+                    DownloadsScreen(repository: repository, store: store),
+                  ),
+                ),
+              _entryRow(
+                context,
+                icon: Icons.info_outline_rounded,
+                title: '关于$appName',
+                subtitle: appVersion,
+                onTap: () => _showPhoneAbout(context, store),
+              ),
               const SizedBox(height: 18),
               Row(
                 children: [
                   const Expanded(
                     child: Text(
-                      '追剧',
+                      '追剧更新',
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w800,
@@ -3210,8 +3291,13 @@ class _PhoneMinePage extends StatelessWidget {
                     ),
                   ),
                   TextButton(
-                    onPressed: () =>
-                        _openFolder(context, FavoriteFolder.defaultId),
+                    onPressed: () => push(
+                      _PhoneFollowPage(
+                        repository: repository,
+                        store: store,
+                        onOpen: onOpen,
+                      ),
+                    ),
                     child: const Text('全部'),
                   ),
                 ],
@@ -3327,86 +3413,342 @@ class _PhoneMinePage extends StatelessWidget {
                     },
                   ),
                 ),
-              const SizedBox(height: 18),
-              Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      '我的收藏',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
-                  TextButton.icon(
-                    onPressed: () => _createFolder(context),
-                    icon: const Icon(Icons.add_rounded, size: 18),
-                    label: const Text('新建收藏夹'),
-                  ),
-                ],
-              ),
-              if (customFolders.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 10),
-                  child: Text('还没有收藏夹'),
-                ),
-              for (final folder in customFolders)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.folder_outlined),
-                  title: Text(folder.name),
-                  subtitle: Text(
-                    '${store.favoriteFolderCountInScope(folder.id)} 部',
-                  ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => _openFolder(context, folder.id),
-                  onLongPress: () => _folderActions(context, folder),
-                ),
-              const SizedBox(height: 18),
-              const Text(
-                '最近观看',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 10),
-              if (history.isEmpty) const Text('还没有观看记录'),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _entryRow(
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        child: ListTile(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          leading: Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: colors.primaryContainer.withValues(alpha: .55),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(icon, size: 20, color: colors.primary),
+          ),
+          title: Text(
+            title,
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+          subtitle: subtitle.isEmpty ? null : Text(subtitle),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: onTap,
+        ),
+      ),
+    );
+  }
+}
+
+String _historyTimeLabel(DateTime time) {
+  final now = DateTime.now();
+  final hhmm =
+      '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
+  if (time.year == now.year && time.month == now.month && time.day == now.day) {
+    return '今天 $hhmm';
+  }
+  final yesterday = now.subtract(const Duration(days: 1));
+  if (time.year == yesterday.year &&
+      time.month == yesterday.month &&
+      time.day == yesterday.day) {
+    return '昨天 $hhmm';
+  }
+  return '${time.month}月${time.day}日';
+}
+
+/// 观看历史独立页：只列当前作用域，点条续播，单条删除，右上清空本侧。
+class _PhoneHistoryPage extends StatelessWidget {
+  const _PhoneHistoryPage({
+    required this.repository,
+    required this.store,
+    required this.onResume,
+  });
+  final AppRepository repository;
+  final LocalStore store;
+  final ValueChanged<Drama> onResume;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: store,
+      builder: (context, _) {
+        final history = store.historyInScope;
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('观看历史'),
+            actions: [
               if (history.isNotEmpty)
-                GridView.builder(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 3,
-                    crossAxisSpacing: 8,
-                    mainAxisSpacing: 6,
-                    childAspectRatio: .55,
-                  ),
+                TextButton(
+                  onPressed: () async {
+                    final accepted = await showDialog<bool>(
+                      context: context,
+                      builder: (dialogContext) => AlertDialog(
+                        title: const Text('清空观看历史？'),
+                        content: const Text('只清空当前作用域的记录，另一侧保留。'),
+                        actions: [
+                          TextButton(
+                            onPressed: () =>
+                                Navigator.pop(dialogContext, false),
+                            child: const Text('取消'),
+                          ),
+                          FilledButton(
+                            onPressed: () => Navigator.pop(dialogContext, true),
+                            child: const Text('清空'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (accepted == true && context.mounted) {
+                      await saveUserChange(
+                        context,
+                        () => store.clearHistoryInScope(),
+                      );
+                    }
+                  },
+                  child: const Text('清空'),
+                ),
+            ],
+          ),
+          body: history.isEmpty
+              ? const Center(child: Text('还没有观看记录'))
+              : ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
                   itemCount: history.length,
-                  itemBuilder: (_, index) => _PhoneDramaCard(
-                    drama: history[index].drama,
-                    repository: repository,
-                    onTap: () => onOpen(history[index].drama),
-                  ),
+                  separatorBuilder: (_, _) => const SizedBox(height: 14),
+                  itemBuilder: (context, index) {
+                    final entry = history[index];
+                    final drama = entry.drama;
+                    final progress = entry.duration > 0
+                        ? (entry.position / entry.duration).clamp(0.0, 1.0)
+                        : 0.0;
+                    return InkWell(
+                      onTap: () => onResume(drama),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            width: 62,
+                            height: 88,
+                            child: DramaCover(
+                              drama: drama,
+                              repository: repository,
+                              radius: 8,
+                              showEpisodeBadge: false,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  drama.title,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                    height: 1.3,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  entry.finished
+                                      ? '已看完'
+                                      : '看到第 ${entry.episode} 集',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.primary,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '${SourceSite.byId(drama.source).name} · ${_historyTimeLabel(entry.updatedAt)}',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                const SizedBox(height: 8),
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(2),
+                                  child: LinearProgressIndicator(
+                                    value: progress,
+                                    minHeight: 4,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: '删除这条记录',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () => saveUserChange(
+                              context,
+                              () => store.removeHistory(drama.id),
+                            ),
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
                 ),
-              const SizedBox(height: 18),
-              if (store.canDownload)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.download_outlined),
-                  title: const Text('下载管理'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) =>
-                          DownloadsScreen(repository: repository, store: store),
-                    ),
-                  ),
+        );
+      },
+    );
+  }
+}
+
+/// 收藏独立页：收藏夹横滑 tab + 三列网格，只列当前作用域。
+class _PhoneCollectionPage extends StatefulWidget {
+  const _PhoneCollectionPage({
+    required this.repository,
+    required this.store,
+    required this.onOpen,
+  });
+  final AppRepository repository;
+  final LocalStore store;
+  final ValueChanged<Drama> onOpen;
+
+  @override
+  State<_PhoneCollectionPage> createState() => _PhoneCollectionPageState();
+}
+
+class _PhoneCollectionPageState extends State<_PhoneCollectionPage> {
+  String? _folderId; // null = 全部
+
+  LocalStore get store => widget.store;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: store,
+      builder: (context, _) {
+        final folders = store.favoriteFolders;
+        final selected = folders.any((folder) => folder.id == _folderId)
+            ? _folderId
+            : null;
+        final items = store.collectionDramas
+            .where(
+              (drama) =>
+                  selected == null ||
+                  store.favoriteFolderId(drama.id) == selected,
+            )
+            .toList();
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('我的收藏'),
+            actions: [
+              TextButton.icon(
+                onPressed: () async {
+                  final name = await promptFavoriteFolderName(context);
+                  if (name != null && context.mounted) {
+                    await saveUserChange(
+                      context,
+                      () => store.createFavoriteFolder(name),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('新建夹'),
+              ),
+            ],
+          ),
+          body: Column(
+            children: [
+              SizedBox(
+                height: 44,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  children: [
+                    _folderTab(context, '全部', selected == null, () {
+                      setState(() => _folderId = null);
+                    }),
+                    for (final folder in folders)
+                      _folderTab(
+                        context,
+                        folder.name,
+                        selected == folder.id,
+                        () => setState(() => _folderId = folder.id),
+                        onLongPress: folder.isDefault
+                            ? null
+                            : () => _folderActions(folder),
+                      ),
+                  ],
                 ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.info_outline_rounded),
-                title: Text('关于$appName'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => _showPhoneAbout(context, store),
+              ),
+              Expanded(
+                child: items.isEmpty
+                    ? const Center(child: Text('这个收藏夹还没有剧'))
+                    : GridView.builder(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+                        gridDelegate:
+                            const SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: 3,
+                              crossAxisSpacing: 8,
+                              mainAxisSpacing: 10,
+                              childAspectRatio: .52,
+                            ),
+                        itemCount: items.length,
+                        itemBuilder: (context, index) {
+                          final drama = items[index];
+                          return Stack(
+                            children: [
+                              Positioned.fill(
+                                child: _PhoneDramaCard(
+                                  drama: drama,
+                                  repository: widget.repository,
+                                  onTap: () => widget.onOpen(drama),
+                                ),
+                              ),
+                              if (store.isFollowing(drama.id))
+                                Positioned(
+                                  left: 5,
+                                  top: 28,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.black.withValues(alpha: .7),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: const Text(
+                                      '追剧中',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          );
+                        },
+                      ),
               ),
             ],
           ),
@@ -3415,32 +3757,34 @@ class _PhoneMinePage extends StatelessWidget {
     );
   }
 
-  void _openFolder(BuildContext context, String folderId) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => FavoriteFolderScreen(
-          repository: repository,
-          store: store,
-          folderId: folderId,
-          onOpen: onOpen,
-          onContinue: onOpen,
-          onDownload: null,
-          scopeOnly: true,
+  Widget _folderTab(
+    BuildContext context,
+    String label,
+    bool active,
+    VoidCallback onTap, {
+    VoidCallback? onLongPress,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(right: 8, top: 6, bottom: 6),
+      child: GestureDetector(
+        onLongPress: onLongPress,
+        child: ChoiceChip(
+          label: Text(label),
+          selected: active,
+          onSelected: (_) => onTap(),
+          selectedColor: colors.primaryContainer,
+          labelStyle: TextStyle(
+            color: active ? colors.primary : colors.onSurfaceVariant,
+            fontWeight: active ? FontWeight.w700 : FontWeight.normal,
+          ),
+          visualDensity: VisualDensity.compact,
         ),
       ),
     );
   }
 
-  Future<void> _createFolder(BuildContext context) async {
-    final name = await promptFavoriteFolderName(context);
-    if (name == null || !context.mounted) return;
-    await saveUserChange(context, () => store.createFavoriteFolder(name));
-  }
-
-  Future<void> _folderActions(
-    BuildContext context,
-    FavoriteFolder folder,
-  ) async {
+  Future<void> _folderActions(FavoriteFolder folder) async {
     final action = await showModalBottomSheet<String>(
       context: context,
       builder: (sheetContext) => SafeArea(
@@ -3455,21 +3799,21 @@ class _PhoneMinePage extends StatelessWidget {
             ListTile(
               leading: const Icon(Icons.delete_outline_rounded),
               title: const Text('删除收藏夹'),
-              subtitle: const Text('夹内剧集移回追剧，并开始查新集'),
+              subtitle: const Text('夹内剧集移回默认收藏，不会取消收藏'),
               onTap: () => Navigator.pop(sheetContext, 'delete'),
             ),
           ],
         ),
       ),
     );
-    if (!context.mounted || action == null) return;
+    if (!mounted || action == null) return;
     if (action == 'rename') {
       final name = await promptFavoriteFolderName(
         context,
         title: '收藏夹改名',
         initial: folder.name,
       );
-      if (name != null && context.mounted) {
+      if (name != null && mounted) {
         await saveUserChange(
           context,
           () => store.renameFavoriteFolder(folder.id, name),
@@ -3480,7 +3824,7 @@ class _PhoneMinePage extends StatelessWidget {
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: Text('删除「${folder.name}」？'),
-          content: const Text('夹内剧集会移回追剧，并开始查新集，不会取消收藏。'),
+          content: const Text('夹内剧集会移回默认收藏，不会取消收藏，也不会进追剧。'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
@@ -3493,13 +3837,152 @@ class _PhoneMinePage extends StatelessWidget {
           ],
         ),
       );
-      if (accepted == true && context.mounted) {
+      if (accepted == true && mounted) {
         await saveUserChange(
           context,
           () => store.deleteFavoriteFolder(folder.id),
         );
+        if (mounted && _folderId == folder.id) {
+          setState(() => _folderId = null);
+        }
       }
     }
+  }
+}
+
+/// 追剧独立页：有更新在前，只列当前作用域，可取消追剧。
+class _PhoneFollowPage extends StatelessWidget {
+  const _PhoneFollowPage({
+    required this.repository,
+    required this.store,
+    required this.onOpen,
+  });
+  final AppRepository repository;
+  final LocalStore store;
+  final ValueChanged<Drama> onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: store,
+      builder: (context, _) {
+        final follows = [...store.followDramas]
+          ..sort((a, b) {
+            final na = store.followingDrama(a.id)?.newEpisodes ?? 0;
+            final nb = store.followingDrama(b.id)?.newEpisodes ?? 0;
+            return nb.compareTo(na);
+          });
+        return Scaffold(
+          appBar: AppBar(title: const Text('追剧')),
+          body: follows.isEmpty
+              ? const Center(child: Text('还没有追剧'))
+              : ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+                  itemCount: follows.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 14),
+                  itemBuilder: (context, index) {
+                    final drama = follows[index];
+                    final state = store.followingDrama(drama.id);
+                    final newCount = state?.newEpisodes ?? 0;
+                    return InkWell(
+                      onTap: () => onOpen(drama),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            width: 62,
+                            height: 88,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                DramaCover(
+                                  drama: drama,
+                                  repository: repository,
+                                  radius: 8,
+                                  showEpisodeBadge: false,
+                                ),
+                                if (newCount > 0)
+                                  Positioned(
+                                    top: 4,
+                                    right: 4,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                        vertical: 1,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Theme.of(
+                                          context,
+                                        ).colorScheme.error,
+                                        borderRadius: BorderRadius.circular(7),
+                                      ),
+                                      child: Text(
+                                        '+$newCount集',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  drama.title,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                    height: 1.3,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  '${SourceSite.byId(drama.source).name}'
+                                  '${drama.episodes > 0 ? ' · 更新到第${drama.episodes}集' : ''}'
+                                  '${state != null ? ' · ${state.label}' : ''}',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                if (newCount > 0)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4),
+                                    child: Text(
+                                      '$newCount 集更新',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: Theme.of(
+                                          context,
+                                        ).colorScheme.error,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => saveUserChange(
+                              context,
+                              () => store.toggleFollow(drama),
+                            ),
+                            child: const Text('取消追剧'),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+        );
+      },
+    );
   }
 }
 

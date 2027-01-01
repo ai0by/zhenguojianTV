@@ -113,7 +113,7 @@ void main() {
     'backup restoration is one snapshot and never mixes old and new data',
     () async {
       final (store, platform) = await create({'plugin_secret': 'preserved'});
-      await store.toggleFavorite(drama);
+      await store.toggleFollow(drama);
       await store.saveWatch(
         WatchEntry(
           drama: drama,
@@ -128,6 +128,7 @@ void main() {
       backup['themeMode'] = 'light';
       final library = (backup['libraries'] as Map)['default'] as Map;
       library['favorites'] = [next.toJson()];
+      library['followDramas'] = [next.toJson()];
       // 收藏改成 next 时，同步快照也必须指向同一剧目；生产代码会拒绝
       // ‘收藏 next、同步仍是旧剧’这种自相矛盾的备份。保留同步记录而不是
       // 绕过校验，才能继续验证真正的‘原子快照写入失败不混数据’契约。
@@ -162,6 +163,7 @@ void main() {
       expect(platform.snapshots - before, 1);
       final restored = await restart(platform);
       expect(restored.favorites.single.id, next.id);
+      expect(restored.followDramas.single.id, next.id);
       expect(restored.history.single.episode, 2);
       expect(restored.themeMode, 'light');
       expect(restored.playbackPreferences.toJson(), library['playback']);

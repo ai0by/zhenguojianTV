@@ -112,7 +112,7 @@ class _SavedLibraryState extends State<SavedLibrary> {
     final accepted = await showTvConfirmDialog(
       context,
       title: '删除「${folder.name}」？',
-      message: '夹内剧集会移回追剧，并开始查新集，不会取消收藏。',
+      message: '夹内剧集会移回默认收藏，不会取消收藏，也不会进追剧。',
       confirmLabel: '删除',
     );
     if (!accepted || !mounted || epoch != widget.store.profileEpoch) {
@@ -194,7 +194,7 @@ class _SavedLibraryState extends State<SavedLibrary> {
           children: [
             Expanded(
               child: Text(
-                '我的追剧 · ${all.length}',
+                '我的收藏 · ${all.length}',
                 style: Theme.of(context).textTheme.titleLarge,
               ),
             ),
@@ -229,7 +229,7 @@ class _SavedLibraryState extends State<SavedLibrary> {
           const Padding(
             padding: EdgeInsets.only(top: 24),
             child: StatusPanel(
-              title: '还没有追剧',
+              title: '还没有收藏',
               message: '去发现页，挑一部喜欢的短剧。',
               icon: Icons.bookmark_border_rounded,
             ),
@@ -544,8 +544,9 @@ class _FavoriteFolderScreenState extends State<FavoriteFolderScreen> {
     );
     if (!mounted || !moved) return;
     _exitSelecting();
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text('已移动 ${ids.length} 部')));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text('已移动 ${ids.length} 部')));
   }
 
   Future<void> _batchRemove() async {
@@ -576,8 +577,9 @@ class _FavoriteFolderScreenState extends State<FavoriteFolderScreen> {
       final removed = await widget.store.removeFavorites(ids);
       if (!mounted) return;
       _exitSelecting();
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('已取消收藏 $removed 部')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('已取消收藏 $removed 部')));
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -651,9 +653,11 @@ class _FavoriteFolderScreenState extends State<FavoriteFolderScreen> {
     builder: (context, _) {
       final scope = widget.store
           .favoritesInFolder(widget.folderId)
-          .where((drama) =>
-              !widget.scopeOnly ||
-              widget.store.visibleInCurrentScope(drama.source))
+          .where(
+            (drama) =>
+                !widget.scopeOnly ||
+                widget.store.visibleInCurrentScope(drama.source),
+          )
           .toList();
       final sourceCounts = <String, int>{};
       for (final drama in scope) {

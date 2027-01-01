@@ -236,7 +236,9 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   bool _retryOnFailure = false;
   bool _retryQueued = false;
   String _coverErrorCode = '';
+  String _coverErrorMessage = '';
   String? _failedPath;
+
   /// 当前在 repository 侧登记等待名额的那张封面（按实际请求的 drama 记，
   /// 自动重试可能换成元数据刷新后的新地址）。销毁/换片时按它精确释放。
   Drama? _waiterDrama;
@@ -285,6 +287,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       _autoRetries = 0;
       _coverFailed = _retryOnFailure = false;
       _coverErrorCode = '';
+      _coverErrorMessage = '';
       _failedPath = null;
       _coverRevision = widget.repository.catalogUpdates.coverRevision(
         widget.drama.id,
@@ -384,10 +387,14 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   }
 
   void _scheduleAutoRetry({bool force = true}) {
-    if (_retrying || _autoRetryTimer != null || _autoRetries >= _maxAutoRetries) {
+    if (_retrying ||
+        _autoRetryTimer != null ||
+        _autoRetries >= _maxAutoRetries) {
       return;
     }
-    final delay = Duration(milliseconds: 1500 * (1 << _autoRetries) + Random().nextInt(1200));
+    final delay = Duration(
+      milliseconds: 1500 * (1 << _autoRetries) + Random().nextInt(1200),
+    );
     _autoRetryTimer = Timer(delay, () {
       _autoRetryTimer = null;
       if (!mounted || !_coverFailed) return;
@@ -404,6 +411,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     _coverFailed = true;
     _failedPath = path;
     _coverErrorCode = error is AppFailure ? error.code : '';
+    _coverErrorMessage = error?.toString() ?? '';
     if (_retryOnFailure) _queueRetry();
     if (_coverErrorCode == 'cover_queue_timeout') {
       // 排队超时只是没轮到下载槽，封面本身没失败：按普通请求（非 force、
@@ -415,13 +423,35 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       _scheduleAutoRetry();
     }
     return Center(
-      child: IconButton(
-        tooltip: '重试海报',
-        onPressed: () => _retry(path),
-        icon: Icon(
-          Icons.refresh_rounded,
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
+      child: GestureDetector(
+        onLongPress: _showCoverError,
+        child: IconButton(
+          tooltip: '重试海报',
+          onPressed: () => _retry(path),
+          icon: Icon(
+            Icons.refresh_rounded,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
         ),
+      ),
+    );
+  }
+
+  void _showCoverError() {
+    final message = _coverErrorMessage.trim().isEmpty
+        ? '封面加载失败，未返回具体原因。'
+        : _coverErrorMessage.trim();
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('封面加载失败原因'),
+        content: SingleChildScrollView(child: SelectableText(message)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('关闭'),
+          ),
+        ],
       ),
     );
   }
@@ -434,9 +464,10 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       // 同时解码就是一帧卡顿。无界约束时退回 440。
       final width = constraints.maxWidth;
       _decodeWidth = width.isFinite && width > 0
-          ? (width * MediaQuery.devicePixelRatioOf(context))
-                .round()
-                .clamp(160, 720)
+          ? (width * MediaQuery.devicePixelRatioOf(context)).round().clamp(
+              160,
+              720,
+            )
           : 440;
       return FutureBuilder<String>(
         future: _file,
@@ -453,7 +484,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
             cacheWidth: _decodeWidth,
             gaplessPlayback: true,
             excludeFromSemantics: true,
-            errorBuilder: (_, error, stack) => _failed(snapshot.data),
+            errorBuilder: (_, error, stack) => _failed(snapshot.data, error),
           );
         },
       );
@@ -510,11 +541,7 @@ class DramaTile extends StatelessWidget {
   ///
   /// 刻意不用 `AnimatedContainer.clipBehavior`：那个裁剪会连 boxShadow 一起
   /// 裁掉，投影就看不见了。改成用 `ClipRRect` 只裁海报本身。
-  static Widget desktopCover(
-    BuildContext context,
-    bool hovered,
-    Widget stack,
-  ) {
+  static Widget desktopCover(BuildContext context, bool hovered, Widget stack) {
     const radius = BorderRadius.all(Radius.circular(10));
     return AnimatedScale(
       scale: hovered ? 1.02 : 1,
@@ -539,10 +566,9 @@ class DramaTile extends StatelessWidget {
             ? BoxDecoration(
                 borderRadius: radius,
                 border: Border.all(
-                  color: Theme.of(context)
-                      .colorScheme
-                      .primary
-                      .withValues(alpha: .8),
+                  color: Theme.of(
+                    context,
+                  ).colorScheme.primary.withValues(alpha: .8),
                   width: 2,
                 ),
               )
@@ -578,18 +604,12 @@ class DramaTile extends StatelessWidget {
                 borderRadius: BorderRadius.circular(6),
               ),
               child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 6,
-                  vertical: 4,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                 child: Text(
                   effectiveBadge,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                  ),
+                  style: const TextStyle(color: Colors.white, fontSize: 12),
                 ),
               ),
             ),
@@ -618,45 +638,45 @@ class DramaTile extends StatelessWidget {
     );
     final cover = AspectRatio(aspectRatio: 2 / 3, child: coverStack);
     Widget buildContent({Widget? poster}) => Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            poster ?? cover,
-            const SizedBox(height: 9),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2),
-              child: SizedBox(
-                height: titleHeight(context),
-                child: Text(
-                  drama.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    height: 1.3,
-                    fontSize: 14,
-                  ),
-                ),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        poster ?? cover,
+        const SizedBox(height: 9),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          child: SizedBox(
+            height: titleHeight(context),
+            child: Text(
+              drama.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontWeight: FontWeight.w700,
+                height: 1.3,
+                fontSize: 14,
               ),
             ),
-            const SizedBox(height: 4),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2),
-              child: SizedBox(
-                height: subtitleHeight(context),
-                child: Text(
-                  subtitle ?? drama.category,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    height: 1.3,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          child: SizedBox(
+            height: subtitleHeight(context),
+            child: Text(
+              subtitle ?? drama.category,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.3,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
-          ],
-        );
+          ),
+        ),
+      ],
+    );
     final content = buildContent();
     if (television) {
       return CallbackShortcuts(
@@ -719,10 +739,7 @@ class DramaTile extends StatelessWidget {
 /// 电视版走 `RemoteTarget` 的焦点环，手机上没有常驻鼠标 —— 调用方
 /// （`DramaTile`）用 `isDesktopPlatform` 把这条分支整个挡掉。
 class DesktopHoverLift extends StatefulWidget {
-  const DesktopHoverLift({
-    super.key,
-    required this.builder,
-  });
+  const DesktopHoverLift({super.key, required this.builder});
 
   final Widget Function(BuildContext context, bool hovered) builder;
 
@@ -1004,11 +1021,7 @@ class LoadingHint extends StatelessWidget {
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
-        children: [
-          indicator,
-          const SizedBox(height: 18),
-          label,
-        ],
+        children: [indicator, const SizedBox(height: 18), label],
       ),
     );
   }

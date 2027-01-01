@@ -92,6 +92,8 @@ void main() {
       final store = await create();
       await store.setFollowStatus(first, FollowStatus.planned);
       await store.setFollowStatus(second, FollowStatus.watching);
+      await store.toggleFavorite(first);
+      await store.toggleFavorite(second);
       await store.refreshDrama(
         const Drama(
           id: 'hongguo:one',
@@ -139,15 +141,11 @@ void main() {
     (tester) async {
       viewport(tester, const Size(420, 844));
       final store = await create();
-      await store.toggleFavorite(first);
+      await store.toggleFollow(first);
       final repository = LibraryFeatureRepository();
       await tester.pumpWidget(
         MaterialApp(
-          home: HomeScreen(
-            repository: repository,
-            store: store,
-            initialTab: 1,
-          ),
+          home: HomeScreen(repository: repository, store: store, initialTab: 1),
         ),
       );
       await tester.pumpAndSettle();
@@ -204,9 +202,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       // 0.8.40：多选入口从顶栏挪到「全部剧集」标题行右侧，要先滚到那里。
-      final selectEntry = find.byKey(
-        const ValueKey('select-catalog-dramas'),
-      );
+      final selectEntry = find.byKey(const ValueKey('select-catalog-dramas'));
       await tester.ensureVisible(selectEntry);
       await tester.pumpAndSettle();
       await tester.tap(selectEntry);
