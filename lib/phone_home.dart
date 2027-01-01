@@ -11,6 +11,7 @@ import 'catalog_browser.dart';
 import 'catalog_sort.dart';
 import 'core_bridge.dart';
 import 'detail_screen.dart';
+import 'discover_stage.dart';
 import 'downloads_screen.dart';
 import 'drama_actions.dart';
 import 'favorite_folders.dart';
@@ -396,6 +397,7 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
   SourceScope? _lastScope;
   int _generation = 0;
   int _filterPreset = 0;
+  int _heroOffset = 0;
   String? _filterBigCategory;
   List<String>? _filterSources;
   bool _readyNotified = false;
@@ -959,13 +961,14 @@ extension _HomePageUi on _PhoneHomeScreenState {
     return GestureDetector(
       onLongPress: onLongPress,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 18, 8, 8),
+        padding: const EdgeInsets.fromLTRB(16, 14, 8, 4),
         child: Row(
           children: [
             Expanded(
               child: Text(
                 title,
                 style: theme.textTheme.titleMedium?.copyWith(
+                  fontSize: 16,
                   fontWeight: FontWeight.w800,
                 ),
               ),
@@ -1004,7 +1007,12 @@ extension _HomePageUi on _PhoneHomeScreenState {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                DramaCover(drama: drama, repository: repository, radius: 10),
+                DramaCover(
+                  drama: drama,
+                  repository: repository,
+                  radius: 10,
+                  showEpisodeBadge: false,
+                ),
                 Positioned(
                   left: 5,
                   bottom: 5,
@@ -1057,14 +1065,14 @@ extension _HomePageUi on _PhoneHomeScreenState {
       );
     }
     return SizedBox(
-      height: 228,
+      height: 196,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16),
         itemCount: items.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 10),
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
         itemBuilder: (_, index) => SizedBox(
-          width: 104,
+          width: 94,
           child: _dramaCard(items[index], alt: alt[items[index].id] ?? 1),
         ),
       ),
@@ -1073,17 +1081,24 @@ extension _HomePageUi on _PhoneHomeScreenState {
 
   Widget _hero(List<Drama> pool) {
     if (pool.isEmpty) return const SizedBox.shrink();
-    final items = pool.take(5).toList();
-    return _HeroCarousel(
+    // 换一批：在池子里轮换 5 部窗口，池子不够 5 部时原样展示。
+    final start = pool.length <= 5 ? 0 : _heroOffset % pool.length;
+    final items = [
+      for (var i = 0; i < min(5, pool.length); i++)
+        pool[(start + i) % pool.length],
+    ];
+    return DiscoverBillboard(
       items: items,
+      label: '推荐',
+      startRank: 1,
       repository: repository,
+      active: true,
+      onOpen: (drama) => _openDrama(drama),
       onPlay: (drama) => _openDrama(drama, resume: true),
-      onFollow: (drama) async {
-        if (store.followingDrama(drama.id) == null) {
-          await saveUserChange(context, () => store.toggleFavorite(drama));
-        }
+      onRefresh: () {
+        if (pool.length <= 5) return;
+        _setState(() => _heroOffset = (_heroOffset + 5) % pool.length);
       },
-      isFollowing: (drama) => store.followingDrama(drama.id) != null,
     );
   }
 
@@ -1115,28 +1130,43 @@ extension _HomePageUi on _PhoneHomeScreenState {
           physics: const AlwaysScrollableScrollPhysics(),
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
               child: Row(
                 children: [
-                  Text(
-                    appName,
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w900,
-                      color: Theme.of(context).colorScheme.primary,
+                  Expanded(
+                    child: Text(
+                      appName,
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w900,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
                     ),
+                  ),
+                  FilledButton.icon(
+                    key: const ValueKey('phone-start-feed'),
+                    onPressed: _startFeed,
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                    ),
+                    icon: const Icon(Icons.smart_display_rounded, size: 18),
+                    label: const Text('刷剧'),
                   ),
                 ],
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
               child: InkWell(
                 borderRadius: BorderRadius.circular(24),
                 onTap: () => _setState(() => _selectTab(3)),
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 16,
-                    vertical: 12,
+                    vertical: 10,
                   ),
                   decoration: BoxDecoration(
                     color: Theme.of(
@@ -1179,24 +1209,10 @@ extension _HomePageUi on _PhoneHomeScreenState {
                 ),
               ),
             _hero(heroPool),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-              child: Row(
-                children: [
-                  const Spacer(),
-                  FilledButton.icon(
-                    key: const ValueKey('phone-start-feed'),
-                    onPressed: _startFeed,
-                    icon: const Icon(Icons.smart_display_rounded, size: 18),
-                    label: const Text('刷剧'),
-                  ),
-                ],
-              ),
-            ),
             if (history.isNotEmpty) ...[
               _sectionHeader('继续观看'),
               SizedBox(
-                height: 128,
+                height: 112,
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -1210,7 +1226,7 @@ extension _HomePageUi on _PhoneHomeScreenState {
                               .toDouble()
                         : 0.0;
                     return SizedBox(
-                      width: 168,
+                      width: 150,
                       child: InkWell(
                         onTap: () => _openDrama(entry.drama, resume: true),
                         child: Column(
@@ -1221,6 +1237,7 @@ extension _HomePageUi on _PhoneHomeScreenState {
                                 drama: entry.drama,
                                 repository: repository,
                                 radius: 10,
+                                showEpisodeBadge: false,
                               ),
                             ),
                             const SizedBox(height: 5),
@@ -1256,19 +1273,22 @@ extension _HomePageUi on _PhoneHomeScreenState {
               for (final drama in follows.take(5))
                 ListTile(
                   dense: true,
+                  contentPadding: const EdgeInsets.fromLTRB(16, 2, 16, 2),
                   leading: SizedBox(
-                    width: 40,
-                    height: 54,
+                    width: 54,
+                    height: 72,
                     child: DramaCover(
                       drama: drama,
                       repository: repository,
-                      radius: 6,
+                      radius: 8,
+                      showEpisodeBadge: false,
                     ),
                   ),
                   title: Text(
                     drama.title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 15),
                   ),
                   subtitle: Text(
                     '${SourceSite.byId(drama.source).name}'
@@ -1329,13 +1349,13 @@ extension _HomePageUi on _PhoneHomeScreenState {
               ),
             ],
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 20, 16, 28),
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
               child: OutlinedButton.icon(
                 onPressed: _addPinnedCategory,
                 icon: const Icon(Icons.add_rounded),
                 label: const Text('添加分类'),
                 style: OutlinedButton.styleFrom(
-                  minimumSize: const Size.fromHeight(52),
+                  minimumSize: const Size.fromHeight(44),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14),
                   ),
@@ -1380,7 +1400,7 @@ extension _HomePageUi on _PhoneHomeScreenState {
       boardId,
     );
     return Container(
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(12),
@@ -1436,7 +1456,7 @@ extension _HomePageUi on _PhoneHomeScreenState {
             InkWell(
               onTap: () => _openDrama(item.drama),
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 5),
+                padding: const EdgeInsets.symmetric(vertical: 3),
                 child: Row(
                   children: [
                     SizedBox(
@@ -1599,168 +1619,6 @@ extension _HomePageUi on _PhoneHomeScreenState {
     if (!mounted) return;
     _setState(() {});
     unawaited(_refreshSection(pin.key));
-  }
-}
-
-class _HeroCarousel extends StatefulWidget {
-  const _HeroCarousel({
-    required this.items,
-    required this.repository,
-    required this.onPlay,
-    required this.onFollow,
-    required this.isFollowing,
-  });
-  final List<Drama> items;
-  final AppRepository repository;
-  final ValueChanged<Drama> onPlay;
-  final Future<void> Function(Drama) onFollow;
-  final bool Function(Drama) isFollowing;
-
-  @override
-  State<_HeroCarousel> createState() => _HeroCarouselState();
-}
-
-class _HeroCarouselState extends State<_HeroCarousel> {
-  final _controller = PageController();
-  Timer? _timer;
-  int _page = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (!mounted || widget.items.length < 2 || !_controller.hasClients)
-        return;
-      final next = (_page + 1) % widget.items.length;
-      _controller.animateToPage(
-        next,
-        duration: const Duration(milliseconds: 450),
-        curve: Curves.easeOut,
-      );
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: [
-        SizedBox(
-          height: 190,
-          child: PageView.builder(
-            controller: _controller,
-            itemCount: widget.items.length,
-            onPageChanged: (page) => setState(() => _page = page),
-            itemBuilder: (_, index) {
-              final drama = widget.items[index];
-              return Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(16),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      DramaCover(
-                        drama: drama,
-                        repository: widget.repository,
-                        radius: 16,
-                      ),
-                      Positioned(
-                        left: 14,
-                        right: 14,
-                        bottom: 12,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              drama.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 18,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              '${SourceSite.byId(drama.source).name}'
-                              '${drama.episodes > 0 ? ' · 全 ${drama.episodes} 集' : ''}'
-                              '${drama.episodeBadge.isNotEmpty ? ' · ${drama.episodeBadge}' : ''}',
-                              style: const TextStyle(
-                                color: Colors.white70,
-                                fontSize: 12,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Row(
-                              children: [
-                                FilledButton.icon(
-                                  onPressed: () => widget.onPlay(drama),
-                                  icon: const Icon(
-                                    Icons.play_arrow_rounded,
-                                    size: 18,
-                                  ),
-                                  label: const Text('播放'),
-                                ),
-                                const SizedBox(width: 8),
-                                OutlinedButton.icon(
-                                  onPressed: () => widget.onFollow(drama),
-                                  icon: Icon(
-                                    widget.isFollowing(drama)
-                                        ? Icons.bookmark_rounded
-                                        : Icons.bookmark_add_outlined,
-                                    size: 18,
-                                  ),
-                                  label: Text(
-                                    widget.isFollowing(drama) ? '已追剧' : '追剧',
-                                  ),
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: Colors.white,
-                                    side: const BorderSide(
-                                      color: Colors.white70,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 8),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            for (var i = 0; i < widget.items.length; i++)
-              Container(
-                width: i == _page ? 16 : 6,
-                height: 6,
-                margin: const EdgeInsets.symmetric(horizontal: 3),
-                decoration: BoxDecoration(
-                  color: i == _page
-                      ? Theme.of(context).colorScheme.primary
-                      : Theme.of(context).colorScheme.outlineVariant,
-                  borderRadius: BorderRadius.circular(3),
-                ),
-              ),
-          ],
-        ),
-      ],
-    );
   }
 }
 
@@ -2190,7 +2048,12 @@ class _PhoneDramaCard extends StatelessWidget {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                DramaCover(drama: drama, repository: repository, radius: 10),
+                DramaCover(
+                  drama: drama,
+                  repository: repository,
+                  radius: 10,
+                  showEpisodeBadge: false,
+                ),
                 Positioned(
                   left: 5,
                   bottom: 5,
@@ -2261,6 +2124,10 @@ class _PhoneSearchPageState extends State<_PhoneSearchPage> {
   String _query = '';
   int _generation = 0;
 
+  /// 已选站源 id；null 表示全选（默认）。作用域切换时页面按 scope 重建，
+  /// store.sources 本身已按作用域过滤，隔离不变。
+  Set<String>? _selectedSources;
+
   @override
   void dispose() {
     _generation++;
@@ -2269,16 +2136,41 @@ class _PhoneSearchPageState extends State<_PhoneSearchPage> {
     super.dispose();
   }
 
+  List<SourceSite> get _searchSources {
+    final all = widget.store.sources;
+    final selected = _selectedSources;
+    if (selected == null) return all;
+    final picked = all.where((site) => selected.contains(site.id)).toList();
+    return picked.isEmpty ? all : picked;
+  }
+
   SourceGroup get _group => SourceGroup(
-    widget.store.sources.map((site) => site.id).join(','),
+    _searchSources.map((site) => site.id).join(','),
     '搜索',
-    widget.store.sources,
+    _searchSources,
   );
+
+  void _toggleSource(String id, bool selected) {
+    final all = widget.store.sources.map((site) => site.id).toSet();
+    final current = {...?_selectedSources ?? all};
+    if (selected) {
+      current.add(id);
+    } else {
+      if (current.length <= 1) return;
+      current.remove(id);
+    }
+    setState(
+      () => _selectedSources = current.length >= all.length ? null : current,
+    );
+    if (_query.isNotEmpty) unawaited(_search(_query));
+  }
 
   Future<void> _search(String query, {bool more = false}) async {
     final text = query.trim();
-    if (text.isEmpty || _loading || _loadingMore) return;
-    if (more && !_hasMore) return;
+    if (text.isEmpty) return;
+    // 新搜索可打断进行中的旧搜索（改站源后重搜），旧结果按 generation 丢弃；
+    // 加载更多仍要等当前页完成。
+    if (more && (_loading || _loadingMore || !_hasMore)) return;
     final generation = ++_generation;
     setState(() {
       _query = text;
@@ -2365,6 +2257,42 @@ class _PhoneSearchPageState extends State<_PhoneSearchPage> {
                   borderRadius: BorderRadius.circular(24),
                 ),
               ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Text(
+                  '站源 · 已选 ${_searchSources.length} 源',
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+                const Spacer(),
+                TextButton(
+                  onPressed: _selectedSources == null
+                      ? null
+                      : () {
+                          setState(() => _selectedSources = null);
+                          if (_query.isNotEmpty) {
+                            unawaited(_search(_query));
+                          }
+                        },
+                  child: const Text('全选'),
+                ),
+              ],
+            ),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final site in widget.store.sources)
+                  FilterChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(site.name),
+                    selected: _searchSources.any(
+                      (picked) => picked.id == site.id,
+                    ),
+                    onSelected: (selected) => _toggleSource(site.id, selected),
+                  ),
+              ],
             ),
             const SizedBox(height: 10),
             Row(
@@ -2571,6 +2499,176 @@ class _PhoneRankingsPageState extends State<_PhoneRankingsPage> {
     }
   }
 
+  Color _rankBadgeColor(int rank) => switch (rank) {
+    1 => const Color(0xFFF97316),
+    2 => const Color(0xFF14B8A6),
+    3 => const Color(0xFF3B82F6),
+    _ => Colors.black.withValues(alpha: .55),
+  };
+
+  Widget _rankMetaChip(String text) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF5EFE6),
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Text(
+        text,
+        style: const TextStyle(fontSize: 11, color: Color(0xFF6B5D4F)),
+      ),
+    );
+  }
+
+  /// 红果式榜单行：大竖版封面 + 左上角排名角标，右侧标题/指标/分类/简介/chip。
+  /// 只展示真字段，没有的指标不凑。
+  Widget _rankRow(BuildContext context, RankingItem item) {
+    final drama = item.drama;
+    final grey = Theme.of(context).colorScheme.onSurfaceVariant;
+    final categoryLine = <String>{
+      if (drama.category.trim().isNotEmpty) drama.category.trim(),
+      ...drama.tags.map((tag) => tag.trim()).where((tag) => tag.isNotEmpty),
+    }.take(4).join(' · ');
+    final description = drama.description
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final score = double.tryParse(drama.score.trim());
+    final chips = <String>[
+      if (score != null && score > 0) '评分${score.toStringAsFixed(1)}',
+      if (drama.views.trim().isNotEmpty && drama.views.trim() != '0')
+        drama.views.trim(),
+      if (drama.heat.trim().isNotEmpty &&
+          drama.heat.trim() != '0' &&
+          !item.metric.contains(drama.heat.trim()))
+        drama.heat.trim(),
+      SourceSite.byId(drama.source).name,
+      if (drama.episodeBadge.isNotEmpty)
+        drama.episodeBadge
+      else if (drama.episodes > 0)
+        '共${drama.episodes}集',
+    ];
+    return InkWell(
+      onTap: () => widget.onOpen(drama),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 80,
+            height: 120,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                DramaCover(
+                  drama: drama,
+                  repository: widget.repository,
+                  radius: 8,
+                  showEpisodeBadge: false,
+                ),
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  child: Container(
+                    constraints: const BoxConstraints(minWidth: 24),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _rankBadgeColor(item.rank),
+                      borderRadius: const BorderRadius.only(
+                        topLeft: Radius.circular(8),
+                        bottomRight: Radius.circular(8),
+                      ),
+                    ),
+                    child: Text(
+                      '${item.rank}',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: SizedBox(
+              height: 120,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          drama.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            height: 1.25,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      if (item.metric.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        const Icon(
+                          Icons.local_fire_department_rounded,
+                          size: 16,
+                          color: Color(0xFFF97316),
+                        ),
+                        const SizedBox(width: 2),
+                        Text(
+                          item.metric,
+                          maxLines: 1,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFFF97316),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (categoryLine.isNotEmpty) ...[
+                    const SizedBox(height: 5),
+                    Text(
+                      categoryLine,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12.5, color: grey),
+                    ),
+                  ],
+                  if (description.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      description,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12.5, color: grey),
+                    ),
+                  ],
+                  const Spacer(),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [for (final chip in chips) _rankMetaChip(chip)],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final boards = _boards;
@@ -2616,13 +2714,14 @@ class _PhoneRankingsPageState extends State<_PhoneRankingsPage> {
                 ),
               ],
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             Wrap(
-              spacing: 8,
-              runSpacing: 8,
+              spacing: 6,
+              runSpacing: 6,
               children: [
                 for (final source in sources)
                   ChoiceChip(
+                    visualDensity: VisualDensity.compact,
                     label: Text(SourceSite.byId(source).name),
                     selected: _source == source,
                     onSelected: (_) {
@@ -2639,13 +2738,14 @@ class _PhoneRankingsPageState extends State<_PhoneRankingsPage> {
                   ),
               ],
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 6),
             Wrap(
-              spacing: 8,
-              runSpacing: 8,
+              spacing: 6,
+              runSpacing: 6,
               children: [
                 for (final board in sourceBoards)
                   ChoiceChip(
+                    visualDensity: VisualDensity.compact,
                     label: Text(board.name),
                     selected: _boardId == board.id,
                     onSelected: (_) {
@@ -2662,6 +2762,10 @@ class _PhoneRankingsPageState extends State<_PhoneRankingsPage> {
               Align(
                 alignment: Alignment.centerLeft,
                 child: TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                  ),
                   onPressed: () async {
                     final scopeId = widget.store.sourceScope.id;
                     final pins = [...?widget.state.pinnedRankings[scopeId]];
@@ -2686,51 +2790,20 @@ class _PhoneRankingsPageState extends State<_PhoneRankingsPage> {
                 ),
               ),
             if (_status.isNotEmpty)
-              Text(_status, style: Theme.of(context).textTheme.bodySmall),
-            const SizedBox(height: 8),
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  _status,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            const SizedBox(height: 4),
             if (_loading && _items.isEmpty)
               const Center(child: CircularProgressIndicator()),
             for (final item in _items)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: SizedBox(
-                  width: 56,
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: 24,
-                        child: Text(
-                          '${item.rank}',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w900,
-                            color: Theme.of(context).colorScheme.primary,
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        child: AspectRatio(
-                          aspectRatio: 2 / 3,
-                          child: DramaCover(
-                            drama: item.drama,
-                            repository: widget.repository,
-                            radius: 6,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                title: Text(
-                  item.drama.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Text(
-                  '${SourceSite.byId(item.drama.source).name}'
-                  '${item.metric.isNotEmpty ? ' · ${item.metric}' : ''}',
-                ),
-                onTap: () => widget.onOpen(item.drama),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: _rankRow(context, item),
               ),
             if (_loadingMore)
               const Padding(
@@ -2826,20 +2899,22 @@ class _PhoneMinePage extends StatelessWidget {
                 ),
               for (final drama in follows.take(5))
                 ListTile(
-                  contentPadding: EdgeInsets.zero,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 2),
                   leading: SizedBox(
-                    width: 40,
-                    height: 54,
+                    width: 54,
+                    height: 72,
                     child: DramaCover(
                       drama: drama,
                       repository: repository,
-                      radius: 6,
+                      radius: 8,
+                      showEpisodeBadge: false,
                     ),
                   ),
                   title: Text(
                     drama.title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 15),
                   ),
                   subtitle: Text(
                     '${SourceSite.byId(drama.source).name}'
