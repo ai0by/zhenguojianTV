@@ -19,6 +19,7 @@ class _ModeRepository extends FixtureRepository {
     String sort = '',
     String searchMode = '',
     bool force = false,
+    bool television = false,
   }) async {
     searches.add('$source|$query|$page|$searchMode');
     return CatalogPage(const [

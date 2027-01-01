@@ -180,19 +180,20 @@ void main() {
       DuanjuApp(repository: FixtureRepository(), store: store),
     );
     await tester.pumpAndSettle();
+    // v8 五 bar 没有下载标签；首页也不出现被拒站源。
     expect(find.text('下载'), findsNothing);
     expect(find.text('黄豆'), findsNothing);
     expect(find.text('黄果 AI'), findsNothing);
-    // 0.8.39：顶栏站源胶囊固定显示「站源」，不再显示当前站源名（「红果」）。
-    // 被拒的站源仍然不出现，允许的红果由 store 的当前源保证。
-    expect(
-      find.descendant(
-        of: find.byKey(const ValueKey('source-switch')),
-        matching: find.text('站源'),
-      ),
-      findsOneWidget,
-    );
     expect(store.source, 'hongguo');
+    expect(store.canDownload, isFalse);
+    // 站源选择在筛选页：只列当前用户允许的站源，被拒源无 chip 可选。
+    await tester.tap(find.byKey(const ValueKey('bottom-nav-1')));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(FilterChip, '红果'), findsOneWidget);
+    expect(find.widgetWithText(FilterChip, '黄豆'), findsNothing);
+    expect(find.widgetWithText(FilterChip, '黄果 AI'), findsNothing);
+    expect(find.text('黄豆'), findsNothing);
+    expect(find.text('黄果 AI'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     store.dispose();
   });

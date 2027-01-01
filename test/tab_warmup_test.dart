@@ -1,3 +1,4 @@
+import 'package:duanju_app/app_bottom_navigation.dart';
 import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/main.dart';
 import 'package:flutter/material.dart';
@@ -9,7 +10,7 @@ import 'interface_fixtures.dart';
 import 'player_fixtures.dart';
 
 void main() {
-  testWidgets('首帧只构建落地页，其余标签页延迟预构建', (tester) async {
+  testWidgets('首帧只构建 v8 新首页，其余 tab 懒构建、点选即时切换', (tester) async {
     tester.view.physicalSize = const Size(420, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -26,8 +27,17 @@ void main() {
     );
     await tester.pump();
 
-    // 落地页（发现）在，其余页首帧不构建：不抢封面请求与解码。
-    expect(find.byKey(const ValueKey('catalog-refresh')), findsOneWidget);
+    // 落地是 v8 新首页（搜索框 + 刷剧按钮），选中首项「首页」；
+    // 旧发现页目录与追剧/最近观看标签页按设计不存在。
+    expect(find.text('搜索剧名、演员…'), findsOneWidget);
+    expect(find.byKey(const ValueKey('phone-start-feed')), findsOneWidget);
+    expect(
+      tester
+          .widget<AppBottomNavigation>(find.byType(AppBottomNavigation))
+          .selectedIndex,
+      0,
+    );
+    expect(find.byKey(const ValueKey('catalog-refresh')), findsNothing);
     expect(
       find.byKey(const ValueKey('saved-tab-follow'), skipOffstage: false),
       findsNothing,
@@ -36,29 +46,33 @@ void main() {
       find.byKey(const ValueKey('saved-tab-history'), skipOffstage: false),
       findsNothing,
     );
-
-    // 空闲预构建逐页完成后，追剧 / 最近观看已在树中待命，
-    // 首次点击不再等首帧构建。
-    //
-    // 预构建是「1 秒后起，每页一帧 + 400ms 间隔」的定时器链：定时器回调
-    // 里注册帧后回调，帧跑完才排下一个 400ms。单次 `pump(4s)` 只会把
-    // 第一页的帧跑完，后面的定时器还没到点，所以要分多拍推进时间。
-    for (var i = 0; i < 8; i++) {
-      await tester.pump(const Duration(milliseconds: 500));
-    }
-    await tester.pump();
+    // 其余 tab 首帧不构建：筛选页与我的页控件不在树中，
+    // 不抢首帧资源与请求。
+    expect(find.textContaining('查看结果', skipOffstage: false), findsNothing);
     expect(
-      find.byKey(const ValueKey('saved-tab-follow'), skipOffstage: false),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const ValueKey('saved-tab-history'), skipOffstage: false),
-      findsOneWidget,
+      find.byKey(const ValueKey('phone-mine-settings'), skipOffstage: false),
+      findsNothing,
     );
 
-    // 点过去直接显示已预构建的页面。
+    // 点过去才构建该页。
     await tester.tap(find.byKey(const ValueKey('bottom-nav-1')));
     await tester.pump();
-    expect(find.byKey(const ValueKey('saved-tab-follow')), findsOneWidget);
+    expect(find.textContaining('查看结果'), findsOneWidget);
+    expect(
+      tester
+          .widget<AppBottomNavigation>(find.byType(AppBottomNavigation))
+          .selectedIndex,
+      1,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('bottom-nav-4')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('phone-mine-settings')), findsOneWidget);
+    expect(
+      tester
+          .widget<AppBottomNavigation>(find.byType(AppBottomNavigation))
+          .selectedIndex,
+      4,
+    );
   });
 }

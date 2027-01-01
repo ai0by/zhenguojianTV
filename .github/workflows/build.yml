@@ -19,6 +19,10 @@ on:
         description: '构建完成后发布到 GitHub Release'
         type: boolean
         default: true
+      windows:
+        description: '构建 Windows 版'
+        type: boolean
+        default: true
       release_tag:
         description: '发布使用的标签（留空则用当前 ref）'
         type: string
@@ -353,7 +357,7 @@ jobs:
   # /releases/latest 归 Android 正式版，应用内更新通道不受影响。
   windows:
     needs: release
-    if: ${{ inputs.publish_release }}
+    if: ${{ inputs.publish_release && inputs.windows }}
     uses: ./.github/workflows/build-windows.yml
     with:
       all_sources: ${{ inputs.all_sources }}

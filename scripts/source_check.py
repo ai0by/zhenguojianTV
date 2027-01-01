@@ -9,7 +9,8 @@
 - 发布页结构化解析（不裸抓域名，避免广告/模板域名误报）：
   91/热浪回家的路 SSR 标签（最新/永久）、51 official 入口卡+apiBase、
   野果 official 最新/永久+弹窗国内地址、2048 site-settings 明文 JSON、
-  黄豆 hdaisp AES-GCM 清单解密、奶香香/桃花弹窗播放/图片域名替换、
+  黄豆 hdaisp AES-GCM 清单解密、黄果剧场发布页登记域名+线路标签、
+  奶香香/桃花弹窗播放/图片域名替换、
   macrep 最新公告日期、91麻豆7000入口。通用发布页只取 href 且滤广告，
   连续两轮出现才报。
 - 播放/封面 host 抽样：MacCMS 源抽最新条目详情的 playlist/封面域名，
@@ -72,7 +73,7 @@ PUBLISH_PAGES = {
     "naixx": "https://naixxzy.com/",
     "91md": "https://www.7000.me/",
     "51duanju": "https://51djweb.com/official/",
-    "huangguo": "https://huangguo-publish.com/",
+    "huangguo-video": "https://huangguo-publish.com/",
     "huangguoai": "https://hgai65.com/",
     "91dj": "https://91dj1.com/home-road/",
     "huangdou": "https://hdaisp.com/",
@@ -350,6 +351,47 @@ def parse_yeguo(text):
     return out
 
 
+def parse_huangguo_video(text):
+    """黄果剧场发布页 huangguo-publish.com：登记域名+线路标签（国内直连/国内备用/主站）。
+
+    条目由脚本渲染，原始文本里域名与标签相邻出现；扫 href 与裸域名，
+    在前后文窗口里找标签。发布页自身、邮箱、Telegram、/app 下载链不算线路。
+    TLD 不限（.world/.store/.fit/.video 不在 DOMAIN_RE 白名单里）。
+    """
+    labels = [("publish_domestic", "国内直连", ("国内直连",)),
+              ("publish_backup", "国内备用", ("国内备用", "备用线路", "备用")),
+              ("publish_main", "主站", ("主站", "海外"))]
+    found = {}  # host -> (kind, label, url)
+    for m in re.finditer(r"(?:href=[\"']\s*)?(https?://)?((?:[a-z0-9-]+\.)+[a-z]{2,})(/[^\s\"'<>]*)?",
+                         text, re.I):
+        host = m.group(2).lower()
+        if host in AD_HOSTS or host == "huangguo-publish.com" or host.endswith(AD_SUFFIX):
+            continue
+        if "huangguo" not in host:
+            continue
+        path = m.group(3) or ""
+        if path.startswith("/app"):
+            continue
+        # 标签取离域名最近的一处（原始窗口，不去标签以免偏移错位）；
+        # 同 host 多次出现保留标签距离最近的那次，避免相邻条目标签串扰。
+        lo = max(0, m.start() - 200)
+        window = text[lo:m.end() + 200]
+        center = m.start() - lo
+        kind, label, best = "publish_latest", "发布页登记", None
+        for k, lab, keys in labels:
+            for key in keys:
+                for km in re.finditer(re.escape(key), window):
+                    dist = abs(km.start() - center)
+                    if best is None or dist < best:
+                        kind, label, best = k, lab, dist
+        prev = found.get(host)
+        score = (-(best if best is not None else 9999), path in ("", "/"))
+        if prev is None or score > prev[0]:
+            found[host] = (score, kind, label)
+    return [entry("huangguo-video", kind, label, url=f"https://{host}/")
+            for host, (_s, kind, label) in sorted(found.items())]
+
+
 def parse_naixx(text):
     out, flat = [], clean_text(text)
     for kind, label, pat in [
@@ -454,6 +496,11 @@ def publish_structured():
         pages[name] = {"url": url, "status": status, "final": final,
                        "bytes": len(text), "error": err}
         if not text:
+            if name == "huangguo-video":
+                pages[name]["publish_parse"] = {
+                    "status": status, "error": err, "entries": 0, "hosts": [],
+                    "degraded": True,
+                    "note": f"发布页抓取失败 status={status} error={err}，本轮不判定登记域名增减"}
             continue
         if name in MACREP_SOURCES:
             macrep[name] = parse_macrep(name, text)
@@ -471,6 +518,17 @@ def publish_structured():
             ents, meta = parse_huangdou(text)
             entries += ents
             pages[name]["huangdou_decrypt"] = {k: v for k, v in meta.items()}
+        elif name == "huangguo-video":
+            # 发布页可能被 Cloudflare 403（服务器 IP）：抓取失败/解析为空只记
+            # 降级原因，不产出条目、更不据此判定登记域名消失。
+            ents = parse_huangguo_video(text) if status == 200 else []
+            entries += ents
+            pages[name]["publish_parse"] = {
+                "status": status, "error": err, "entries": len(ents),
+                "hosts": sorted(e["host"] for e in ents),
+                "degraded": not ents,
+                "note": None if ents else
+                        f"发布页抓取/解析失败 status={status} error={err}，本轮不判定登记域名增减"}
         elif name == "2048ai":
             pass  # 走 site-settings 接口，见下
         else:
@@ -1628,6 +1686,23 @@ def main():
             prev = {}
     first_run = not prev
 
+    # 发布页登记域名消失：仅当本轮发布页抓取成功且解析出条目才判定，
+    # 403/抓取失败保留上轮清单、不误报消失。新增走 structured 信号候选机制。
+    publish_hosts_cur = {}
+    for e in structured:
+        if e["kind"].startswith("publish_") and e["kind"] != "publish_image":
+            publish_hosts_cur.setdefault(e["source"], set()).add(e["host"])
+    prev_publish_hosts = {k: set(v) for k, v in (prev.get("publish_hosts") or {}).items()}
+    publish_removed = {}
+    publish_hosts_state = {k: sorted(v) for k, v in prev_publish_hosts.items()}
+    for name, hosts in publish_hosts_cur.items():
+        page = pages.get(name) or {}
+        if page.get("status") == 200 and hosts:
+            gone = sorted(prev_publish_hosts.get(name, set()) - hosts)
+            if gone:
+                publish_removed[name] = gone
+            publish_hosts_state[name] = sorted(hosts)
+
     def sig_key(s):
         return f"{s['source']}|{s['kind']}|{s.get('from') or ''}->{s.get('host') or ''}|{s.get('latest_date') or ''}"
 
@@ -1714,7 +1789,8 @@ def main():
         candidates = list(ex.map(validate_candidate, cand_list)) if cand_list else []
 
     changed = bool(not first_run and (new_anomalies or recovered or new_signals
-                                       or new_generic or new_media or revision_changed or health_changes))
+                                       or new_generic or new_media or revision_changed or health_changes
+                                       or publish_removed))
 
     # 每日地址列表：每源当前池首 + 候选新地址（全局编号、可点击）。
     # 池首若是反代模板（{url}）不可点击，另给 head_direct 首条直连。
@@ -1776,6 +1852,11 @@ def main():
         changes = []
         for c in cand_new_by_source.get(name, []):
             changes.append(f"新候选 {c['url']} 根{c.get('root_status')} 接口{(c.get('api') or {}).get('status')}")
+        for h in publish_removed.get(name, []):
+            changes.append(f"发布页登记消失 https://{h}/")
+        pp = (pages.get(name) or {}).get("publish_parse") or {}
+        if pp.get("degraded"):
+            changes.append(pp.get("note") or "发布页抓取失败")
         hc = health_change_by_source.get(name)
         if hc:
             changes.append(f"健康 {hc['from']}->{hc['to']}")
@@ -1826,6 +1907,7 @@ def main():
         "health_down": sorted(n for n, v in health.items() if v["status"] == "down"),
         "health_degraded": sorted(n for n, v in health.items() if v["status"] == "degraded"),
         "macrep": macrep, "publish_pages": pages,
+        "publish_removed": publish_removed,
         "new_publish_domains": new_generic,
         "candidates": candidates,
         "pool": pool,
@@ -1839,6 +1921,7 @@ def main():
             "redirects": redirects, "signal_keys": sorted({sig_key(s) for s in signals}),
             "macrep": macrep, "media_hosts": media,
             "generic_extra": generic_extra, "publish_pending": publish_pending,
+            "publish_hosts": publish_hosts_state,
             "health": health, "dead_old": dead_old,
             "checked_at": report["checked_at"],
         }, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -1851,6 +1934,7 @@ def main():
                       ("checked_at", "elapsed_secs", "pool_revision", "changed",
                        "anomalies_all", "anomalies_detail", "partial_failures",
                        "new_signals", "candidates", "pool", "address_list",
+                       "publish_removed", "publish_pages",
                        "health_all", "health_changes", "health_down",
                        "health_degraded", "dead_old", "detail_lines")},
                      ensure_ascii=False, indent=1))

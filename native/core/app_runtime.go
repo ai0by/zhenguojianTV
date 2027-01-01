@@ -136,6 +136,9 @@ type nativeInput struct {
 	// 不发起任何远程搜索请求。由 Dart 搜索框的「远程搜索 / 本地缓存」
 	// 选择传入，见 normalizeSearchMode。
 	SearchMode string `json:"searchMode"`
+	// Television（0.9.5）TV 模式标记：分片拼音搜索驻留首字母键 blob，
+	// 纯字母拼音词先查本地分片全量；手机模式不驻留、远程路径不变。
+	Television bool   `json:"television"`
 	Category   string `json:"category"`
 	// Sort 是 Dart CatalogSort 名（source/name/season/date/heat/
 	// views/score），空=默认。非法/站源不支持回落默认不报错，
@@ -795,7 +798,7 @@ func (engine *nativeEngine) remoteSearchFallback(input nativeInput, result nativ
 		!engine.shardLocalFirstEnabled(source) {
 		return result, err
 	}
-	local, ok := engine.localShardCatalog(source, input.Category, query, input.Sort, max(1, input.Page))
+	local, ok := engine.localShardCatalogTV(source, input.Category, query, input.Sort, max(1, input.Page), input.Television)
 	if !ok {
 		return result, err
 	}
@@ -856,8 +859,17 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 	// 搜索方式吃缓存；「远程搜索」方式下关键词搜索不走本地优先，直接在线
 	// 请求站源，远程失败再由 nativeCatalog 的 remoteSearchFallback 降级。
 	if !input.Force && isShardCacheSource(source) && engine.shardLocalFirstEnabled(source) {
+		// TV 拼音词远程接口不支持（wd=cs 基本 0 命中），先查本地分片
+		// 全量首字母键，命中直接返回；本地无命中再走原远程路径（英文
+		// 标题等），手机远程搜索路径不变。
+		if input.Television && query != "" && searchMode == searchModeRemote &&
+			isPinyinQueryWord(strings.ToLower(query)) {
+			if local, ok := engine.localShardCatalogTV(source, category, query, sort, page, true); ok && local.Total > 0 {
+				return local, nil
+			}
+		}
 		if query == "" || searchMode == searchModeLocal {
-			if local, ok := engine.localShardCatalog(source, category, query, sort, page); ok {
+			if local, ok := engine.localShardCatalogTV(source, category, query, sort, page, input.Television); ok {
 				if query == "" {
 					engine.maybeBackgroundRefreshCatalog(input)
 				} else if len(local.Items) == 0 {

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -57,8 +58,18 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   String _filter = 'all', _release = '', _operation = '';
   bool get _allowed =>
       widget.store.profileEpoch == _epoch && widget.store.canDownload;
+  bool get _phoneScopeOnly =>
+      defaultTargetPlatform == TargetPlatform.android &&
+      !AppLayout.peekTelevision(context);
+
+  List<DownloadJob> get _visibleJobs => _phoneScopeOnly
+      ? _jobs
+          .where((job) => widget.store.visibleInCurrentScope(job.drama.source))
+          .toList()
+      : _jobs;
+
   List<DownloadCollection> get _collections => downloadCollections(
-    _jobs,
+    _visibleJobs,
     query: _search.text,
     filter: _filter,
     release: _release,
@@ -544,7 +555,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
         if (value == 'refresh') {
           _refresh();
         } else {
-          _batch(value, _jobs);
+          _batch(value, _visibleJobs);
         }
       },
       itemBuilder: (_) => const [
@@ -810,7 +821,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                       ? null
                       : () => _batch(
                           entry.key,
-                          _jobs.where((job) => _selected.contains(job.id)),
+                          _visibleJobs.where((job) => _selected.contains(job.id)),
                         ),
                   child: Text(entry.value),
                 ),
@@ -818,7 +829,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                 FilledButton(
                   onPressed: () => _batch(
                     _retryCommand!,
-                    _jobs.where((job) => _selected.contains(job.id)),
+                    _visibleJobs.where((job) => _selected.contains(job.id)),
                   ),
                   child: const Text('重试失败项'),
                 ),
@@ -916,12 +927,12 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
               ],
             ),
           ),
-        if (_error != null && _jobs.isNotEmpty)
+        if (_error != null && _visibleJobs.isNotEmpty)
           Padding(padding: const EdgeInsets.all(12), child: Text(_error!)),
         Expanded(
           child: _loading
               ? const LoadingHint(message: '正在读取下载记录…')
-              : _error != null && _jobs.isEmpty
+              : _error != null && _visibleJobs.isEmpty
               ? StatusPanel(
                   title: '无法读取下载记录',
                   message: _error!,
@@ -929,7 +940,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                 )
               : rows.isEmpty
               ? StatusPanel(
-                  title: _jobs.isEmpty ? '还没有下载任务' : '暂无符合条件的任务',
+                  title: _visibleJobs.isEmpty ? '还没有下载任务' : '暂无符合条件的任务',
                   message: '在剧集详情选择下载，或调整筛选查看已保留的视频。',
                   icon: Icons.download_outlined,
                 )

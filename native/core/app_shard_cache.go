@@ -192,6 +192,12 @@ func shardPageResult(view *shardView, indices []int32, page int, localSearch boo
 //   - 搜索走独立流式扫描（未驻留时只读 .idx.json.gz，不顶掉浏览缓存），
 //     本地有分片数据时以本地为准，搜不到就返回空、不回落在线拖慢多源搜索。
 func (engine *nativeEngine) localShardCatalog(source, category, query, sortName string, page int) (nativeCatalogResult, bool) {
+	return engine.localShardCatalogTV(source, category, query, sortName, page, false)
+}
+
+// localShardCatalogTV television=true 时拼音搜索驻留首字母键 blob；
+// 手机模式不驻留，拼音词逐条现算匹配。
+func (engine *nativeEngine) localShardCatalogTV(source, category, query, sortName string, page int, television bool) (nativeCatalogResult, bool) {
 	source = canonicalProviderSource(source)
 	engine.mu.Lock()
 	categories := append([]nativeCategory{}, engine.categoryOptions[source]...)
@@ -205,7 +211,7 @@ func (engine *nativeEngine) localShardCatalog(source, category, query, sortName 
 	}
 	words := strings.Fields(strings.ToLower(query))
 	if len(words) > 0 {
-		return engine.localShardSearch(source, categoryName, year, cutoff, isend, words, sortName, page, overlayItems)
+		return engine.localShardSearch(source, categoryName, year, cutoff, isend, words, sortName, page, overlayItems, television)
 	}
 	cache := engine.shardIndexFor(source)
 	var entries []shardLight
@@ -347,9 +353,11 @@ func (engine *nativeEngine) shardCatalogOrdered(view *shardView, cache *shardInd
 }
 
 // localShardSearch 搜索匹配标题/分类/标签（简介已剥离不驻留，在线搜索仍可
-// 命中简介）。索引已驻留时直接扫内存；未驻留时流式扫磁盘索引文件，不
-// 安装 shardCache（多源轮流搜索不互相顶掉浏览缓存）。
-func (engine *nativeEngine) localShardSearch(source, categoryName string, year int, cutoff string, isend int, words []string, sortName string, page int, overlayItems []nativeDrama) (nativeCatalogResult, bool) {
+// 命中简介）；纯字母词额外匹配标题首字母拼音键（cs 命中「重生」，全拼
+// 不做）。索引已驻留时直接扫内存，TV 模式拼音键打包 blob 驻留、手机
+// 模式逐条现算不驻留；未驻留时流式扫磁盘索引文件，不安装 shardCache
+// （多源轮流搜索不互相顶掉浏览缓存）。
+func (engine *nativeEngine) localShardSearch(source, categoryName string, year int, cutoff string, isend int, words []string, sortName string, page int, overlayItems []nativeDrama, television bool) (nativeCatalogResult, bool) {
 	cache := engine.residentShardIndex(source)
 	overlay := make([]shardLight, 0, len(overlayItems))
 	overlayIDs := make(map[string]bool, len(overlayItems))
@@ -363,12 +371,27 @@ func (engine *nativeEngine) localShardSearch(source, categoryName string, year i
 	if cache == nil && len(overlay) == 0 && len(engine.shardIndexFiles(source)) == 0 {
 		return nativeCatalogResult{}, false
 	}
-	matches := make([]shardLight, 0, 64)
-	consider := func(light shardLight) {
+	pinyinWords := false
+	for _, word := range words {
+		if isPinyinQueryWord(word) {
+			pinyinWords = true
+			break
+		}
+	}
+	if television && pinyinWords && cache != nil {
+		engine.ensurePinyinKeys(cache)
+	}
+	type shardMatch struct {
+		light *shardLight
+		tier  int
+		seq   int32
+	}
+	matches := make([]shardMatch, 0, 64)
+	consider := func(light *shardLight, pinyinKey []byte) {
 		if light.ID == "" {
 			return
 		}
-		if categoryName != "" && !shardLightInCategory(&light, categoryName) {
+		if categoryName != "" && !shardLightInCategory(light, categoryName) {
 			return
 		}
 		if year > 0 && !strings.HasPrefix(light.OnlineDate, strconv.Itoa(year)) {
@@ -383,55 +406,159 @@ func (engine *nativeEngine) localShardSearch(source, categoryName string, year i
 		if isend == 0 && light.ReleaseStatus == "finished" {
 			return
 		}
-		text := strings.ToLower(light.Title + " " + light.Category + " " +
-			strings.ReplaceAll(light.Tags, "\x1f", " "))
+		tier := 0
 		for _, word := range words {
-			if !strings.Contains(text, word) {
-				return
+			if isPinyinQueryWord(word) {
+				if pinyinKey == nil {
+					pinyinKey = pinyinInitialKey(light.Title)
+				}
+				if matched := matchPinyinKey(pinyinKey, word); matched != 0 {
+					if matched > tier {
+						tier = matched
+					}
+					continue
+				}
 			}
+			if containsFoldWord(light.Title, word) ||
+				containsFoldWord(light.Category, word) ||
+				containsFoldWord(light.Tags, word) {
+				continue
+			}
+			return
 		}
-		matches = append(matches, light)
+		matches = append(matches, shardMatch{light: light, tier: tier, seq: int32(len(matches))})
 	}
-	for _, light := range overlay {
-		consider(light)
+	for index := range overlay {
+		consider(&overlay[index], nil)
 	}
 	if cache != nil {
 		for index := range cache.entries {
-			light := cache.entries[index]
+			light := &cache.entries[index]
 			if overlayIDs[light.ID] {
 				continue
 			}
-			consider(light)
+			consider(light, cache.pinyinKeyAt(index))
 		}
 	} else {
 		engine.streamShardIndex(source, func(light shardLight) {
 			if overlayIDs[light.ID] {
 				return
 			}
-			consider(light)
+			copied := light
+			consider(&copied, nil)
 		})
 	}
 	key := shardSortKey(sortName)
-	if len(matches) > 1 {
-		sort.SliceStable(matches, func(i, j int) bool {
-			return shardSortLess(matches[i], matches[j], key)
-		})
+	lessMatch := func(left, right shardMatch) bool {
+		if left.tier != right.tier {
+			return left.tier < right.tier
+		}
+		if shardSortLess(*left.light, *right.light, key) {
+			return true
+		}
+		if shardSortLess(*right.light, *left.light, key) {
+			return false
+		}
+		return left.seq < right.seq
 	}
 	const pageSize = 60
 	page = max(1, page)
 	start := shardPageStart(page, pageSize)
+	total := len(matches)
 	result := nativeCatalogResult{
-		Items: []nativeDrama{}, Total: len(matches), Page: page,
+		Items: []nativeDrama{}, Total: total, Page: page,
 		LocalSearch: true, Fresh: true,
 	}
-	if start >= int64(len(matches)) {
+	if start >= int64(total) {
 		return result, true
 	}
-	end := min(int(start)+pageSize, len(matches))
-	result.Items = make([]nativeDrama, 0, end-int(start))
-	for _, light := range matches[int(start):end] {
-		result.Items = append(result.Items, light.drama(source))
+	end := min(int(start)+pageSize, total)
+	// 大命中集（如 cs 命中数万）只取当前页所需的前 end 条做堆选择，
+	// 避免整表排序；total 仍为全量命中数。
+	if end < total {
+		heap := make([]shardMatch, 0, end)
+		for _, match := range matches {
+			if len(heap) < end {
+				heap = append(heap, match)
+				for child := len(heap) - 1; child > 0; {
+					parent := (child - 1) / 2
+					if !lessMatch(heap[parent], heap[child]) {
+						break
+					}
+					heap[parent], heap[child] = heap[child], heap[parent]
+					child = parent
+				}
+				continue
+			}
+			if !lessMatch(match, heap[0]) {
+				continue
+			}
+			heap[0] = match
+			for parent := 0; ; {
+				child := parent*2 + 1
+				if child >= len(heap) {
+					break
+				}
+				if child+1 < len(heap) && lessMatch(heap[child], heap[child+1]) {
+					child++
+				}
+				if !lessMatch(heap[parent], heap[child]) {
+					break
+				}
+				heap[parent], heap[child] = heap[child], heap[parent]
+				parent = child
+			}
+		}
+		matches = heap
 	}
-	result.HasMore = end < len(matches)
+	if len(matches) > 1 {
+		sort.Slice(matches, func(i, j int) bool {
+			return lessMatch(matches[i], matches[j])
+		})
+	}
+	result.Items = make([]nativeDrama, 0, end-int(start))
+	for _, match := range matches[int(start):end] {
+		result.Items = append(result.Items, match.light.drama(source))
+	}
+	result.HasMore = end < total
 	return result, true
+}
+
+// containsFoldWord 大小写不敏感子串匹配（word 已小写）：ASCII 字母折叠
+// 比较，中文按字节精确匹配，不分配小写副本（全量扫描 27 万条时原实现
+// 每条拼 text+ToLower 是搜索耗时大头）。
+func containsFoldWord(text, word string) bool {
+	if word == "" {
+		return true
+	}
+	if len(word) > len(text) {
+		return false
+	}
+	ascii := true
+	for index := 0; index < len(word); index++ {
+		if word[index] >= 0x80 {
+			ascii = false
+			break
+		}
+	}
+	if !ascii {
+		return strings.Contains(text, word)
+	}
+	for start := 0; start+len(word) <= len(text); start++ {
+		matched := true
+		for index := 0; index < len(word); index++ {
+			char := text[start+index]
+			if char >= 'A' && char <= 'Z' {
+				char += 'a' - 'A'
+			}
+			if char != word[index] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
 }

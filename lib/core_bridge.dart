@@ -379,6 +379,7 @@ abstract class AppRepository {
     String sort = '',
     String searchMode = '',
     bool force = false,
+    bool television = false,
   }) => catalog(
     source,
     page: page,
@@ -1261,6 +1262,7 @@ class NativeRepository extends AppRepository {
     String sort = '',
     String searchMode = '',
     bool force = false,
+    bool television = false,
   }) async => CatalogPage.fromJson(
     await _read('catalog-$source', {
       'action': 'catalog',
@@ -1271,6 +1273,7 @@ class NativeRepository extends AppRepository {
       'sort': sort,
       'force': force,
       if (searchMode.isNotEmpty) 'searchMode': searchMode,
+      if (television) 'television': true,
     }),
   );
   @override

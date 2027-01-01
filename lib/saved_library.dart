@@ -112,7 +112,7 @@ class _SavedLibraryState extends State<SavedLibrary> {
     final accepted = await showTvConfirmDialog(
       context,
       title: '删除「${folder.name}」？',
-      message: '夹内剧集会移回默认收藏夹，不会取消收藏。',
+      message: '夹内剧集会移回追剧，并开始查新集，不会取消收藏。',
       confirmLabel: '删除',
     );
     if (!accepted || !mounted || epoch != widget.store.profileEpoch) {
@@ -472,11 +472,13 @@ class FavoriteFolderScreen extends StatefulWidget {
     required this.onOpen,
     required this.onContinue,
     this.onDownload,
+    this.scopeOnly = false,
   });
 
   final AppRepository repository;
   final LocalStore store;
   final String? folderId;
+  final bool scopeOnly;
   final ValueChanged<Drama> onOpen;
   final ValueChanged<Drama> onContinue;
   final ValueChanged<Drama>? onDownload;
@@ -647,7 +649,12 @@ class _FavoriteFolderScreenState extends State<FavoriteFolderScreen> {
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: widget.store,
     builder: (context, _) {
-      final scope = widget.store.favoritesInFolder(widget.folderId);
+      final scope = widget.store
+          .favoritesInFolder(widget.folderId)
+          .where((drama) =>
+              !widget.scopeOnly ||
+              widget.store.visibleInCurrentScope(drama.source))
+          .toList();
       final sourceCounts = <String, int>{};
       for (final drama in scope) {
         sourceCounts[drama.source] = (sourceCounts[drama.source] ?? 0) + 1;

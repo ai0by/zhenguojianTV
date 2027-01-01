@@ -116,10 +116,17 @@ class DramaCover extends StatelessWidget {
     required this.drama,
     required this.repository,
     this.radius = 14,
+    this.showEpisodeBadge = true,
+    this.showVipBadge = true,
   });
   final Drama drama;
   final AppRepository repository;
   final double radius;
+
+  /// 封面左下「共 N 集」角标。手机端卡片封面外已有集数文字行，
+  /// 再压角标会和站源 chip 打架，传 false 只留封面本身。
+  final bool showEpisodeBadge;
+  final bool showVipBadge;
   static const imagesDisabled = bool.fromEnvironment('DISABLE_REMOTE_IMAGES');
 
   @override
@@ -173,7 +180,7 @@ class DramaCover extends StatelessWidget {
               ),
             ),
           ),
-          if (drama.episodes > 0)
+          if (showEpisodeBadge && drama.episodes > 0)
             Positioned(
               left: 9,
               bottom: 9,
@@ -182,7 +189,7 @@ class DramaCover extends StatelessWidget {
                 style: const TextStyle(color: Colors.white, fontSize: 12),
               ),
             ),
-          if (drama.vip)
+          if (showVipBadge && drama.vip)
             Positioned(
               left: 8,
               top: 8,

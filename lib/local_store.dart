@@ -335,6 +335,72 @@ class LocalStore extends ChangeNotifier {
       .toList()
       .reversed
       .toList();
+
+  /// 手机版作用域隔离的统一判定（0.10.0）：权限放行且与当前作用域同侧。
+  bool visibleInCurrentScope(String source) =>
+      allowsSource(source) &&
+      SourceSite.isBlackhole(source) ==
+          (sourceScope == SourceScope.blackhole);
+
+  List<WatchEntry> get historyInScope => history
+      .where((entry) => visibleInCurrentScope(entry.drama.source))
+      .toList();
+
+  List<Drama> get favoritesInScope => favorites
+      .where((drama) => visibleInCurrentScope(drama.source))
+      .toList();
+
+  /// 追剧 = 默认收藏夹（0.10.0 语义定死），且只列当前作用域。
+  List<Drama> get followDramas => favoritesInScope
+      .where(
+          (drama) => favoriteFolderId(drama.id) == FavoriteFolder.defaultId)
+      .toList();
+
+  /// 收藏 = 自定义命名夹，只存档不查更新，只列当前作用域。
+  List<Drama> get collectionDramas => favoritesInScope
+      .where(
+          (drama) => favoriteFolderId(drama.id) != FavoriteFolder.defaultId)
+      .toList();
+
+  FollowState? followingDrama(String id) =>
+      favoriteFolderId(id) == FavoriteFolder.defaultId ? following(id) : null;
+
+  int favoriteFolderCountInScope(String folderId) => favoritesInScope
+      .where((drama) => favoriteFolderId(drama.id) == folderId)
+      .length;
+
+  /// 手机首页落盘状态（快照 / 固定分类 / 固定榜单），按用户档隔离。
+  String get phoneHomeState =>
+      locked ? '' : _string(_key('phoneHomeV8')) ?? '';
+
+  Future<void> setPhoneHomeState(String value) =>
+      _setting(_key('phoneHomeV8'), value);
+
+  /// 追剧查更新回写：只认默认夹，合并最新集数并观察新集。
+  Future<void> observeFollow(Drama drama) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (epoch != _epoch ||
+          !_favorites.containsKey(drama.id) ||
+          favoriteFolderId(drama.id) != FavoriteFolder.defaultId) {
+        return;
+      }
+      final current = _favorites[drama.id]!.merge(drama);
+      final entries = Map.of(_favorites)..[drama.id] = current;
+      final states = Map.of(_followStates);
+      states[drama.id] = (states[drama.id] ??
+              FollowState.initial(current, _history[drama.id]))
+          .observe(current);
+      await _commit({
+        _key('favorites'): jsonEncode(
+          entries.values.map((entry) => entry.toJson()).toList(),
+        ),
+        _key('followStates'): _encodeFollowStates(states),
+      });
+      _loadLibrary();
+      _notify();
+    });
+  }
   List<FavoriteFolder> get favoriteFolders => [
     FavoriteFolder.defaultFolder,
     ..._favoriteFolders,
@@ -509,10 +575,18 @@ class LocalStore extends ChangeNotifier {
     jsonEncode(value.map((name) => name.trim()).where((n) => n.isNotEmpty).toSet().toList()),
   );
 
+  String get _recentSearchesKey => _key('recentSearches.${sourceScope.id}');
+
   List<String> get recentSearches {
     if (locked) return const [];
     try {
-      return (jsonDecode(_string(_key('recentSearches')) ?? '[]') as List)
+      final scoped = _string(_recentSearchesKey);
+      // 老存档的合并历史只归普通作用域，黑洞不继承，避免串话。
+      final raw = scoped ??
+          (sourceScope == SourceScope.normal
+              ? _string(_key('recentSearches'))
+              : null);
+      return (jsonDecode(raw ?? '[]') as List)
           .whereType<String>()
           .take(20)
           .toList();
@@ -590,12 +664,12 @@ class LocalStore extends ChangeNotifier {
           (entry) => normalizedSearchText(entry) != normalizedSearchText(query),
         ),
       ].take(20).toList();
-      await _commit({_key('recentSearches'): jsonEncode(entries)});
+      await _commit({_recentSearchesKey: jsonEncode(entries)});
       _notify();
     });
   }
 
-  Future<void> clearRecentSearches() => _setting(_key('recentSearches'), '[]');
+  Future<void> clearRecentSearches() => _setting(_recentSearchesKey, '[]');
 
   /// 搜索方式（0.9.5）：'remote' 远程优先（分片大站源远程失败时降级本地
   /// 分片索引并提示），'local' 仅搜索本地缓存、不联网。默认远程。

@@ -82,9 +82,17 @@ var (
 	// 的首页字节数完全一致 169464），是同一后端的不同入口。国内网络对
 	// huangguo.video / huangguoai.world 是 TLS 阶段 RST，多一条 .fit 就多一次
 	// 命中机会；顺序放在两条官方线路之后，不影响原来的快路径。
+	// 2027-01-01：发布页新增登记 huangguoai.store（国内备用），证书同族备用
+	// huangguoai01.space（301 跳 .world）与 en.huangguoai.world 用户大陆实测
+	// 可打开，服务器验证播放页/master.m3u8/子列表/key 均 200 且路径一致；
+	// 大陆线在前，huangguo.video/.fit 尾部兜底。huangguo01.online 根路径
+	// 404 非站点入口，未入池。
 	huangguoVideoBaseMirrors = []string{
-		"https://huangguo.video",
 		"https://huangguoai.world",
+		"https://huangguoai.store",
+		"https://huangguoai01.space",
+		"https://en.huangguoai.world",
+		"https://huangguo.video",
 		"https://huangguoai.fit",
 	}
 
@@ -231,7 +239,7 @@ func canonicalProviderSource(source string) string {
 	switch trimmed {
 	case "huangguo", "huangguoai", "huangguoai.com":
 		return sourceHuangguoAI
-	case "huangguo-video", "huangguo.video", "huangguoai.world", "www.huangguoai.world", "huangguoai.fit":
+	case "huangguo-video", "huangguo.video", "huangguoai.world", "www.huangguoai.world", "en.huangguoai.world", "huangguoai.store", "www.huangguoai.store", "huangguoai01.space", "huangguoai.fit":
 		return sourceHuangguoVideo
 	case "huangdou":
 		return sourceHuangdou
@@ -673,7 +681,7 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 			timeout := providerTimeout
 			if len(candidates) > 1 {
 				timeout = 5 * time.Second
-			} else if parsed, parseErr := url.Parse(candidate); parseErr == nil && strings.HasSuffix(strings.ToLower(parsed.Hostname()), "huangguoai.fit") {
+			} else if parsed, parseErr := url.Parse(candidate); parseErr == nil && huangguoVideoMirrorHost(parsed.Hostname()) {
 				// 黄果剧场（Cloudflare）详情页直连常需 15~25 秒，默认 12 秒会误判超时。
 				timeout = 30 * time.Second
 			} else if providerSourceForURL(rawURL) == sourceDuanju51 {

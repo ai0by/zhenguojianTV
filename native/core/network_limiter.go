@@ -386,7 +386,7 @@ func (d *Downloader) doPreparedCatalogRequest(request *http.Request, timeout tim
 		timeout = 8 * time.Second
 		// 黄果剧场（huangguoai.fit / huangguoai.world）经 Cloudflare，直连响应
 		// 常需 10~25 秒；按后台 8 秒上限会稳定误判超时，这里单独放宽。
-		if host := strings.ToLower(request.URL.Hostname()); strings.HasSuffix(host, "huangguoai.fit") || strings.HasSuffix(host, "huangguoai.world") {
+		if huangguoVideoMirrorHost(request.URL.Hostname()) {
 			timeout = 25 * time.Second
 		}
 	}
