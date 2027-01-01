@@ -83,36 +83,5 @@ void main() {
       expect(store.followingDrama(normal.id), isNotNull);
     },
     skip: !allSourcesEnabled,
-  );
-
-  test('only minor-related categories are blocked on phone home', () {
-    // 题材关键字过滤已移除，只剩未成年人相关硬性拦截。
-    expect(phoneMinorBlocked('探花'), isFalse);
-    expect(phoneMinorBlocked('乱伦'), isFalse);
-    expect(phoneMinorBlocked('都市'), isFalse);
-    expect(phoneMinorBlocked('萝莉'), isTrue);
-    expect(phoneMinorBlocked('校园爱情'), isTrue);
-    expect(
-      phoneDramaAllowed(
-        const Drama(
-          id: 'taohua:1',
-          source: 'taohua',
-          title: 'x',
-          category: '学生',
-        ),
-      ),
-      isFalse,
-    );
-    expect(
-      phoneDramaAllowed(
-        const Drama(
-          id: 'taohua:2',
-          source: 'taohua',
-          title: 'x',
-          category: '探花',
-        ),
-      ),
-      isTrue,
-    );
-  });
+  ););
 }

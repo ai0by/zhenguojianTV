@@ -29,16 +29,6 @@ import 'widgets.dart';
 /// 手机版首页重设计（0.10.0）：五 bar 外壳 + 首页落盘快照 + 大类聚合。
 /// 只在手机端启用；TV / Windows 继续走 HomeScreen 原有路径。
 
-/// 仅保留未成年人相关的硬性拦截：分类名 / 剧分类 / 标签命中即不展示。
-/// 原题材关键字（乱伦 / 探花 / 偷拍 / 流出 / 黑料 / 换脸 / 非自愿 / 强奸 /
-/// 迷奸）与 `phoneExcludedText` 已全部移除（2027-01-01 用户要求）。
-const _minorGuardWords = ['萝莉', '未成年', '幼女', '学生', '校园爱情'];
-
-bool phoneMinorBlocked(String text) =>
-    _minorGuardWords.any((word) => text.contains(word));
-
-bool phoneDramaAllowed(Drama drama) =>
-    !phoneMinorBlocked(drama.category) && !drama.tags.any(phoneMinorBlocked);
 
 class _SourceSlice {
   const _SourceSlice(this.source, [this.keywords = const []]);
@@ -569,7 +559,6 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
           updatedAt: DateTime.now(),
           items: page.items
               .where((item) => store.visibleInCurrentScope(item.drama.source))
-              .where((item) => phoneDramaAllowed(item.drama))
               .toList(),
         );
         await _state.save();
@@ -612,7 +601,6 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
     for (final keyword in slice.keywords) {
       for (final category in menu) {
         if (category.id.isEmpty || category.id.startsWith('local:')) continue;
-        if (phoneMinorBlocked(category.name)) continue;
         if (category.name.contains(keyword)) return category.id;
       }
     }
@@ -656,7 +644,6 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
             final items =
                 page.items
                     .where((drama) => drama.source == slice.source)
-                    .where(phoneDramaAllowed)
                     .toList()
                   ..shuffle(_random);
             perSource[slice.source] = items.take(6).toList();
@@ -1742,7 +1729,6 @@ extension _HomePageUi on _PhoneHomeScreenState {
     if (!mounted) return;
     final categories = menu
         .where((category) => category.id.isNotEmpty)
-        .where((category) => !phoneMinorBlocked(category.name))
         .toList();
     if (categories.isEmpty) {
       ScaffoldMessenger.of(
@@ -1880,7 +1866,6 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
     setState(() {
       _categories = _browser
           .categories(_group)
-          .where((category) => !phoneMinorBlocked(category.name))
           .toList();
       _categoriesLoading = false;
     });
@@ -1961,7 +1946,6 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
     return sortCatalog(
       items
           .where((drama) => store.visibleInCurrentScope(drama.source))
-          .where(phoneDramaAllowed),
       view,
       remoteSorted: remoteCatalogSortParam(capabilities, _draftSort).isNotEmpty,
     );
@@ -2429,7 +2413,6 @@ class _PhoneSearchPageState extends State<_PhoneSearchPage> {
 
   List<Drama> _visible(List<Drama> items) => items
       .where((drama) => widget.store.visibleInCurrentScope(drama.source))
-      .where(phoneDramaAllowed)
       .toList();
 
   @override
@@ -2683,7 +2666,6 @@ class _PhoneRankingsPageState extends State<_PhoneRankingsPage> {
           .where(
             (item) => widget.store.visibleInCurrentScope(item.drama.source),
           )
-          .where((item) => phoneDramaAllowed(item.drama))
           .toList();
       setState(() {
         _items = more ? [..._items, ...visibleItems] : visibleItems;
