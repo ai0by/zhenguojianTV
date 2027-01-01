@@ -111,7 +111,10 @@ class LocalSnapshot {
 
   void _validate(Map<String, Object> values) {
     for (final entry in values.entries) {
-      final boolean = _booleanKeys.contains(entry.key.split('.').last);
+      final bare = entry.key.startsWith('profile.')
+          ? entry.key.split('.').skip(2).join('.')
+          : entry.key;
+      final boolean = _booleanKeys.contains(bare);
       if (!owns(entry.key) ||
           (boolean ? entry.value is! bool : entry.value is! String)) {
         throw const FormatException('本地配置字段无效');
