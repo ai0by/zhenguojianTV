@@ -408,6 +408,7 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
   String _pullStatus = '';
   final _random = Random();
   final _menuCache = <String, List<CatalogCategory>>{};
+  final _menuInFlight = <String, Future<List<CatalogCategory>>>{};
   List<String> _homeRankBoards = const [];
   bool _followChecking = false;
   final _timers = <Timer>{};
@@ -462,6 +463,8 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
       _lastScope = scope;
       _generation++;
       _homeRankBoards = const [];
+      _refreshProgress.clear();
+      _pullStatus = '';
       setState(() {
         _visitedTabs
           ..clear()
@@ -516,10 +519,11 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
     final missing = _sectionIds
         .where((id) => _state.section(scope, id).items.isEmpty)
         .toList();
-    for (final id in missing) {
-      if (!mounted || generation != _generation) return;
-      await _refreshSection(id, generation: generation);
-    }
+    await Future.wait([
+      for (final id in missing)
+      _refreshSection(id, generation: generation, force: false),
+    ]);
+    if (!mounted || generation != _generation) return;
     await _ensureHomeRankings(generation);
   }
 
@@ -596,16 +600,22 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
     return future;
   }
 
-  Future<List<CatalogCategory>> _menu(String source) async {
+  Future<List<CatalogCategory>> _menu(String source) {
     final cached = _menuCache[source];
-    if (cached != null) return cached;
-    try {
-      final menu = await repository.categories(source);
-      _menuCache[source] = menu;
-      return menu;
-    } catch (_) {
-      return const [];
-    }
+    if (cached != null) return Future.value(cached);
+    return _menuInFlight[source] ??= () async {
+      try {
+        final menu = await repository
+            .categories(source)
+            .timeout(const Duration(seconds: 8));
+        _menuCache[source] = menu;
+        return menu;
+      } catch (_) {
+        return const <CatalogCategory>[];
+      } finally {
+        _menuInFlight.remove(source);
+      }
+    }();
   }
 
   Future<String?> _resolveCategory(_SourceSlice slice) async {
@@ -625,6 +635,7 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
   _sampleSlices(
     List<_SourceSlice> slices, {
     required int generation,
+    bool force = true,
     void Function(int done, int total)? onProgress,
   }) async {
     final visible = store.sources.map((site) => site.id).toSet();
@@ -634,21 +645,25 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
     final perSource = <String, List<Drama>>{};
     var failures = 0;
     var done = 0;
-    final serial = active.any((slice) => _shardSources.contains(slice.source));
-    var index = 0;
-    Future<void> worker() async {
-      while (index < active.length) {
-        final slice = active[index++];
+    final shardSlices = active
+        .where((slice) => _shardSources.contains(slice.source))
+        .toList();
+    final otherSlices = active
+        .where((slice) => !_shardSources.contains(slice.source))
+        .toList();
+    Future<void> worker(List<_SourceSlice> queue, int Function() next) async {
+      while (true) {
+        final index = next();
+        if (index >= queue.length) return;
+        final slice = queue[index];
         try {
           final category = await _resolveCategory(slice);
           if (category == null) {
             failures++;
           } else {
-            final page = await repository.catalog(
-              slice.source,
-              category: category,
-              force: true,
-            );
+            final page = await repository
+                .catalog(slice.source, category: category, force: force)
+                .timeout(const Duration(seconds: 10));
             if (generation != _generation) return;
             final items =
                 page.items
@@ -667,8 +682,13 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
       }
     }
 
-    final workers = serial ? 1 : min(2, max(1, active.length));
-    await Future.wait(List.generate(workers, (_) => worker()));
+    var shardIndex = 0;
+    var otherIndex = 0;
+    await Future.wait([
+      if (shardSlices.isNotEmpty) worker(shardSlices, () => shardIndex++),
+      for (var i = 0; i < min(3, otherSlices.length); i++)
+        worker(otherSlices, () => otherIndex++),
+    ]);
     // 多源交错 + 同名折叠标 N 源可播。
     final folded = <String, Drama>{};
     final alt = <String, int>{};
@@ -692,27 +712,30 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
     return (items: items, failures: failures, alt: alt);
   }
 
-  Future<void> _refreshSection(String id, {int? generation}) {
-    final existing = _refreshing[id];
+  Future<void> _refreshSection(String id, {int? generation, bool force = true}) {
+    final key = '${scope.id}:$id';
+    final existing = _refreshing[key];
     if (existing != null) return existing;
     final gen = generation ?? _generation;
+    final sectionScope = scope;
     final future = () async {
-      if (mounted) setState(() => _refreshProgress[id] = '刷新中');
+      if (mounted) setState(() => _refreshProgress[key] = '刷新中');
       try {
         final slices = _slicesFor(id);
         final result = await _sampleSlices(
           slices,
           generation: gen,
+          force: force,
           onProgress: (done, total) {
             if (mounted && gen == _generation) {
-              setState(() => _refreshProgress[id] = '刷新中 $done/$total 源');
+              setState(() => _refreshProgress[key] = '刷新中 $done/$total 源');
             }
           },
         );
         if (!mounted || gen != _generation) return;
         if (result.items.isNotEmpty) {
           _state.putSection(
-            scope,
+            sectionScope,
             id,
             _SectionData(
               updatedAt: DateTime.now(),
@@ -724,19 +747,19 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
         }
         if (mounted) {
           setState(() {
-            _refreshProgress[id] = result.failures > 0
+            _refreshProgress[key] = result.failures > 0
                 ? '完成 · ${result.failures} 源失败'
                 : '已更新';
           });
           _later(const Duration(seconds: 3), () {
-            if (mounted) setState(() => _refreshProgress.remove(id));
+            if (mounted) setState(() => _refreshProgress.remove(key));
           });
         }
       } finally {
-        _refreshing.remove(id);
+        _refreshing.remove(key);
       }
     }();
-    _refreshing[id] = future;
+    _refreshing[key] = future;
     return future;
   }
 
@@ -762,7 +785,7 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
       if (!mounted || generation != _generation) return;
       setState(() => _pullStatus = '正在刷新 ${i + 1}/${ids.length} 栏目');
       await _refreshSection(ids[i], generation: generation);
-      if ((_refreshProgress[ids[i]] ?? '').contains('失败')) failures++;
+      if ((_refreshProgress['${scope.id}:${ids[i]}'] ?? '').contains('失败')) failures++;
     }
     await _ensureBoards(generation);
     for (final id in _homeRankBoards) {
@@ -1068,21 +1091,30 @@ extension _HomePageUi on _PhoneHomeScreenState {
             ),
           ),
           const SizedBox(height: 5),
-          Text(
-            drama.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 12.5, height: 1.25),
+          SizedBox(
+            height: 32,
+            child: Text(
+              drama.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12.5, height: 1.25),
+            ),
           ),
-          if (drama.episodeBadge.isNotEmpty)
-            Text(
-              drama.episodeBadge,
+          SizedBox(
+            height: 15,
+            child: Text(
+              drama.episodeBadge.isNotEmpty
+                  ? drama.episodeBadge
+                  : drama.episodes > 0
+                  ? '共${drama.episodes}集'
+                  : '',
               maxLines: 1,
               style: TextStyle(
                 fontSize: 11,
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
+          ),
         ],
       ),
     );
@@ -1411,7 +1443,7 @@ extension _HomePageUi on _PhoneHomeScreenState {
               _sectionHeader(
                 category.name,
                 status:
-                    _refreshProgress[category.id] ??
+                    _refreshProgress['${scope.id}:${category.id}'] ??
                     _timeLabel(_state.section(scope, category.id).updatedAt),
                 onRefresh: () => unawaited(_refreshSection(category.id)),
                 onMore: () => _goFilter(bigCategory: category.id),
@@ -1437,7 +1469,7 @@ extension _HomePageUi on _PhoneHomeScreenState {
               _sectionHeader(
                 pin.title,
                 status:
-                    _refreshProgress[pin.key] ??
+                    _refreshProgress['${scope.id}:${pin.key}'] ??
                     _timeLabel(_state.section(scope, pin.key).updatedAt),
                 onRefresh: () => unawaited(_refreshSection(pin.key)),
                 onMore: () => _goFilter(sources: [pin.source]),
@@ -1794,7 +1826,6 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
   late final _browser = CatalogBrowser(widget.repository);
   final _scroll = ScrollController();
   late Set<String> _draftSources;
-  String? _draftBigCategory;
   String _draftCategory = '';
   CatalogSort _draftSort = CatalogSort.source;
   String _draftRelease = '';
@@ -1816,7 +1847,6 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
   void initState() {
     super.initState();
     final visible = store.sources.map((site) => site.id).toSet();
-    _draftBigCategory = widget.initialBigCategory;
     if (widget.initialSources != null && widget.initialSources!.isNotEmpty) {
       _draftSources = widget.initialSources!.where(visible.contains).toSet();
     } else if (widget.initialBigCategory != null) {
@@ -1968,6 +1998,11 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
     );
   }
 
+  List<MapEntry<String, int>> _sortedTags(Map<String, int> tagCounts) {
+    return tagCounts.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+  }
+
   @override
   Widget build(BuildContext context) {
     final capabilities = catalogCapabilitiesFor(_draftSources);
@@ -2005,27 +2040,6 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
             ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900),
           ),
           const SizedBox(height: 14),
-          const Text('大类', style: TextStyle(fontWeight: FontWeight.w800)),
-          const SizedBox(height: 8),
-          _chips<String?>(
-            [
-              (null, '全部'),
-              for (final category in _bigCategories(store.sourceScope))
-                (category.id, category.name),
-            ],
-            _draftBigCategory,
-            (value) {
-              setState(() {
-                _draftBigCategory = value;
-                _draftSources = value == null
-                    ? (store.sources.isEmpty ? {} : {store.sources.first.id})
-                    : _sourcesForBig(value);
-                _draftCategory = '';
-              });
-              unawaited(_loadCategories());
-            },
-          ),
-          const SizedBox(height: 16),
           const Text('站源', style: TextStyle(fontWeight: FontWeight.w800)),
           const SizedBox(height: 8),
           Wrap(
@@ -2071,13 +2085,7 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
               for (final category in _categories.where(
                 (entry) => entry.id.isNotEmpty,
               ))
-                (
-                  category.id,
-                  _browser.categorySourceCount(_group, category.id) <
-                          _draftSources.length
-                      ? '${category.name} · 部分站源'
-                      : category.name,
-                ),
+                (category.id, category.name),
             ],
             _draftCategory,
             (value) => setState(() => _draftCategory = value),
@@ -2114,30 +2122,40 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
             const SizedBox(height: 16),
             const Text('标签', style: TextStyle(fontWeight: FontWeight.w800)),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final entry in tagCounts.entries.take(30))
-                  FilterChip(
-                    label: Text(entry.key),
-                    selected: _draftTags.contains(entry.key),
-                    onSelected: (selected) => setState(() {
-                      _draftTags = {..._draftTags};
-                      if (selected) {
-                        _draftTags.add(entry.key);
-                      } else {
-                        _draftTags.remove(entry.key);
-                      }
-                    }),
-                  ),
-              ],
+            SizedBox(
+              height: 72,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Wrap(
+                  direction: Axis.vertical,
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final entry in _sortedTags(tagCounts))
+                      FilterChip(
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize:
+                            MaterialTapTargetSize.shrinkWrap,
+                        label: Text(entry.key),
+                        selected: _draftTags.contains(entry.key),
+                        onSelected: (selected) => setState(() {
+                          _draftTags = {..._draftTags};
+                          if (selected) {
+                            _draftTags.add(entry.key);
+                          } else {
+                            _draftTags.remove(entry.key);
+                          }
+                        }),
+                      ),
+                  ],
+                ),
+              ),
             ),
           ],
           const SizedBox(height: 20),
           FilledButton(
             onPressed: _loading ? null : () => unawaited(_load()),
-            child: Text(_loading ? '加载中…' : '查看结果（${_draftSources.length} 源）'),
+            child: Text(_loading ? '加载中…' : '查看结果'),
           ),
           if (_status.isNotEmpty) ...[
             const SizedBox(height: 12),
@@ -2154,9 +2172,9 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
             physics: const NeverScrollableScrollPhysics(),
             gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: 3,
-              crossAxisSpacing: 10,
-              mainAxisSpacing: 14,
-              childAspectRatio: .52,
+              crossAxisSpacing: 8,
+              mainAxisSpacing: 6,
+              childAspectRatio: .55,
             ),
             itemCount: _items.length,
             itemBuilder: (_, index) => _PhoneDramaCard(
@@ -2188,6 +2206,12 @@ class _PhoneDramaCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final score = double.tryParse(drama.score.trim());
+    final episodeText = drama.episodeBadge.isNotEmpty
+        ? drama.episodeBadge
+        : drama.episodes > 0
+        ? '共${drama.episodes}集${drama.releaseStatus == 'finished' || drama.releaseStatus == 'completed' ? ' · 已完结' : ''}'
+        : '';
     return InkWell(
       onTap: onTap,
       child: Column(
@@ -2205,10 +2229,10 @@ class _PhoneDramaCard extends StatelessWidget {
                 ),
                 Positioned(
                   left: 5,
-                  bottom: 5,
+                  top: 5,
                   child: Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 5,
+                      horizontal: 6,
                       vertical: 2,
                     ),
                     decoration: BoxDecoration(
@@ -2221,25 +2245,77 @@ class _PhoneDramaCard extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (score != null && score > 0)
+                  Positioned(
+                    right: 5,
+                    top: 5,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF97316),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        score.toStringAsFixed(1),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ),
+                if (episodeText.isNotEmpty)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(7, 14, 7, 5),
+                      decoration: BoxDecoration(
+                        borderRadius: const BorderRadius.vertical(
+                          bottom: Radius.circular(10),
+                        ),
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.transparent,
+                            Colors.black.withValues(alpha: .72),
+                          ],
+                        ),
+                      ),
+                      child: Text(
+                        episodeText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 10.5,
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
-          const SizedBox(height: 5),
-          Text(
-            drama.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 12.5, height: 1.25),
-          ),
-          if (drama.episodeBadge.isNotEmpty)
-            Text(
-              drama.episodeBadge,
-              maxLines: 1,
-              style: TextStyle(
-                fontSize: 11,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+          const SizedBox(height: 4),
+          SizedBox(
+            height: 34,
+            child: Text(
+              drama.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 12.5,
+                height: 1.35,
+                fontWeight: FontWeight.w700,
               ),
             ),
+          ),
         ],
       ),
     );
@@ -2498,7 +2574,7 @@ class _PhoneSearchPageState extends State<_PhoneSearchPage> {
               Text(_status, style: Theme.of(context).textTheme.bodySmall),
             ],
             const SizedBox(height: 16),
-            if (_loading)
+            if (_loading && _items.isEmpty)
               const Center(child: CircularProgressIndicator())
             else
               GridView.builder(
@@ -2506,9 +2582,9 @@ class _PhoneSearchPageState extends State<_PhoneSearchPage> {
                 physics: const NeverScrollableScrollPhysics(),
                 gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: 3,
-                  crossAxisSpacing: 10,
-                  mainAxisSpacing: 14,
-                  childAspectRatio: .52,
+                  crossAxisSpacing: 8,
+                  mainAxisSpacing: 6,
+                  childAspectRatio: .55,
                 ),
                 itemCount: _items.length,
                 itemBuilder: (_, index) => _PhoneDramaCard(
@@ -2712,6 +2788,7 @@ class _PhoneRankingsPageState extends State<_PhoneRankingsPage> {
                   repository: widget.repository,
                   radius: 8,
                   showEpisodeBadge: false,
+                  showVipBadge: drama.source != 'huangdou',
                 ),
                 Positioned(
                   left: 0,
@@ -3265,9 +3342,9 @@ class _PhoneMinePage extends StatelessWidget {
                   physics: const NeverScrollableScrollPhysics(),
                   gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: 3,
-                    crossAxisSpacing: 10,
-                    mainAxisSpacing: 14,
-                    childAspectRatio: .52,
+                    crossAxisSpacing: 8,
+                    mainAxisSpacing: 6,
+                    childAspectRatio: .55,
                   ),
                   itemCount: history.length,
                   itemBuilder: (_, index) => _PhoneDramaCard(
