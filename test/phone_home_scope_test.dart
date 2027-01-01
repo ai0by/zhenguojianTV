@@ -1,7 +1,6 @@
 import 'package:duanju_app/app_build.dart';
 import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/models.dart';
-import 'package:duanju_app/phone_home.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
@@ -83,5 +82,5 @@ void main() {
       expect(store.followingDrama(normal.id), isNotNull);
     },
     skip: !allSourcesEnabled,
-  ););
+  );
 }
