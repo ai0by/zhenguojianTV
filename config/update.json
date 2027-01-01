@@ -2,28 +2,28 @@
   "version": 1,
   "ttlSeconds": 21600,
   "latest": {
-    "version": "0.10.2",
-    "build": 176,
-    "tag": "v0.10.2",
-    "notes": "0.10.2 · 黑洞加载优化与卡片改版",
+    "version": "0.10.3",
+    "build": 177,
+    "tag": "v0.10.3",
+    "notes": "0.10.3 · 修复本地配置误判损坏",
     "assets": [
       {
         "abi": "arm64-v8a",
-        "name": "zhenguojianTV-0.10.2+176-arm64-v8a.apk",
-        "size": 33760252,
-        "sha256": "8588c76cf3f6fbbb41987489e57f4b3f37f8a64cd31b8711bbf202dd40fbe5d7"
+        "name": "zhenguojianTV-0.10.3+177-arm64-v8a.apk",
+        "size": 33760381,
+        "sha256": "d4a5bbdc531d48815f086ca9b0b9bbbdcdd2873dabeece2b7e133c35d46a3ad6"
       },
       {
         "abi": "armeabi-v7a",
-        "name": "zhenguojianTV-0.10.2+176-armeabi-v7a.apk",
-        "size": 42358448,
-        "sha256": "63a506850d6685d547b6a3599aa583554ddd55a7e141be4c48babf93f1629b29"
+        "name": "zhenguojianTV-0.10.3+177-armeabi-v7a.apk",
+        "size": 42358581,
+        "sha256": "791122d6b750488113cc4643c2de4d42f385f8c83b2efb19714d65c25ee84e27"
       },
       {
         "abi": "x86_64",
-        "name": "zhenguojianTV-0.10.2+176-x86_64.apk",
-        "size": 35448177,
-        "sha256": "225ea831848f75f0269a12d7876fbecdedbd3789145c3dd11406060a2b8d4e31"
+        "name": "zhenguojianTV-0.10.3+177-x86_64.apk",
+        "size": 35448390,
+        "sha256": "fb8113e6b011e469e81b58db9a86f79f670b44ca2f80644bfdb43aca65ea17cc"
       }
     ]
   },
