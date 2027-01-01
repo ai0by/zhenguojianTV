@@ -20,12 +20,6 @@ func senlinFixture(t *testing.T, bases []string, transport sourceFixtureTranspor
 	return sourceFixtureDownloader(t, transport)
 }
 
-const senlinPageFixture = `{"code":1,"msg":"ok","page":1,"pagecount":3,"limit":20,"total":50,"list":[
- {"vod_id":101,"vod_name":"示例视频甲","type_id":22,"type_name":"国产色情","vod_pic":"https://img.test/a.jpg","vod_play_from":"slm3u8"},
- {"vod_id":102,"vod_name":"示例视频乙","type_id":29,"type_name":"强奸乱伦","vod_pic":"https://img.test/b.jpg","vod_play_from":"slm3u8"},
- {"vod_id":103,"vod_name":"示例视频丙","type_id":31,"type_name":"萝莉少女","vod_pic":"https://img.test/c.jpg","vod_play_from":"slm3u8"}
-]}`
-
 func TestSenlinCatalogIncludesAllCategories(t *testing.T) {
 	downloader := senlinFixture(t, []string{"https://api.senlin.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
 		if request.URL.Path != "/api.php/provide/vod/" {
@@ -44,7 +38,7 @@ func TestSenlinCatalogIncludesAllCategories(t *testing.T) {
 	if len(items) != 3 || !more {
 		t.Fatalf("森林无分类白名单，应全部保留: %d more=%v", len(items), more)
 	}
-	if items[0].ID != "senlin:101" || items[0].Category != "国产色情" {
+	if items[0].ID != "senlin:101" || items[0].Category != "剧情" {
 		t.Errorf("映射错误: %+v", items[0])
 	}
 	if _, _, err := downloader.fetchMaccmsAPICatalogPage(context.Background(), sourceSenlin, 1, "29", ""); err != nil {

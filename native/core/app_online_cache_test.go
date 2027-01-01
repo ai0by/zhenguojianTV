@@ -9,6 +9,12 @@ import (
 	"time"
 )
 
+const senlinPageFixture = `{"code":1,"msg":"ok","page":1,"pagecount":3,"limit":20,"total":50,"list":[
+ {"vod_id":101,"vod_name":"示例视频甲","type_id":22,"type_name":"剧情","vod_pic":"https://img.test/a.jpg","vod_play_from":"slm3u8"},
+ {"vod_id":102,"vod_name":"示例视频乙","type_id":29,"type_name":"都市","vod_pic":"https://img.test/b.jpg","vod_play_from":"slm3u8"},
+ {"vod_id":103,"vod_name":"示例视频丙","type_id":31,"type_name":"悬疑","vod_pic":"https://img.test/c.jpg","vod_play_from":"slm3u8"}
+]}`
+
 func TestSenlinOnlineFilterParams(t *testing.T) {
 	var queries []string
 	downloader := senlinFixture(t, []string{"https://api.senlin.test/api.php/provide/vod/"}, func(request *http.Request) (*http.Response, error) {
