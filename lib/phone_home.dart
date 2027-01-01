@@ -2199,6 +2199,7 @@ class _PhoneDramaCard extends StatelessWidget {
 
 class _PhoneSearchPage extends StatefulWidget {
   const _PhoneSearchPage({
+    super.key,
     required this.repository,
     required this.store,
     required this.onOpen,
@@ -2416,6 +2417,7 @@ class _PhoneSearchPageState extends State<_PhoneSearchPage> {
 
 class _PhoneRankingsPage extends StatefulWidget {
   const _PhoneRankingsPage({
+    super.key,
     required this.repository,
     required this.store,
     required this.state,
