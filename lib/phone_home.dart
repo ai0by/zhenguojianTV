@@ -2714,49 +2714,113 @@ class _PhoneRankingsPageState extends State<_PhoneRankingsPage> {
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final source in sources)
-                  ChoiceChip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text(SourceSite.byId(source).name),
-                    selected: _source == source,
-                    onSelected: (_) {
-                      final first = boards
-                          .where((board) => board.source == source)
-                          .firstOrNull;
-                      setState(() {
-                        _source = source;
-                        _boardId = first?.id;
-                        _items = const [];
-                      });
-                      unawaited(_load());
-                    },
-                  ),
-              ],
+            const SizedBox(height: 4),
+            // 站源列表平铺成一排文字 tab（红果顶部「全部/漫剧」那排的
+            // 位置，我们换成选站源），横向滑动，选中加粗带下划线。
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final source in sources)
+                    InkWell(
+                      onTap: () {
+                        final first = boards
+                            .where((board) => board.source == source)
+                            .firstOrNull;
+                        setState(() {
+                          _source = source;
+                          _boardId = first?.id;
+                          _items = const [];
+                        });
+                        unawaited(_load());
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(2, 6, 18, 2),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              SourceSite.byId(source).name,
+                              style: TextStyle(
+                                fontSize: _source == source ? 17 : 15.5,
+                                fontWeight: _source == source
+                                    ? FontWeight.w900
+                                    : FontWeight.w500,
+                                color: _source == source
+                                    ? Theme.of(context).colorScheme.onSurface
+                                    : Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Container(
+                              width: 18,
+                              height: 3,
+                              decoration: BoxDecoration(
+                                color: _source == source
+                                    ? Theme.of(context).colorScheme.primary
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(2),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final board in sourceBoards)
-                  ChoiceChip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text(board.name),
-                    selected: _boardId == board.id,
-                    onSelected: (_) {
-                      setState(() {
-                        _boardId = board.id;
-                        _items = const [];
-                      });
-                      unawaited(_load());
-                    },
-                  ),
-              ],
+            const SizedBox(height: 8),
+            // 榜单名一排药丸（红果第二排），横向滑动。
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final board in sourceBoards)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(9),
+                        onTap: () {
+                          setState(() {
+                            _boardId = board.id;
+                            _items = const [];
+                          });
+                          unawaited(_load());
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 7,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _boardId == board.id
+                                ? const Color(0xFFFFEFE3)
+                                : Theme.of(
+                                    context,
+                                  ).colorScheme.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          child: Text(
+                            board.name,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: _boardId == board.id
+                                  ? FontWeight.w800
+                                  : FontWeight.w500,
+                              color: _boardId == board.id
+                                  ? const Color(0xFFEA580C)
+                                  : Theme.of(
+                                      context,
+                                    ).colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
             if (_boardId != null)
               Align(
