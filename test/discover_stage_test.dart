@@ -179,7 +179,8 @@ void main() {
     // 1. 热榜轮播：带简介的大卡 + 排名角标。
     expect(find.byKey(const ValueKey('discover-billboard')), findsOneWidget);
     expect(find.text('热榜 1'), findsOneWidget);
-    expect(find.text('立即播放'), findsWidgets);
+    // 0.10.2 起轮播卡播放按钮文案从「立即播放」收紧为「播放」。
+    expect(find.text('播放'), findsWidgets);
 
     // 2. 分类入口：三个分类各 6 部，都够 4 部，所以三张卡全上。
     expect(find.text('3 个入口'), findsOneWidget);
@@ -211,8 +212,16 @@ void main() {
     );
     expect(find.text('全部剧集'), findsOneWidget);
     // 刷新（换一批）按钮必须在：顶栏在 390 宽上挤不下第四个图标，所以它挂在
-    // 轮播卡右下角（0.8.38 用户要求"加一个刷新按钮"）。
+    // 轮播卡上（0.10.2 起窄屏在右上角，不再和底部指示点挤一行）。
     expect(find.byKey(const ValueKey('discover-refresh')), findsOneWidget);
+    final board = tester.getRect(
+      find.byKey(const ValueKey('discover-billboard')),
+    );
+    final refresh = tester.getCenter(
+      find.byKey(const ValueKey('discover-refresh')),
+    );
+    expect(refresh.dx, greaterThan(board.center.dx));
+    expect(refresh.dy, lessThan(board.top + board.height / 3));
     expect(tester.takeException(), isNull);
   });
 
