@@ -33,6 +33,9 @@ class LocalSnapshot {
     'downloadPreferences',
     'catalogView',
     'recentSearches',
+    'recentSearches.normal',
+    'recentSearches.blackhole',
+    'phoneHomeV8',
     // 0.9.5：搜索方式（'remote' 远程优先 / 'local' 仅本地缓存）。
     'searchMode',
     // 站源管理中逐源「是否展示」开关（JSON 数组，存不展示的站源 id）。
@@ -58,7 +61,7 @@ class LocalSnapshot {
 
   /// 每个用户各自一份的键（0.9.3：正则提到静态，`owns` 以前每次调用都新建）。
   static final _profileKey = RegExp(
-    r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|favoriteFolders|favoriteFolderAssignments|followStates|mediaHistory|source|multiSources|hiddenSources|hideVip|sourceScope|scopeUnlocked|eggUnlocked|blackhole|playback|precache|downloadPreferences|catalogView|recentSearches|searchMode|discoverSections|lanRecords|lanSettings|lanReceipts)$',
+    r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|favoriteFolders|favoriteFolderAssignments|followStates|mediaHistory|source|multiSources|hiddenSources|hideVip|sourceScope|scopeUnlocked|eggUnlocked|blackhole|playback|precache|downloadPreferences|catalogView|recentSearches(\.(normal|blackhole))?|phoneHomeV8|searchMode|discoverSections|lanRecords|lanSettings|lanReceipts)$',
   );
   static const _booleanKeys = {
     'hideVip',

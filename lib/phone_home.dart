@@ -401,6 +401,16 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
   final _menuCache = <String, List<CatalogCategory>>{};
   List<String> _homeRankBoards = const [];
   bool _followChecking = false;
+  final _timers = <Timer>{};
+
+  void _later(Duration delay, VoidCallback action) {
+    late final Timer timer;
+    timer = Timer(delay, () {
+      _timers.remove(timer);
+      action();
+    });
+    _timers.add(timer);
+  }
 
   LocalStore get store => widget.store;
   AppRepository get repository => widget.repository;
@@ -422,6 +432,10 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
   void dispose() {
     store.removeListener(_storeChanged);
     _generation++;
+    for (final timer in _timers) {
+      timer.cancel();
+    }
+    _timers.clear();
     super.dispose();
   }
 
@@ -700,7 +714,7 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
                 ? '完成 · ${result.failures} 源失败'
                 : '已更新';
           });
-          Timer(const Duration(seconds: 3), () {
+          _later(const Duration(seconds: 3), () {
             if (mounted) setState(() => _refreshProgress.remove(id));
           });
         }
@@ -747,7 +761,7 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
           '已更新 ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}'
           '${failures > 0 ? ' · $failures 栏目有源失败' : ''}';
     });
-    Timer(const Duration(seconds: 4), () {
+    _later(const Duration(seconds: 4), () {
       if (mounted) setState(() => _pullStatus = '');
     });
   }
