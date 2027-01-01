@@ -164,7 +164,7 @@ class DiscoverBillboard extends StatefulWidget {
   final ValueChanged<Drama> onOpen;
   final ValueChanged<Drama> onPlay;
 
-  /// 卡片右下角的「换一批」。
+  /// 卡片右上角（窄屏）/ 右下角（宽屏）的「换一批」。
   final VoidCallback onRefresh;
 
   /// 发现页是否在前台；false 时停掉自动翻页定时器。
@@ -321,7 +321,13 @@ class _DiscoverBillboardState extends State<DiscoverBillboard> {
                 itemBuilder: (context, index) {
                   final length = widget.items.length;
                   final real = length == 0 ? 0 : index % length;
-                  return _slide(context, widget.items[real], real, height);
+                  return _slide(
+                    context,
+                    widget.items[real],
+                    real,
+                    height,
+                    wide,
+                  );
                 },
               ),
               // 海报占了左边，指示点挪到卡片底部居中，才不会压在封面上。
@@ -331,11 +337,15 @@ class _DiscoverBillboardState extends State<DiscoverBillboard> {
                 bottom: 11,
                 child: Center(child: _dots(context)),
               ),
-              // 「换一批」放在卡片右下角：顶栏在 360/390 的手机上已经挤不下
-              // 第四个图标（加进去直接溢出），而这里左右两侧都是空的。
-              // 按钮外层是 44 的触控盒、圆底 32 居中，所以位置要比原来
-              // 往里收 6，圆底才还在原来的角上。
-              Positioned(right: 20, bottom: 3, child: _refreshButton(context)),
+              // 「换一批」的位置：手机窄屏放卡片右上角（0.10.2 用户反馈——
+              // 原来挂右下角和指示点挤在底部一行，像单独占了一行，右上角
+              // 在卡片里本来就是空的）；宽屏（TV/Windows 发现页）保持右下角。
+              // 右上角圆底 32 距卡片顶 8，圆底到 y=40，正好在排名角标下一行
+              // 标题（y≈42 起）之上，不会压字。
+              if (wide)
+                Positioned(right: 20, bottom: 3, child: _refreshButton(context))
+              else
+                Positioned(right: 20, top: 2, child: _refreshButton(context)),
             ],
           ),
         );
@@ -369,13 +379,18 @@ class _DiscoverBillboardState extends State<DiscoverBillboard> {
 
   /// 0.8.39：整张卡就是「竖版海报 + 文字」，窄屏宽屏同一套结构，只有尺寸不同。
   /// 短剧封面本来就是竖的，以前窄屏把整张图拉满压字是在跟素材对着干。
+  ///
+  /// [wide] 必须由 `build` 的 `width >= 720` 传进来，不能再用
+  /// `cardHeight > 240` 自己推：手机 390/412 宽时高度被 clamp 到 248，
+  /// 会被误判成宽屏，440 定宽文字列直接把 334 宽的卡片撑溢出 252px
+  /// （2027-01-01 修，discover_stage_test 的 390 宽用例全挂在这）。
   Widget _slide(
     BuildContext context,
     Drama drama,
     int index,
     double cardHeight,
+    bool wide,
   ) {
-    final wide = cardHeight > 240;
     final compact = MediaQuery.sizeOf(context).width < 360;
     final radius = BorderRadius.circular(20);
     final posterHeight = cardHeight - 56;
