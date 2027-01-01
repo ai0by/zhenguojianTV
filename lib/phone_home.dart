@@ -1944,8 +1944,7 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
       tags: capabilities.tags ? _draftTags : const {},
     );
     return sortCatalog(
-      items
-          .where((drama) => store.visibleInCurrentScope(drama.source))
+      items.where((drama) => store.visibleInCurrentScope(drama.source)),
       view,
       remoteSorted: remoteCatalogSortParam(capabilities, _draftSort).isNotEmpty,
     );
