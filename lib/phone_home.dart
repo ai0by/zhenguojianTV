@@ -979,11 +979,42 @@ extension _HomePageUi on _PhoneHomeScreenState {
               IconButton(
                 tooltip: '刷新$title',
                 visualDensity: VisualDensity.compact,
+                style: IconButton.styleFrom(
+                  backgroundColor: theme.colorScheme.primaryContainer
+                      .withValues(alpha: .55),
+                  foregroundColor: theme.colorScheme.primary,
+                  fixedSize: const Size(30, 30),
+                  padding: EdgeInsets.zero,
+                ),
                 onPressed: onRefresh,
-                icon: const Icon(Icons.refresh_rounded, size: 19),
+                icon: const Icon(Icons.refresh_rounded, size: 17),
               ),
+            if (onRefresh != null && onMore != null)
+              const SizedBox(width: 10),
             if (onMore != null)
-              TextButton(onPressed: onMore, child: const Text('更多')),
+              OutlinedButton(
+                onPressed: onMore,
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  side: BorderSide(
+                    color: theme.colorScheme.outlineVariant,
+                  ),
+                  shape: const StadiumBorder(),
+                  textStyle: const TextStyle(fontSize: 12.5),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('更多'),
+                    SizedBox(width: 2),
+                    Icon(Icons.chevron_right_rounded, size: 15),
+                  ],
+                ),
+              ),
           ],
         ),
       ),
@@ -1148,12 +1179,12 @@ extension _HomePageUi on _PhoneHomeScreenState {
                     style: FilledButton.styleFrom(
                       visualDensity: VisualDensity.compact,
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 8,
+                        horizontal: 12,
+                        vertical: 7,
                       ),
                     ),
-                    icon: const Icon(Icons.smart_display_rounded, size: 18),
-                    label: const Text('刷剧'),
+                    icon: const Icon(Icons.smart_display_rounded, size: 16),
+                    label: const Text('刷剧', style: TextStyle(fontSize: 13)),
                   ),
                 ],
               ),
@@ -1270,42 +1301,111 @@ extension _HomePageUi on _PhoneHomeScreenState {
                 onRefresh: () => unawaited(_checkFollowUpdates()),
                 onMore: () => _setState(() => _selectTab(4)),
               ),
-              for (final drama in follows.take(5))
-                ListTile(
-                  dense: true,
-                  contentPadding: const EdgeInsets.fromLTRB(16, 2, 16, 2),
-                  leading: SizedBox(
-                    width: 54,
-                    height: 72,
-                    child: DramaCover(
-                      drama: drama,
-                      repository: repository,
-                      radius: 8,
-                      showEpisodeBadge: false,
-                    ),
-                  ),
-                  title: Text(
-                    drama.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 15),
-                  ),
-                  subtitle: Text(
-                    '${SourceSite.byId(drama.source).name}'
-                    '${drama.episodes > 0 ? ' · 更新到第 ${drama.episodes} 集' : ''}',
-                  ),
-                  trailing:
-                      (store.followingDrama(drama.id)?.newEpisodes ?? 0) > 0
-                      ? Text(
-                          '+${store.followingDrama(drama.id)!.newEpisodes} 集新',
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
-                            fontWeight: FontWeight.w700,
+              SizedBox(
+                height: 168,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  itemCount: follows.take(5).length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 10),
+                  itemBuilder: (context, index) {
+                    final drama = follows[index];
+                    final newCount =
+                        store.followingDrama(drama.id)?.newEpisodes ?? 0;
+                    return GestureDetector(
+                      onTap: () => _openDrama(drama, resume: true),
+                      child: SizedBox(
+                        width: 112,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              DramaCover(
+                                drama: drama,
+                                repository: repository,
+                                radius: 12,
+                                showEpisodeBadge: false,
+                              ),
+                              const DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [
+                                      Colors.transparent,
+                                      Color(0xCC000000),
+                                    ],
+                                    stops: [0.45, 1],
+                                  ),
+                                ),
+                              ),
+                              if (newCount > 0)
+                                Positioned(
+                                  top: 6,
+                                  right: 6,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.error,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      '+$newCount集新',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              Positioned(
+                                left: 8,
+                                right: 8,
+                                bottom: 8,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      drama.title,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w700,
+                                        height: 1.25,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '${SourceSite.byId(drama.source).name}'
+                                      '${drama.episodes > 0 ? ' · 更新到第${drama.episodes}集' : ''}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Color(0xD9FFFFFF),
+                                        fontSize: 10.5,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
-                        )
-                      : null,
-                  onTap: () => _openDrama(drama, resume: true),
+                        ),
+                      ),
+                    );
+                  },
                 ),
+              ),
             ],
             for (final category in categories) ...[
               _sectionHeader(
@@ -2961,41 +3061,111 @@ class _PhoneMinePage extends StatelessWidget {
                   padding: EdgeInsets.symmetric(vertical: 10),
                   child: Text('还没有追剧'),
                 ),
-              for (final drama in follows.take(5))
-                ListTile(
-                  contentPadding: const EdgeInsets.symmetric(vertical: 2),
-                  leading: SizedBox(
-                    width: 54,
-                    height: 72,
-                    child: DramaCover(
-                      drama: drama,
-                      repository: repository,
-                      radius: 8,
-                      showEpisodeBadge: false,
-                    ),
-                  ),
-                  title: Text(
-                    drama.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 15),
-                  ),
-                  subtitle: Text(
-                    '${SourceSite.byId(drama.source).name}'
-                    '${store.watched(drama.id) != null ? ' · 看到第 ${store.watched(drama.id)!.episode} 集' : ''}'
-                    '${drama.episodes > 0 ? ' / ${drama.episodes} 集' : ''}',
-                  ),
-                  trailing:
-                      (store.followingDrama(drama.id)?.newEpisodes ?? 0) > 0
-                      ? Text(
-                          '+${store.followingDrama(drama.id)!.newEpisodes} 集新',
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
-                            fontWeight: FontWeight.w700,
+              if (follows.isNotEmpty)
+                SizedBox(
+                  height: 168,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: follows.take(5).length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 10),
+                    itemBuilder: (context, index) {
+                      final drama = follows[index];
+                      final newCount =
+                          store.followingDrama(drama.id)?.newEpisodes ?? 0;
+                      return GestureDetector(
+                        onTap: () => onOpen(drama),
+                        child: SizedBox(
+                          width: 112,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                DramaCover(
+                                  drama: drama,
+                                  repository: repository,
+                                  radius: 12,
+                                  showEpisodeBadge: false,
+                                ),
+                                const DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [
+                                        Colors.transparent,
+                                        Color(0xCC000000),
+                                      ],
+                                      stops: [0.45, 1],
+                                    ),
+                                  ),
+                                ),
+                                if (newCount > 0)
+                                  Positioned(
+                                    top: 6,
+                                    right: 6,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Theme.of(
+                                          context,
+                                        ).colorScheme.error,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        '+$newCount集新',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                Positioned(
+                                  left: 8,
+                                  right: 8,
+                                  bottom: 8,
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        drama.title,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                          height: 1.25,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        '${SourceSite.byId(drama.source).name}'
+                                        '${drama.episodes > 0 ? ' · 更新到第${drama.episodes}集' : ''}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Color(0xD9FFFFFF),
+                                          fontSize: 10.5,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        )
-                      : null,
-                  onTap: () => onOpen(drama),
+                        ),
+                      );
+                    },
+                  ),
                 ),
               const SizedBox(height: 18),
               Row(
@@ -3269,34 +3439,31 @@ class _LanCard extends StatelessWidget {
 Future<void> _showPhoneAbout(BuildContext context, LocalStore store) {
   return showDialog<void>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
-      title: Text(appName),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('版本 $appVersion'),
-          const SizedBox(height: 12),
-          const UpdateEntry(currentVersion: appVersion),
-          const SizedBox(height: 12),
-          AboutCredit(
-            label: 'author : ',
-            name: 'ai0by',
-            url: 'https://github.com/ai0by',
-            onEggTrigger: () => unawaited(_phoneEgg(context, store)),
-          ),
-          const SizedBox(height: 12),
-          const AboutCredit(
-            label: 'repository : ',
-            name: 'ai0by/zhenguojianTV',
-            url: 'https://github.com/ai0by/zhenguojianTV',
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(dialogContext),
-          child: const Text('关闭'),
+    builder: (dialogContext) => AboutDialog(
+      applicationName: appName,
+      applicationVersion: appVersion,
+      applicationIcon: Image.asset('assets/logo.jpg', width: 48, height: 48),
+      children: [
+        const Text('好片随心看，多站源短剧聚合播放器'),
+        const SizedBox(height: 12),
+        const UpdateEntry(currentVersion: appVersion),
+        const SizedBox(height: 12),
+        const Divider(height: 1),
+        const SizedBox(height: 12),
+        AboutCredit(
+          label: 'author : ',
+          name: 'ai0by',
+          url: 'https://github.com/ai0by',
+          onEggTrigger: () => unawaited(_phoneEgg(context, store)),
+        ),
+        const SizedBox(height: 12),
+        const AboutCredit(
+          label: 'repository : ',
+          name: 'ai0by/zhenguojianTV',
+          url: 'https://github.com/ai0by/zhenguojianTV',
+        ),
+        const AboutSourceRepos(
+          text: '来源仓库：Topkill/guoapp3 · kuoluoss/zhenguojian',
         ),
       ],
     ),

@@ -305,7 +305,7 @@ class _DiscoverBillboardState extends State<DiscoverBillboard> {
         // 横向卡片，高度只要容得下一张海报就够了，不再整屏铺满。
         // 桌面再给高一点（276）：258 时海报只有 156 宽，和右边 440 的文字列
         // 比显得头轻脚重，右侧也空得更多。
-        final height = wide ? 276.0 : (width * .58).clamp(208.0, 224.0);
+        final height = wide ? 276.0 : (width * .64).clamp(232.0, 248.0);
         return SizedBox(
           height: height,
           child: Stack(
@@ -378,7 +378,7 @@ class _DiscoverBillboardState extends State<DiscoverBillboard> {
     final wide = cardHeight > 240;
     final compact = MediaQuery.sizeOf(context).width < 360;
     final radius = BorderRadius.circular(20);
-    final posterHeight = cardHeight - 24;
+    final posterHeight = cardHeight - 56;
     final posterWidth = posterHeight * 2 / 3;
     final intro = _intro(drama);
     return Padding(
@@ -400,24 +400,28 @@ class _DiscoverBillboardState extends State<DiscoverBillboard> {
                 // 刻意不用 `DramaCover`：它会画「共 N 集」角标和 VIP 标，
                 // 竖版海报上会糊成一片；舞台里一张 `DramaCover` 都不出现，
                 // 集成测试里「前 N 张海报同一行」的断言才不会被打乱。
-                SizedBox(
-                  width: posterWidth,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(12),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: .5),
-                          blurRadius: 16,
-                          offset: const Offset(0, 5),
+                Align(
+                  alignment: Alignment.topCenter,
+                  child: SizedBox(
+                    width: posterWidth,
+                    height: posterHeight,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: .5),
+                            blurRadius: 16,
+                            offset: const Offset(0, 5),
+                          ),
+                        ],
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: _StageBackdrop(
+                          drama: drama,
+                          repository: widget.repository,
                         ),
-                      ],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: _StageBackdrop(
-                        drama: drama,
-                        repository: widget.repository,
                       ),
                     ),
                   ),
@@ -442,11 +446,11 @@ class _DiscoverBillboardState extends State<DiscoverBillboard> {
                         SizedBox(height: wide ? 12 : 8),
                         Text(
                           drama.title,
-                          maxLines: wide ? 2 : 2,
+                          maxLines: wide ? 2 : 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: Colors.white,
-                            fontSize: wide ? 23 : (compact ? 15.5 : 17),
+                            fontSize: wide ? 23 : (compact ? 15 : 16),
                             height: 1.15,
                             fontWeight: FontWeight.w800,
                             letterSpacing: -.4,
@@ -467,17 +471,47 @@ class _DiscoverBillboardState extends State<DiscoverBillboard> {
                           const SizedBox(height: 6),
                           Text(
                             intro,
-                            maxLines: wide ? 3 : (compact ? 1 : 2),
+                            maxLines: wide ? 3 : (compact ? 2 : 3),
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: Colors.white.withValues(alpha: .5),
-                              fontSize: wide ? 12 : 11,
+                              fontSize: wide ? 12 : 11.5,
                               height: 1.45,
                             ),
                           ),
                         ],
                         const Spacer(),
-                        _playButton(drama),
+                        Row(
+                          children: [
+                            _playButton(drama),
+                            const SizedBox(width: 9),
+                            OutlinedButton(
+                              key: ValueKey('billboard-detail-${drama.id}'),
+                              onPressed: () => widget.onOpen(drama),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.white.withValues(
+                                  alpha: .88,
+                                ),
+                                side: BorderSide(
+                                  color: Colors.white.withValues(alpha: .3),
+                                ),
+                                padding: EdgeInsets.zero,
+                                minimumSize: const Size(56, 26),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              child: const Text(
+                                '详情',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                         // 底下这条留给指示点和「换一批」，别让按钮压上去。
                         const SizedBox(height: 32),
                       ],
@@ -535,6 +569,7 @@ class _DiscoverBillboardState extends State<DiscoverBillboard> {
     final text = showHeat
         ? _meta(drama)
         : [
+            SourceSite.byId(drama.source).name,
             if (drama.episodes > 0) '共 ${drama.episodes} 集',
             if (drama.category.trim().isNotEmpty) categoryName(drama.category),
           ].join('  ·  ');
@@ -559,19 +594,19 @@ class _DiscoverBillboardState extends State<DiscoverBillboard> {
       key: ValueKey('billboard-play-${drama.id}'),
       onPressed: () => widget.onPlay(drama),
       style: FilledButton.styleFrom(
-        padding: const EdgeInsets.fromLTRB(14, 0, 18, 0),
-        minimumSize: const Size(0, 36),
+        padding: EdgeInsets.zero,
+        minimumSize: const Size(56, 26),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
       ),
       child: const Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.play_arrow_rounded, size: 19),
+          Icon(Icons.play_arrow_rounded, size: 16),
           SizedBox(width: 3),
           Text(
-            '立即播放',
-            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+            '播放',
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
           ),
         ],
       ),
@@ -865,7 +900,7 @@ class DiscoverFeatured extends StatelessWidget {
                             color: scheme.onSurfaceVariant,
                           ),
                         ),
-                        const Spacer(),
+                        const SizedBox(height: 10),
                         Row(
                           children: [
                             Text(
