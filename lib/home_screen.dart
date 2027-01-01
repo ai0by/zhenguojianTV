@@ -43,6 +43,7 @@ import 'drama_actions.dart';
 import 'library_updater.dart';
 import 'windows_pip.dart';
 import 'saved_library.dart';
+import 'phone_home.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
@@ -1670,6 +1671,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// 遥控器返回键的键盘事件入口（部分盒子只发键盘事件，不发系统返回）。
   void _keyboardBack() => popWithBackGuard(context);
 
+  bool get _phoneHome =>
+      widget.initialTab == null &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      !AppLayout.peekTelevision(context);
+
   @override
   void initState() {
     super.initState();
@@ -1713,7 +1719,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     widget.repository.catalogUpdates.addListener(_metadataChanged);
     // 0.8.38：无限下拉。滚到接近底部就自动续一页，不再需要点「加载更多」。
     _scroll.addListener(_maybeLoadMore);
-    if (widget.store.sources.isNotEmpty) {
+    if (_phoneHome) {
+      // 手机新首页只读落盘快照，栏目手动刷新；旧发现页目录不在后台抢请求。
+      _loading = false;
+    } else if (widget.store.sources.isNotEmpty) {
       // 剧集快照（0.8.20）：**不再自动同步**。用户明确要求"后续全改为手动
       // 同步"，入口在「设置 → 站源管理 → 同步远程数据源」，那里会显示远端
       // 数据的同步时间。首页只在手动同步成功后（markSnapshotSynced）重读缓存，
@@ -1742,7 +1751,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (!mounted) return;
       unawaited(_resetCatalogViewFor());
     });
-    _scheduleTabWarmup();
+    if (!_phoneHome) _scheduleTabWarmup();
   }
 
   /// 空闲时逐个预构建其余标签页，让首次点击底部菜单无感。
@@ -3080,6 +3089,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     builder: (context, _) => LayoutBuilder(
       builder: (context, constraints) {
         final television = AppLayout.isTelevision(context);
+        if (!television &&
+            widget.initialTab == null &&
+            defaultTargetPlatform == TargetPlatform.android) {
+          return PhoneHomeScreen(
+            repository: widget.repository,
+            store: widget.store,
+            onReady: widget.onFeedReady,
+          );
+        }
         final pip = WindowsPip.instance.active;
         final desktop = constraints.maxWidth >= 840;
         // 0.8.36 双播放修复：旧逻辑进小窗时无条件把 IndexedStack 拨到

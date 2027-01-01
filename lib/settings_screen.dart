@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -245,14 +246,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
-              ListTile(
-                key: const ValueKey('lan-settings'),
-                leading: const Icon(Icons.devices_rounded),
-                title: const Text('设备互联'),
-                subtitle: const Text('局域网自动同步追剧与推送播放'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => openLanSync(context),
-              ),
+              if (!(defaultTargetPlatform == TargetPlatform.android &&
+                  !AppLayout.isTelevision(context)))
+                ListTile(
+                  key: const ValueKey('lan-settings'),
+                  leading: const Icon(Icons.devices_rounded),
+                  title: const Text('设备互联'),
+                  subtitle: const Text('局域网自动同步追剧与推送播放'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => openLanSync(context),
+                ),
               if (widget.repository.supportsSourceManagement)
                 ListTile(
                   leading: const Icon(Icons.dns_outlined),
