@@ -85,10 +85,13 @@ void main() {
     skip: !allSourcesEnabled,
   );
 
-  test('excluded categories never surface on phone home', () {
-    expect(phoneExcludedText('探花'), isTrue);
-    expect(phoneExcludedText('乱伦'), isTrue);
-    expect(phoneExcludedText('都市'), isFalse);
+  test('only minor-related categories are blocked on phone home', () {
+    // 题材关键字过滤已移除，只剩未成年人相关硬性拦截。
+    expect(phoneMinorBlocked('探花'), isFalse);
+    expect(phoneMinorBlocked('乱伦'), isFalse);
+    expect(phoneMinorBlocked('都市'), isFalse);
+    expect(phoneMinorBlocked('萝莉'), isTrue);
+    expect(phoneMinorBlocked('校园爱情'), isTrue);
     expect(
       phoneDramaAllowed(
         const Drama(
@@ -99,6 +102,17 @@ void main() {
         ),
       ),
       isFalse,
+    );
+    expect(
+      phoneDramaAllowed(
+        const Drama(
+          id: 'taohua:2',
+          source: 'taohua',
+          title: 'x',
+          category: '探花',
+        ),
+      ),
+      isTrue,
     );
   });
 }
