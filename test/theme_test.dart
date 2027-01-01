@@ -111,9 +111,16 @@ void main() {
           .selectedIndex,
       2,
     );
-    await tester.tap(find.byTooltip('更多'));
+    // v8 设置入口在「我的」页右上角齿轮，不再经旧「更多」菜单。
+    await tester.tap(find.byKey(const ValueKey('bottom-nav-4')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('设置与备份'));
+    expect(
+      tester
+          .widget<AppBottomNavigation>(find.byType(AppBottomNavigation))
+          .selectedIndex,
+      4,
+    );
+    await tester.tap(find.byKey(const ValueKey('phone-mine-settings')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('theme-setting')));
     await tester.pumpAndSettle();
@@ -134,17 +141,12 @@ void main() {
     );
     await tester.tap(find.byType(BackButton).last);
     await tester.pumpAndSettle();
+    // 返回后仍停在「我的」tab，主题切换不丢当前 tab。
     expect(
       tester
           .widget<AppBottomNavigation>(find.byType(AppBottomNavigation))
           .selectedIndex,
-      2,
-    );
-    expect(
-      tester
-          .widget<AppBottomNavigation>(find.byType(AppBottomNavigation))
-          .selectedIndex,
-      2,
+      4,
     );
     final requests = repository.requests.length;
     await store.setThemeMode('system');
@@ -165,7 +167,7 @@ void main() {
       tester
           .widget<AppBottomNavigation>(find.byType(AppBottomNavigation))
           .selectedIndex,
-      2,
+      4,
     );
     tester.platformDispatcher.clearPlatformBrightnessTestValue();
     await tester.pumpWidget(const SizedBox.shrink());

@@ -1,3 +1,4 @@
+import 'package:duanju_app/app_bottom_navigation.dart';
 import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/main.dart';
 import 'package:flutter/material.dart';
@@ -9,7 +10,7 @@ import 'interface_fixtures.dart';
 import 'player_fixtures.dart';
 
 void main() {
-  testWidgets('phone lands on discover and brush-drama is the last tab', (
+  testWidgets('phone lands on v8 home with five tabs and feed entry', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(420, 844);
@@ -29,20 +30,32 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 第一个标签是发现，底部栏不再有专门的「刷剧」项。
+    // v8 五 bar：首页 / 筛选 / 排行榜 / 搜索 / 我的，落地选中首页。
+    const labels = ['首页', '筛选', '排行榜', '搜索', '我的'];
+    for (final (index, label) in labels.indexed) {
+      expect(
+        find.descendant(
+          of: find.byKey(ValueKey('bottom-nav-$index')),
+          matching: find.text(label),
+        ),
+        findsOneWidget,
+      );
+    }
+    expect(find.byKey(const ValueKey('bottom-nav-5')), findsNothing);
     expect(
-      find.descendant(
-        of: find.byKey(const ValueKey('bottom-nav-0')),
-        matching: find.text('发现'),
-      ),
-      findsOneWidget,
+      tester
+          .widget<AppBottomNavigation>(find.byType(AppBottomNavigation))
+          .selectedIndex,
+      0,
     );
-    // 底部导航只有 4 项（发现/追剧/最近观看/下载），不再有刷剧标签。
-    expect(find.byKey(const ValueKey('bottom-nav-4')), findsNothing);
-    // 刷剧改成发现页里的入口卡片，点它才进独立竖滑播放页。
-    expect(find.byKey(const ValueKey('discover-feed-entry')), findsOneWidget);
-    // 落地页是剧库网格，不是一进来就自动播的竖滑流。
-    expect(find.byKey(const ValueKey('catalog-refresh')), findsOneWidget);
-    expect(find.text('首页'), findsNothing);
+    // 旧发现页与站源胶囊按设计不存在；刷剧是首页轮播下方的按钮，
+    // 不是底部标签，落地也不是一进来就自动播的竖滑流。
+    expect(find.text('发现'), findsNothing);
+    expect(find.byKey(const ValueKey('source-switch')), findsNothing);
+    expect(find.byKey(const ValueKey('catalog-refresh')), findsNothing);
+    expect(find.byKey(const ValueKey('phone-start-feed')), findsOneWidget);
+    expect(find.text('刷剧'), findsOneWidget);
+    // 首页顶栏搜索框在（点它切到搜索 tab）。
+    expect(find.text('搜索剧名、演员…'), findsOneWidget);
   });
 }

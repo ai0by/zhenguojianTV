@@ -805,7 +805,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('hidden source cannot be selected from home source sheet',
+  testWidgets('hidden source cannot be selected from filter page sources',
       (tester) async {
     if (!allSourcesEnabled) return;
     SharedPreferences.setMockInitialValues({});
@@ -816,10 +816,12 @@ void main() {
       DuanjuApp(repository: FixtureRepository(), store: store),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('source-switch')));
+    // v8 无首页站源弹窗，站源在筛选页多选：隐藏的红果不出现、无从选中，
+    // 未隐藏的 E站仍在列。
+    await tester.tap(find.byKey(const ValueKey('bottom-nav-1')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('source-sheet-hongguo')), findsNothing);
-    expect(find.byKey(const ValueKey('source-sheet-ezdmw')), findsOneWidget);
+    expect(find.widgetWithText(FilterChip, '红果'), findsNothing);
+    expect(find.widgetWithText(FilterChip, 'E站'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

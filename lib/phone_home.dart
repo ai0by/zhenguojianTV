@@ -385,6 +385,13 @@ class PhoneHomeScreen extends StatefulWidget {
 
 class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
   int _tab = 0;
+  final _visitedTabs = <int>{0};
+
+  void _selectTab(int index) {
+    _visitedTabs.add(index);
+    _tab = index;
+  }
+
   late final _PhoneHomeState _state = _PhoneHomeState(widget.store);
   SourceScope? _lastScope;
   int _generation = 0;
@@ -453,7 +460,12 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
       _lastScope = scope;
       _generation++;
       _homeRankBoards = const [];
-      setState(() => _tab = 0);
+      setState(() {
+        _visitedTabs
+          ..clear()
+          ..add(0);
+        _tab = 0;
+      });
       unawaited(_ensureHome());
       unawaited(_checkFollowUpdates());
       return;
@@ -831,41 +843,49 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
         index: _tab,
         children: [
           _homePage(),
-          _PhoneFilterPage(
-            key: ValueKey('phone-filter-${scope.id}-$_filterPreset'),
-            repository: repository,
-            store: store,
-            initialBigCategory: _filterBigCategory,
-            initialSources: _filterSources,
-            onOpen: _openDrama,
-          ),
-          _PhoneRankingsPage(
-            key: ValueKey('phone-rankings-${scope.id}'),
-            repository: repository,
-            store: store,
-            state: _state,
-            onOpen: _openDrama,
-            onPinChanged: () {
-              _homeRankBoards = const [];
-              unawaited(_ensureHomeRankings(_generation));
-            },
-          ),
-          _PhoneSearchPage(
-            key: ValueKey('phone-search-${scope.id}'),
-            repository: repository,
-            store: store,
-            onOpen: _openDrama,
-          ),
-          _PhoneMinePage(
-            repository: repository,
-            store: store,
-            onOpen: _openDrama,
-          ),
+          _visitedTabs.contains(1)
+              ? _PhoneFilterPage(
+                  key: ValueKey('phone-filter-${scope.id}-$_filterPreset'),
+                  repository: repository,
+                  store: store,
+                  initialBigCategory: _filterBigCategory,
+                  initialSources: _filterSources,
+                  onOpen: _openDrama,
+                )
+              : const SizedBox.shrink(),
+          _visitedTabs.contains(2)
+              ? _PhoneRankingsPage(
+                  key: ValueKey('phone-rankings-${scope.id}'),
+                  repository: repository,
+                  store: store,
+                  state: _state,
+                  onOpen: _openDrama,
+                  onPinChanged: () {
+                    _homeRankBoards = const [];
+                    unawaited(_ensureHomeRankings(_generation));
+                  },
+                )
+              : const SizedBox.shrink(),
+          _visitedTabs.contains(3)
+              ? _PhoneSearchPage(
+                  key: ValueKey('phone-search-${scope.id}'),
+                  repository: repository,
+                  store: store,
+                  onOpen: _openDrama,
+                )
+              : const SizedBox.shrink(),
+          _visitedTabs.contains(4)
+              ? _PhoneMinePage(
+                  repository: repository,
+                  store: store,
+                  onOpen: _openDrama,
+                )
+              : const SizedBox.shrink(),
         ],
       ),
       bottomNavigationBar: AppBottomNavigation(
         selectedIndex: _tab,
-        onDestinationSelected: (index) => setState(() => _tab = index),
+        onDestinationSelected: (index) => setState(() => _selectTab(index)),
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.home_outlined),
@@ -902,7 +922,7 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
       _filterBigCategory = bigCategory;
       _filterSources = sources;
       _filterPreset++;
-      _tab = 1;
+      _selectTab(1);
     });
   }
 }
@@ -1112,7 +1132,7 @@ extension _HomePageUi on _PhoneHomeScreenState {
               padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
               child: InkWell(
                 borderRadius: BorderRadius.circular(24),
-                onTap: () => _setState(() => _tab = 3),
+                onTap: () => _setState(() => _selectTab(3)),
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 16,
@@ -1231,7 +1251,7 @@ extension _HomePageUi on _PhoneHomeScreenState {
               _sectionHeader(
                 '追剧更新',
                 onRefresh: () => unawaited(_checkFollowUpdates()),
-                onMore: () => _setState(() => _tab = 4),
+                onMore: () => _setState(() => _selectTab(4)),
               ),
               for (final drama in follows.take(5))
                 ListTile(
@@ -1284,10 +1304,13 @@ extension _HomePageUi on _PhoneHomeScreenState {
                 alt: _state.section(scope, category.id).alt,
               ),
             ],
-            _sectionHeader('排行榜', onMore: () => _setState(() => _tab = 2)),
+            _sectionHeader('排行榜', onMore: () => _setState(() => _selectTab(2))),
             _homeRankings(),
             if (collections.isNotEmpty) ...[
-              _sectionHeader('我的收藏', onMore: () => _setState(() => _tab = 4)),
+              _sectionHeader(
+                '我的收藏',
+                onMore: () => _setState(() => _selectTab(4)),
+              ),
               _cardRow(collections),
             ],
             for (final pin in _pins) ...[
@@ -2896,18 +2919,19 @@ class _PhoneMinePage extends StatelessWidget {
                   ),
                 ),
               const SizedBox(height: 18),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.download_outlined),
-                title: const Text('下载管理'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) =>
-                        DownloadsScreen(repository: repository, store: store),
+              if (store.canDownload)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.download_outlined),
+                  title: const Text('下载管理'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          DownloadsScreen(repository: repository, store: store),
+                    ),
                   ),
                 ),
-              ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.info_outline_rounded),
