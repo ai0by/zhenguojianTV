@@ -20,9 +20,9 @@ on:
         type: boolean
         default: true
       windows:
-      description: '构建 Windows 版'
-      type: boolean
-      default: true
+          description: '构建 Windows 版'
+        type: boolean
+        default: true
       release_tag:
         description: '发布使用的标签（留空则用当前 ref）'
         type: string
