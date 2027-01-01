@@ -1495,15 +1495,15 @@ extension _HomePageUi on _PhoneHomeScreenState {
         .where((entry) => entry.id == boardId)
         .firstOrNull;
     final cache = _state.rankingCache[boardId];
-    final items = (cache?.items ?? const <RankingItem>[]).take(5).toList();
+    final items = (cache?.items ?? const <RankingItem>[]).take(10).toList();
     final pinned = (_state.pinnedRankings[scope.id] ?? const []).contains(
       boardId,
     );
     return Container(
-      padding: const EdgeInsets.all(8),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(14),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1552,15 +1552,64 @@ extension _HomePageUi on _PhoneHomeScreenState {
               padding: EdgeInsets.symmetric(vertical: 10),
               child: Text('暂无数据'),
             ),
-          for (final item in items)
+          for (final item in items.take(3))
             InkWell(
               onTap: () => _openDrama(item.drama),
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 3),
+                padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Row(
                   children: [
                     SizedBox(
-                      width: 20,
+                      width: 28,
+                      height: 38,
+                      child: DramaCover(
+                        drama: item.drama,
+                        repository: repository,
+                        radius: 6,
+                        showEpisodeBadge: false,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.drama.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (item.metric.trim().isNotEmpty)
+                            Text(
+                              item.metric.trim(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: Theme.of(context).colorScheme.primary,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          if (items.length > 3) const Divider(height: 12),
+          for (final item in items.skip(3))
+            InkWell(
+              onTap: () => _openDrama(item.drama),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 18,
                       child: Text(
                         '${item.rank}',
                         style: TextStyle(
