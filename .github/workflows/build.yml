@@ -20,7 +20,7 @@ on:
         type: boolean
         default: true
       windows:
-          description: '构建 Windows 版'
+        description: '构建 Windows 版'
         type: boolean
         default: true
       release_tag:
