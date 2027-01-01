@@ -383,6 +383,7 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
   // 首页刷新会话：同一栏目重复点挂现有会话；下拉刷可见栏目逐个进行。
   final _refreshing = <String, Future<void>>{};
   final _refreshProgress = <String, String>{};
+  final _refreshFailures = <String, List<String>>{};
   String _pullStatus = '';
   final _random = Random();
   final _menuCache = <String, List<CatalogCategory>>{};
@@ -607,7 +608,7 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
     return null;
   }
 
-  Future<({List<Drama> items, int failures, Map<String, int> alt})>
+  Future<({List<Drama> items, int failures, List<String> details, Map<String, int> alt})>
   _sampleSlices(
     List<_SourceSlice> slices, {
     required int generation,
@@ -620,6 +621,7 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
         .toList();
     final perSource = <String, List<Drama>>{};
     var failures = 0;
+    final details = <String>[];
     var done = 0;
     final shardSlices = active
         .where((slice) => _shardSources.contains(slice.source))
@@ -636,6 +638,9 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
           final category = await _resolveCategory(slice);
           if (category == null) {
             failures++;
+            details.add(
+              '${SourceSite.byId(slice.source).name}：分类菜单为空或未找到对应分类',
+            );
           } else {
             final page = await repository
                 .catalog(slice.source, category: category, force: force)
@@ -647,10 +652,16 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
                     .toList()
                   ..shuffle(_random);
             perSource[slice.source] = items.take(6).toList();
-            if (page.warning.isNotEmpty && items.isEmpty) failures++;
+            if (page.warning.isNotEmpty && items.isEmpty) {
+              failures++;
+              details.add(
+                '${SourceSite.byId(slice.source).name}：${page.warning}',
+              );
+            }
           }
-        } catch (_) {
+        } catch (error) {
           failures++;
+          details.add('${SourceSite.byId(slice.source).name}：$error');
         }
         done++;
         onProgress?.call(done, active.length);
@@ -684,7 +695,7 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
       }
     }
     final items = folded.values.take(30).toList();
-    return (items: items, failures: failures, alt: alt);
+    return (items: items, failures: failures, details: details, alt: alt);
   }
 
   Future<void> _refreshSection(String id, {int? generation, bool force = true}) {
@@ -722,13 +733,16 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
         }
         if (mounted) {
           setState(() {
+            _refreshFailures[key] = result.details;
             _refreshProgress[key] = result.failures > 0
-                ? '完成 · ${result.failures} 源失败'
+                ? '完成 · ${result.failures} 源失败 · 点看原因'
                 : '已更新';
           });
-          _later(const Duration(seconds: 3), () {
-            if (mounted) setState(() => _refreshProgress.remove(key));
-          });
+          if (result.failures == 0) {
+            _later(const Duration(seconds: 3), () {
+              if (mounted) setState(() => _refreshProgress.remove(key));
+            });
+          }
         }
       } finally {
         _refreshing.remove(key);
@@ -948,12 +962,33 @@ extension _HomePageUi on _PhoneHomeScreenState {
     return stale ? '$label · 已过期' : label;
   }
 
+  void _showRefreshFailures(String key, String title) {
+    final details = _refreshFailures[key] ?? const <String>[];
+    if (details.isEmpty) return;
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('$title刷新失败原因'),
+        content: SingleChildScrollView(
+          child: SelectableText(details.join('\n\n')),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _sectionHeader(
     String title, {
     String? status,
     VoidCallback? onRefresh,
     VoidCallback? onMore,
     VoidCallback? onLongPress,
+    VoidCallback? onStatusTap,
   }) {
     final theme = Theme.of(context);
     return GestureDetector(
@@ -972,7 +1007,20 @@ extension _HomePageUi on _PhoneHomeScreenState {
               ),
             ),
             if (status != null && status.isNotEmpty)
-              Text(status, style: theme.textTheme.bodySmall),
+              GestureDetector(
+                onTap: onStatusTap,
+                child: Text(
+                  status,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: onStatusTap == null
+                        ? null
+                        : theme.colorScheme.error,
+                    decoration: onStatusTap == null
+                        ? null
+                        : TextDecoration.underline,
+                  ),
+                ),
+              ),
             if (onRefresh != null)
               IconButton(
                 tooltip: '刷新$title',
@@ -1421,6 +1469,15 @@ extension _HomePageUi on _PhoneHomeScreenState {
                     _refreshProgress['${scope.id}:${category.id}'] ??
                     _timeLabel(_state.section(scope, category.id).updatedAt),
                 onRefresh: () => unawaited(_refreshSection(category.id)),
+                onStatusTap:
+                    (_refreshFailures['${scope.id}:${category.id}'] ??
+                            const [])
+                        .isEmpty
+                    ? null
+                    : () => _showRefreshFailures(
+                        '${scope.id}:${category.id}',
+                        category.name,
+                      ),
                 onMore: () => _goFilter(bigCategory: category.id),
               ),
               _cardRow(
@@ -1447,6 +1504,14 @@ extension _HomePageUi on _PhoneHomeScreenState {
                     _refreshProgress['${scope.id}:${pin.key}'] ??
                     _timeLabel(_state.section(scope, pin.key).updatedAt),
                 onRefresh: () => unawaited(_refreshSection(pin.key)),
+                onStatusTap:
+                    (_refreshFailures['${scope.id}:${pin.key}'] ?? const [])
+                        .isEmpty
+                    ? null
+                    : () => _showRefreshFailures(
+                        '${scope.id}:${pin.key}',
+                        pin.title,
+                      ),
                 onMore: () => _goFilter(sources: [pin.source]),
                 onLongPress: () => _pinActions(pin),
               ),
