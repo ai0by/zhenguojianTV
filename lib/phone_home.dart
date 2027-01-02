@@ -2064,11 +2064,14 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
   bool _loadingMore = false;
   bool _hasMore = false;
   String _status = '';
-  int _generation = 0;
+  int _loadGeneration = 0;
+  int _categoryGeneration = 0;
   bool _applied = false;
-  // 本轮是否远程刷新：默认分片源走本地缓存，点「远程刷新」才 force 联网；
-  // 续页跟随本轮模式，首屏与续页数据源一致。
-  bool _remoteRefresh = false;
+  // 筛选模型（本地+远程）：查看结果先瞬间出分片源本地结果，后台自动
+  // force 远程、回来替换；点刷新只刷远程。续页跟随当前数据源模式：
+  // 远程已应用走远程续页，远程失败保留本地走本地续页。
+  bool _remotePending = false;
+  bool _remoteApplied = false;
 
   LocalStore get store => widget.store;
 
@@ -2089,9 +2092,21 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
 
   @override
   void dispose() {
-    _generation++;
+    _loadGeneration++;
+    _categoryGeneration++;
     _scroll.dispose();
     super.dispose();
+  }
+
+  // 改筛选条件：取消旧的后台远程（及在途加载），旧结果不再回填。
+  void _draftChanged() {
+    _loadGeneration++;
+    if (_remotePending || _loading || _loadingMore) {
+      unawaited(widget.repository.cancelCatalog());
+    }
+    _remotePending = false;
+    _loading = false;
+    _loadingMore = false;
   }
 
   Set<String> _sourcesForBig(String id) {
@@ -2114,10 +2129,10 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
   );
 
   Future<void> _loadCategories() async {
-    final generation = ++_generation;
+    final generation = ++_categoryGeneration;
     setState(() => _categoriesLoading = true);
     await _browser.loadCategories(_group);
-    if (!mounted || generation != _generation) return;
+    if (!mounted || generation != _categoryGeneration) return;
     setState(() {
       _categories = _browser.categories(_group).toList();
       _categoriesLoading = false;
@@ -2132,16 +2147,14 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
 
   Future<void> _load({bool more = false, bool remoteRefresh = false}) async {
     if (_draftSources.isEmpty || _loading || _loadingMore) return;
-    if (more && !_hasMore) return;
-    if (!more) _remoteRefresh = remoteRefresh;
-    final generation = ++_generation;
-    setState(() {
-      _loading = !more;
-      _loadingMore = more;
-      _applied = true;
-      _status = more ? _status : '正在加载…';
-    });
-    final capabilities = catalogCapabilitiesFor(_draftSources);
+    // 后台远程未回时不续页，避免本地页与远程页混排重复/跳条；
+    // 远程回来替换后再续页，数据源一致。
+    if (more && (!_hasMore || _remotePending)) return;
+    final generation = ++_loadGeneration;
+    final sources = {..._draftSources};
+    final shardSources = sources.where(_shardSources.contains).toSet();
+    final hasShard = shardSources.isNotEmpty;
+    final capabilities = catalogCapabilitiesFor(sources);
     final category = composeFilterCategory(
       category: _draftCategory,
       year: capabilities.year ? _draftYear : '',
@@ -2153,40 +2166,141 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
             }
           : null,
     );
-    try {
-      final page = await _browser.load(
-        _group,
+    final sort = remoteCatalogSortParam(capabilities, _draftSort);
+    final group = SourceGroup(
+      sources.join(','),
+      '筛选',
+      store.sources.where((site) => sources.contains(site.id)).toList(),
+    );
+    bool alive() => mounted && generation == _loadGeneration;
+    String countStatus(String label, CatalogPage page) =>
+        '$label · 共 ${_items.length} 部${page.hasMore ? ' · 下拉加载更多' : ''}';
+
+    Future<CatalogPage> phase({
+      required bool force,
+      required Set<String> localFirst,
+      required bool stream,
+    }) {
+      return _browser.load(
+        group,
         category: category,
-        sort: remoteCatalogSortParam(capabilities, _draftSort),
+        sort: sort,
         more: more,
-        force: _remoteRefresh ? true : !more,
-        localFirstSources: _remoteRefresh
-            ? const {}
-            : _draftSources.where(_shardSources.contains).toSet(),
-        onProgress: (progress) {
-          if (!mounted || generation != _generation) return;
-          setState(() {
-            _items = _visibleItems(progress.items, capabilities);
-            _status = '已返回部分站源…';
-          });
-        },
+        force: force,
+        localFirstSources: localFirst,
+        onProgress: stream
+            ? (progress) {
+                if (!alive()) return;
+                setState(() {
+                  _items = _visibleItems(progress.items, capabilities);
+                  _status = '已返回部分站源…';
+                });
+              }
+            : null,
       );
-      if (!mounted || generation != _generation) return;
+    }
+
+    if (more) {
+      // 续页跟随当前模式：远程已应用 force 远程续页；远程失败保留
+      // 本地时分片源本地续页。浏览器会话内按 id 去重追加。
+      setState(() => _loadingMore = true);
+      try {
+        final page = await phase(
+          force: _remoteApplied,
+          localFirst: _remoteApplied ? const {} : shardSources,
+          stream: false,
+        );
+        if (!alive()) return;
+        setState(() {
+          _items = _visibleItems(page.items, capabilities);
+          _hasMore = page.hasMore;
+          _loadingMore = false;
+          _status = page.warning.isEmpty
+              ? countStatus(_remoteApplied ? '远程已更新' : '本地缓存', page)
+              : page.warning;
+        });
+      } catch (error) {
+        if (!alive()) return;
+        setState(() {
+          _loadingMore = false;
+          _status = error.toString();
+        });
+      }
+      return;
+    }
+
+    final hadItems = _items.isNotEmpty;
+    setState(() {
+      _loading = true;
+      _applied = true;
+      _remotePending = false;
+      // 刷新只刷远程：已有结果保留展示，不先出本地、不清空。
+      _status = remoteRefresh && hadItems ? '远程刷新中…' : '正在加载…';
+    });
+    try {
+      if (remoteRefresh || !hasShard) {
+        // 只刷远程（或无分片源本就远程流式）：不传 onProgress 时
+        // 远程回来整表替换，途中不被部分站源快照冲掉已有结果。
+        final page = await phase(
+          force: true,
+          localFirst: const {},
+          stream: !remoteRefresh,
+        );
+        if (!alive()) return;
+        setState(() {
+          _items = _visibleItems(page.items, capabilities);
+          _hasMore = page.hasMore;
+          _loading = false;
+          _remoteApplied = page.warning.isEmpty;
+          _status = page.warning.isEmpty
+              ? countStatus(remoteRefresh ? '远程已更新' : '远程', page)
+              : hadItems
+              ? '远程更新失败，已保留当前结果'
+              : page.warning;
+        });
+        return;
+      }
+      // 查看结果：分片源本地瞬间出（非分片源远程流式），不等远程。
+      final localPage = await phase(
+        force: true,
+        localFirst: shardSources,
+        stream: true,
+      );
+      if (!alive()) return;
       setState(() {
-        _items = _visibleItems(page.items, capabilities);
-        _hasMore = page.hasMore;
+        _items = _visibleItems(localPage.items, capabilities);
+        _hasMore = localPage.hasMore;
         _loading = false;
-        _loadingMore = false;
-        _status = page.warning.isEmpty
-            ? '${_remoteRefresh ? '远程刷新' : _draftSources.any(_shardSources.contains) ? '本地缓存' : '远程'} · 共 ${_items.length} 部${page.hasMore ? ' · 下拉加载更多' : ''}'
-            : page.warning;
+        _remoteApplied = false;
+        _remotePending = true;
+        _status = countStatus('本地结果 · 远程加载中', localPage);
+      });
+      // 后台自动加载远程：整组 force，回来整表替换（浏览器快照已按
+      // id 去重、_visibleItems 保持排序语义）；失败源保留其本地条目，
+      // 全失败也保留本地结果只提示。
+      final remotePage = await phase(
+        force: true,
+        localFirst: const {},
+        stream: false,
+      );
+      if (!alive()) return;
+      setState(() {
+        _items = _visibleItems(remotePage.items, capabilities);
+        _hasMore = remotePage.hasMore;
+        _remotePending = false;
+        _remoteApplied = remotePage.warning.isEmpty;
+        _status = remotePage.warning.isEmpty
+            ? countStatus('远程已更新', remotePage)
+            : '远程更新失败，已保留本地结果 · 共 ${_items.length} 部';
       });
     } catch (error) {
-      if (!mounted || generation != _generation) return;
+      if (!alive()) return;
       setState(() {
         _loading = false;
-        _loadingMore = false;
-        _status = error.toString();
+        _remotePending = false;
+        _status = _items.isNotEmpty
+            ? '远程更新失败，已保留本地结果 · 共 ${_items.length} 部'
+            : error.toString();
       });
     }
   }
@@ -2257,178 +2371,202 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
         '$year',
     ];
     return SafeArea(
-      child: ListView(
-        controller: _scroll,
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-        children: [
-          Text(
-            '筛选',
-            style: Theme.of(
-              context,
-            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900),
-          ),
-          const SizedBox(height: 14),
-          const Text('站源', style: TextStyle(fontWeight: FontWeight.w800)),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final site in store.sources)
-                FilterChip(
-                  label: Text(site.name),
-                  selected: _draftSources.contains(site.id),
-                  onSelected: (selected) {
-                    setState(() {
-                      if (selected) {
-                        _draftSources = {..._draftSources, site.id};
-                      } else if (_draftSources.length > 1) {
-                        _draftSources = {..._draftSources}..remove(site.id);
-                      }
-                      _draftCategory = '';
-                    });
-                    unawaited(_loadCategories());
-                  },
-                ),
+      child: RefreshIndicator(
+        onRefresh: () => _load(remoteRefresh: true),
+        child: ListView(
+          controller: _scroll,
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+          children: [
+            Text(
+              '筛选',
+              style: Theme.of(
+                context,
+              ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900),
+            ),
+            const SizedBox(height: 14),
+            const Text('站源', style: TextStyle(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final site in store.sources)
+                  FilterChip(
+                    label: Text(site.name),
+                    selected: _draftSources.contains(site.id),
+                    onSelected: (selected) {
+                      _draftChanged();
+                      setState(() {
+                        if (selected) {
+                          _draftSources = {..._draftSources, site.id};
+                        } else if (_draftSources.length > 1) {
+                          _draftSources = {..._draftSources}..remove(site.id);
+                        }
+                        _draftCategory = '';
+                      });
+                      unawaited(_loadCategories());
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                const Text('分类', style: TextStyle(fontWeight: FontWeight.w800)),
+                if (_categoriesLoading) ...[
+                  const SizedBox(width: 10),
+                  const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 8),
+            _chips<String>(
+              [
+                ('', '全部'),
+                for (final category in _categories.where(
+                  (entry) => entry.id.isNotEmpty,
+                ))
+                  (category.id, category.name),
+              ],
+              _draftCategory,
+              (value) {
+                _draftChanged();
+                setState(() => _draftCategory = value);
+              },
+            ),
+            const SizedBox(height: 16),
+            const Text('排序', style: TextStyle(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 8),
+            _chips<CatalogSort>(
+              [for (final sort in sorts) (sort, sort.label)],
+              _draftSort,
+              (value) {
+                _draftChanged();
+                setState(() => _draftSort = value);
+              },
+            ),
+            if (capabilities.release || capabilities.isend) ...[
+              const SizedBox(height: 16),
+              const Text('状态', style: TextStyle(fontWeight: FontWeight.w800)),
+              const SizedBox(height: 8),
+              _chips<String>(
+                const [('', '全部'), ('ongoing', '连载中'), ('finished', '已完结')],
+                _draftRelease,
+                (value) {
+                  _draftChanged();
+                  setState(() => _draftRelease = value);
+                },
+              ),
             ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              const Text('分类', style: TextStyle(fontWeight: FontWeight.w800)),
-              if (_categoriesLoading) ...[
-                const SizedBox(width: 10),
-                const SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+            if (capabilities.year) ...[
+              const SizedBox(height: 16),
+              const Text('年份', style: TextStyle(fontWeight: FontWeight.w800)),
+              const SizedBox(height: 8),
+              _chips<String>(
+                [for (final year in years) (year, year.isEmpty ? '全部' : year)],
+                _draftYear,
+                (value) {
+                  _draftChanged();
+                  setState(() => _draftYear = value);
+                },
+              ),
+            ],
+            if (capabilities.tags && tagCounts.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              const Text('标签', style: TextStyle(fontWeight: FontWeight.w800)),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 72,
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Wrap(
+                    direction: Axis.vertical,
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final entry in _sortedTags(tagCounts))
+                        FilterChip(
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          label: Text(entry.key),
+                          selected: _draftTags.contains(entry.key),
+                          onSelected: (selected) {
+                            _draftChanged();
+                            setState(() {
+                              _draftTags = {..._draftTags};
+                              if (selected) {
+                                _draftTags.add(entry.key);
+                              } else {
+                                _draftTags.remove(entry.key);
+                              }
+                            });
+                          },
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton(
+                    onPressed: _loading ? null : () => unawaited(_load()),
+                    child: Text(_loading ? '加载中…' : '查看结果'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: _loading
+                      ? null
+                      : () => unawaited(_load(remoteRefresh: true)),
+                  child: const Text('远程刷新'),
                 ),
               ],
-            ],
-          ),
-          const SizedBox(height: 8),
-          _chips<String>(
-            [
-              ('', '全部'),
-              for (final category in _categories.where(
-                (entry) => entry.id.isNotEmpty,
-              ))
-                (category.id, category.name),
-            ],
-            _draftCategory,
-            (value) => setState(() => _draftCategory = value),
-          ),
-          const SizedBox(height: 16),
-          const Text('排序', style: TextStyle(fontWeight: FontWeight.w800)),
-          const SizedBox(height: 8),
-          _chips<CatalogSort>(
-            [for (final sort in sorts) (sort, sort.label)],
-            _draftSort,
-            (value) => setState(() => _draftSort = value),
-          ),
-          if (capabilities.release || capabilities.isend) ...[
-            const SizedBox(height: 16),
-            const Text('状态', style: TextStyle(fontWeight: FontWeight.w800)),
-            const SizedBox(height: 8),
-            _chips<String>(
-              const [('', '全部'), ('ongoing', '连载中'), ('finished', '已完结')],
-              _draftRelease,
-              (value) => setState(() => _draftRelease = value),
             ),
-          ],
-          if (capabilities.year) ...[
+            if (_status.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(_status, style: Theme.of(context).textTheme.bodySmall),
+              if (_remotePending) ...[
+                const SizedBox(height: 6),
+                const LinearProgressIndicator(minHeight: 2),
+              ],
+            ],
             const SizedBox(height: 16),
-            const Text('年份', style: TextStyle(fontWeight: FontWeight.w800)),
-            const SizedBox(height: 8),
-            _chips<String>(
-              [for (final year in years) (year, year.isEmpty ? '全部' : year)],
-              _draftYear,
-              (value) => setState(() => _draftYear = value),
-            ),
-          ],
-          if (capabilities.tags && tagCounts.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            const Text('标签', style: TextStyle(fontWeight: FontWeight.w800)),
-            const SizedBox(height: 8),
-            SizedBox(
-              height: 72,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Wrap(
-                  direction: Axis.vertical,
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final entry in _sortedTags(tagCounts))
-                      FilterChip(
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        label: Text(entry.key),
-                        selected: _draftTags.contains(entry.key),
-                        onSelected: (selected) => setState(() {
-                          _draftTags = {..._draftTags};
-                          if (selected) {
-                            _draftTags.add(entry.key);
-                          } else {
-                            _draftTags.remove(entry.key);
-                          }
-                        }),
-                      ),
-                  ],
-                ),
+            if (_applied && _items.isEmpty && !_loading && !_remotePending)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 32),
+                child: Center(child: Text('没有符合条件的结果')),
+              ),
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 3,
+                crossAxisSpacing: 8,
+                mainAxisSpacing: 6,
+                childAspectRatio: .55,
+              ),
+              itemCount: _items.length,
+              itemBuilder: (_, index) => _PhoneDramaCard(
+                drama: _items[index],
+                repository: widget.repository,
+                onTap: () => widget.onOpen(_items[index]),
               ),
             ),
-          ],
-          const SizedBox(height: 20),
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton(
-                  onPressed: _loading ? null : () => unawaited(_load()),
-                  child: Text(_loading ? '加载中…' : '查看结果'),
-                ),
+            if (_loadingMore)
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Center(child: CircularProgressIndicator()),
               ),
-              const SizedBox(width: 8),
-              OutlinedButton(
-                onPressed: _loading
-                    ? null
-                    : () => unawaited(_load(remoteRefresh: true)),
-                child: const Text('远程刷新'),
-              ),
-            ],
-          ),
-          if (_status.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Text(_status, style: Theme.of(context).textTheme.bodySmall),
           ],
-          const SizedBox(height: 16),
-          if (_applied && _items.isEmpty && !_loading)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 32),
-              child: Center(child: Text('没有符合条件的结果')),
-            ),
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 3,
-              crossAxisSpacing: 8,
-              mainAxisSpacing: 6,
-              childAspectRatio: .55,
-            ),
-            itemCount: _items.length,
-            itemBuilder: (_, index) => _PhoneDramaCard(
-              drama: _items[index],
-              repository: widget.repository,
-              onTap: () => widget.onOpen(_items[index]),
-            ),
-          ),
-          if (_loadingMore)
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: Center(child: CircularProgressIndicator()),
-            ),
-        ],
+        ),
       ),
     );
   }
