@@ -5,9 +5,10 @@
 
     {"version": 2, "algorithm": "aes-256-gcm", "data": "<base64(nonce + ciphertext)>"}
 
-解密后的明文 JSON 结构不变：
+解密后的明文 JSON 为域名覆盖数组模型（无 from）：
 
-    {"revision": 202612291500, "ttlSeconds": 3600, "rules": [...]}
+    {"version": 2, "revision": 202701020955, "ttlSeconds": 3600,
+     "sources": {"taohua": {"play": ["tjm3u8.cc"], "cover": ["thjpg27.cyou"]}}}
 
 密钥派生与 Go 侧 `native/core/provider_domain_rewrites.go` 的
 `domainRewriteSecret` 一致：`sha256("zhenguojianTV/domain-rewrites/v2")`，
@@ -73,7 +74,10 @@ def decrypt_document(envelope: dict) -> dict:
         raise ValueError("远程改写配置密文不是合法 base64") from error
     plain = mirrors.decrypt(blob, KEY)
     document = json.loads(plain.decode("utf-8"))
-    if not isinstance(document, dict) or not isinstance(document.get("rules"), list):
+    if not isinstance(document, dict) or not (
+        isinstance(document.get("sources"), dict)
+        or isinstance(document.get("rules"), list)
+    ):
         raise ValueError("远程改写配置明文结构无效")
     return document
 
@@ -84,9 +88,9 @@ def load_document(path: Path | str = DEFAULT_PATH) -> dict:
     return decrypt_document(envelope)
 
 
-def load_rules(path: Path | str = DEFAULT_PATH) -> list:
-    """读取并解密配置文件，只返回 rules 列表。"""
-    return load_document(path).get("rules", [])
+def load_sources(path: Path | str = DEFAULT_PATH) -> dict:
+    """读取并解密配置文件，只返回 sources 覆盖数组。"""
+    return load_document(path).get("sources", {})
 
 
 def _read_existing_revision(path: Path) -> int:
@@ -111,9 +115,15 @@ def _cmd_decrypt(args: argparse.Namespace) -> int:
 
 def _cmd_encrypt(args: argparse.Namespace) -> int:
     plain_doc = json.loads(Path(args.input).read_text(encoding="utf-8"))
-    rules = plain_doc.get("rules")
-    if not isinstance(rules, list) or not rules:
-        raise SystemExit("明文配置缺少非空的 rules")
+    sources = plain_doc.get("sources")
+    if not isinstance(sources, dict) or not sources:
+        raise SystemExit("明文配置缺少非空的 sources 覆盖数组")
+    for source, hosts in sources.items():
+        if not isinstance(hosts, dict) or not any(
+            isinstance(hosts.get(kind), list) and hosts[kind]
+            for kind in ("play", "cover")
+        ):
+            raise SystemExit(f"sources.{source} 缺少非空 play/cover 数组")
     target = Path(args.file)
     old_revision = _read_existing_revision(target)
     if args.revision is not None:
@@ -126,15 +136,15 @@ def _cmd_encrypt(args: argparse.Namespace) -> int:
         )
     ttl = args.ttl if args.ttl is not None else int(plain_doc.get("ttlSeconds") or 3600)
     document = {
-        "version": 1,
+        "version": 2,
         "revision": revision,
         "ttlSeconds": ttl,
-        "rules": rules,
+        "sources": sources,
     }
     envelope = encrypt_document(document)
     output = Path(args.output) if args.output else target
     output.write_text(json.dumps(envelope, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"已加密写入 {output}（revision={revision}，{len(rules)} 条规则）")
+    print(f"已加密写入 {output}（revision={revision}，{len(sources)} 源覆盖数组）")
     return 0
 
 

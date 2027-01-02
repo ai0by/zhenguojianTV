@@ -424,6 +424,9 @@ class CatalogBrowser {
     bool television = false,
     bool more = false,
     bool force = false,
+    // 分片源本地优先：这些源首屏不 force，吃本地分片+后台刷，
+    // 其余源保持 force 远程；续页与首屏同源同路，数据源一致。
+    Set<String> localFirstSources = const {},
     bool useCache = false,
     bool cacheOnly = false,
     void Function(CatalogPage)? onCached,
@@ -556,7 +559,7 @@ class CatalogBrowser {
                 query: query,
                 sort: sort,
                 page: page,
-                force: force,
+                force: localFirstSources.contains(source) ? false : force,
                 searchMode: searchMode,
                 television: television,
               )
@@ -566,7 +569,7 @@ class CatalogBrowser {
                 query: query,
                 sort: sort,
                 page: page,
-                force: force,
+                force: localFirstSources.contains(source) ? false : force,
               );
         if (generation != session.generation) return;
         final items = <String, Drama>{

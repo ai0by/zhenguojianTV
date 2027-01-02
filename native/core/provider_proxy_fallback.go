@@ -2,11 +2,15 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -125,7 +129,10 @@ func (d *Downloader) proxyFallbackResponse(original *http.Request, timeout time.
 	if original.Body != nil && original.GetBody == nil {
 		return nil
 	}
-	source := providerSourceForURL(original.URL.String())
+	source := proxySourceFromContext(original.Context())
+	if source == "" {
+		source = providerSourceForURL(original.URL.String())
+	}
 	if !proxyFallbackAllowed(source) || isProxyPoolHost(original.URL.Host) {
 		return nil
 	}
@@ -143,7 +150,7 @@ func (d *Downloader) proxyFallbackResponseForSource(original *http.Request, sour
 		return nil
 	}
 	target := original.URL.String()
-	for _, template := range d.proxyPool(original.Context()) {
+	for _, template := range d.orderedProxyPool(original.Context()) {
 		if original.Context().Err() != nil {
 			return nil
 		}
@@ -180,6 +187,7 @@ func (d *Downloader) proxyFallbackResponseForSource(original *http.Request, sour
 			cancel()
 			continue
 		}
+		d.rememberPreferredProxyTemplate(template)
 		response.Body = &limitedResponseBody{
 			ReadCloser: response.Body,
 			release:    cancel,
@@ -187,4 +195,90 @@ func (d *Downloader) proxyFallbackResponseForSource(original *http.Request, sour
 		return response
 	}
 	return nil
+}
+
+// proxySourceKey 标记本轮请求所属站源（目录/详情入口显式传入）。
+// 中央兜底优先认它，不靠 URL host 猜：新镜像族未登记、魔都/里番
+// 共域名时都不会认错或认不出。
+type proxySourceKey struct{}
+
+func withProxySource(ctx context.Context, source string) context.Context {
+	if ctx == nil || strings.TrimSpace(source) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, proxySourceKey{}, canonicalProviderSource(source))
+}
+
+func proxySourceFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	source, _ := ctx.Value(proxySourceKey{}).(string)
+	return source
+}
+
+// 上次成功代理模板记忆：进程内 + 落盘 dataDir/proxy-preferred.json，
+// 下次代理阶段把成功过的模板排首，不再从头串行试 12 条。
+var preferredProxyTemplate struct {
+	sync.Mutex
+	template string
+	loaded   bool
+}
+
+func (d *Downloader) loadPreferredProxyTemplate() string {
+	preferredProxyTemplate.Lock()
+	defer preferredProxyTemplate.Unlock()
+	if !preferredProxyTemplate.loaded {
+		preferredProxyTemplate.loaded = true
+		if d != nil && d.cfg.dataDir != "" {
+			if body, err := os.ReadFile(filepath.Join(d.cfg.dataDir, "proxy-preferred.json")); err == nil {
+				var saved struct {
+					Template string `json:"template"`
+				}
+				if json.Unmarshal(body, &saved) == nil {
+					preferredProxyTemplate.template = validProxyTemplate(saved.Template)
+				}
+			}
+		}
+	}
+	return preferredProxyTemplate.template
+}
+
+func (d *Downloader) rememberPreferredProxyTemplate(template string) {
+	template = validProxyTemplate(template)
+	if template == "" {
+		return
+	}
+	preferredProxyTemplate.Lock()
+	changed := preferredProxyTemplate.template != template
+	preferredProxyTemplate.template = template
+	preferredProxyTemplate.loaded = true
+	preferredProxyTemplate.Unlock()
+	if changed && d != nil && d.cfg.dataDir != "" {
+		body, err := json.Marshal(map[string]string{"template": template})
+		if err == nil {
+			_ = writeNativeCacheFile(filepath.Join(d.cfg.dataDir, "proxy-preferred.json"), body)
+		}
+	}
+}
+
+// orderedProxyPool 代理池模板按「上次成功排首、其余保持池序」返回。
+func (d *Downloader) orderedProxyPool(ctx context.Context) []string {
+	pool := d.proxyPool(ctx)
+	preferred := d.loadPreferredProxyTemplate()
+	if preferred == "" || len(pool) < 2 {
+		return pool
+	}
+	ordered := make([]string, 0, len(pool))
+	for _, template := range pool {
+		if template == preferred {
+			ordered = append(ordered, template)
+		}
+	}
+	for _, template := range pool {
+		if template != preferred {
+			ordered = append(ordered, template)
+		}
+	}
+	return ordered
 }

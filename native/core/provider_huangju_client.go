@@ -193,7 +193,7 @@ func (client *huangjuAPIClient) request(ctx context.Context, method, route strin
 	}
 	// 直连轮询全失败：黑洞源且开关开启时逐个套代理池重试原接口地址。
 	if proxyFallbackAllowed(sourceHuangju) && ctx.Err() == nil {
-		for _, template := range client.downloader.proxyPool(ctx) {
+		for _, template := range client.downloader.orderedProxyPool(ctx) {
 			for _, base := range bases {
 				address := strings.TrimRight(base, "/") + route
 				if len(query) > 0 {
@@ -203,6 +203,7 @@ func (client *huangjuAPIClient) request(ctx context.Context, method, route strin
 					expandProxyTemplate(template, address),
 					method, body, token, retryAuth, limit, false)
 				if err == nil {
+					client.downloader.rememberPreferredProxyTemplate(template)
 					return response, nil
 				}
 				if errors.Is(err, errHuangjuGuestExpired) {

@@ -751,6 +751,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 // 连接重置，而那正是"有时候"的主要来源 —— 「检查链接」之所以能救，
 // 本质上就是"清退避 + 重新走一遍"，这里把同样的动作补到普通目录加载上。
 func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput) (nativeCatalogResult, error) {
+	ctx = withProxySource(ctx, input.Source)
 	limiter := engine.downloader.limiter
 	if input.Force && limiter != nil {
 		limiter.clearBackoffs()
@@ -861,7 +862,7 @@ func (engine *nativeEngine) nativeCatalogOnce(ctx context.Context, input nativeI
 	// 全站分片缓存本地优先：已下载分片目录浏览（query 为空）与「本地缓存」
 	// 搜索方式吃缓存；「远程搜索」方式下关键词搜索不走本地优先，直接在线
 	// 请求站源，远程失败再由 nativeCatalog 的 remoteSearchFallback 降级。
-	if !input.Force && isShardCacheSource(source) && engine.shardLocalFirstEnabled(source) {
+	if (!input.Force || searchMode == searchModeLocal) && isShardCacheSource(source) && engine.shardLocalFirstEnabled(source) {
 		// TV 拼音词远程接口不支持（wd=cs 基本 0 命中），先查本地分片
 		// 全量首字母键，命中直接返回；本地无命中再走原远程路径（英文
 		// 标题等），手机远程搜索路径不变。
@@ -1264,6 +1265,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama,
 	if !valid {
 		return nil, errors.New("剧集信息无效，请刷新剧库")
 	}
+	ctx = withProxySource(ctx, source)
 	var title string
 	var raw Drama
 	var chapters []Chapter
@@ -1286,7 +1288,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama,
 	}
 	// 分片源条目不在内存桶里：按 id 读分片单条补简介/分集地址，
 	// 本地快路与在线失败兜底都靠这份 PlayURL。
-	if drama.PlayURL == "" && isShardCacheSource(source) {
+	if (drama.PlayURL == "" || drama.Episodes <= 0) && isShardCacheSource(source) {
 		if stored, found := engine.shardLookupDrama(drama.ID); found {
 			drama = mergeNativeDrama(stored, drama)
 			if drama.PlayURL == "" {
@@ -1329,6 +1331,50 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama,
 			}()
 			drama.Source, drama.SourceID, drama.Episodes = source, sourceID, len(chapters)
 			return map[string]any{"drama": drama, "chapters": chapters, "warning": ""}, nil
+		}
+	}
+	// 2048AI 详情本地快路：分集本就是 2048ai-play://<集号> 占位、
+	// 播放时才解析真地址，本地条目有集数即可先出分集，不等接口；
+	// 后台刷新详情合并元数据（集数变化下次打开生效），force 时走在线。
+	if !forceRefresh && source == sourceAI2048 {
+		if kind, numericID, validID := ai2048ParseSourceID(sourceID); validID {
+			site := strings.TrimRight(engine.downloader.providerBaseURL(sourceAI2048), "/")
+			if kind == "v" {
+				chapters = []Chapter{{
+					ID: "1", Source: source, Title: "正片",
+					VideoURL:       "2048ai-vplay://" + numericID,
+					CurrentEpisode: json.RawMessage("1"),
+					Referer:        site + "/media/",
+				}}
+			} else if drama.Episodes > 0 && drama.Episodes <= 10000 {
+				chapters = make([]Chapter, 0, drama.Episodes)
+				for number := 1; number <= drama.Episodes; number++ {
+					chapters = append(chapters, Chapter{
+						ID: strconv.Itoa(number), Source: source,
+						Title:          "第" + strconv.Itoa(number) + "集",
+						VideoURL:       "2048ai-play://" + strconv.Itoa(number),
+						CurrentEpisode: json.RawMessage(strconv.Itoa(number)),
+						Referer:        site + "/media/",
+					})
+				}
+			}
+			if len(chapters) > 0 {
+				go func() {
+					if engine.downloader == nil {
+						return
+					}
+					bgCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+					defer cancel()
+					bgCtx = withProxySource(bgCtx, source)
+					if fresh, freshChapters, ferr := engine.downloader.fetchAI2048DetailWithTitle(bgCtx, sourceID, drama.Title); ferr == nil && fresh.ID == drama.ID {
+						updated := mergeNativeDrama(drama, nativeNormalize(fresh))
+						updated.Episodes = len(freshChapters)
+						_ = engine.saveDetailMetadata(updated)
+					}
+				}()
+				drama.Source, drama.SourceID, drama.Episodes = source, sourceID, len(chapters)
+				return map[string]any{"drama": drama, "chapters": chapters, "warning": ""}, nil
+			}
 		}
 	}
 	switch source {

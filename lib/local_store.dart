@@ -710,11 +710,12 @@ class LocalStore extends ChangeNotifier {
 
   Future<void> clearRecentSearches() => _setting(_recentSearchesKey, '[]');
 
-  /// 搜索方式（0.9.5）：'remote' 远程优先（分片大站源远程失败时降级本地
-  /// 分片索引并提示），'local' 仅搜索本地缓存、不联网。默认远程。
+  /// 搜索方式：'local' 仅搜索本地缓存（分片索引/本地剧库）、不联网，
+  /// 'remote' 远程优先（分片大站源远程失败时降级本地分片索引并提示）。
+  /// 默认本地；已存选择不覆盖（存了 'remote' 的老用户保持远程）。
   String get searchMode {
-    if (locked) return 'remote';
-    return _string(_key('searchMode')) == 'local' ? 'local' : 'remote';
+    if (locked) return 'local';
+    return _string(_key('searchMode')) == 'remote' ? 'remote' : 'local';
   }
 
   Future<void> setSearchMode(String value) =>

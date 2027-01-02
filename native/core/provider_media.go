@@ -169,7 +169,9 @@ func providerSourceForURL(raw string) string {
 		return sourceHema
 	case host == "jinguoduanju.app" || host == "www.jinguoduanju.app":
 		return sourceJinguo
-	case host == "2048ai.vip" || host == "www.2048ai.vip":
+	case host == "2048ai.vip" || host == "www.2048ai.vip" ||
+		// 2048AI 接口域名（硬编码，不在镜像池里，必须登记否则中央代理兜底认不出）。
+		host == "mdaiapi.2346dv1m.work" || strings.HasSuffix(host, ".2346dv1m.work"):
 		return sourceAI2048
 	case host == "91dj1.com" || host == "www.91dj1.com" ||
 		strings.HasSuffix(host, ".cpcusxhw.cc") || strings.HasSuffix(host, ".qsutaxxc.cc"):
@@ -202,7 +204,7 @@ func providerSourceForURL(raw string) string {
 		return sourceModu
 	case host == "thzy.me" || host == "thzy1.me" || host == "thm3u8.co" ||
 		host == "thm3u8.org" || host == "thm3u8.com" || host == "thm3u8.vip" ||
-		host == "thts4.top" || isTaohuaCoverHost(host):
+		host == "thts4.top" || host == "tjm3u8.cc" || strings.HasSuffix(host, ".tjm3u8.cc") || isTaohuaCoverHost(host):
 		return sourceTaohua
 	case host == "91md.me" || host == "www.91md.me" || host == "9191md.me" ||
 		host == "www.9191md.me" || host == "91cg.pw" || host == "www.91cg.pw" ||
@@ -218,6 +220,12 @@ func providerSourceForURL(raw string) string {
 		host == "un.shayu260522.top" || strings.HasSuffix(host, ".sysl2026.com") ||
 		strings.HasSuffix(host, ".3sybf.com") || strings.HasSuffix(host, ".sysybf.com"):
 		return sourceShayu
+	case strings.HasSuffix(host, ".icllwvus.cc"):
+		return sourceDuanju51
+	case strings.HasSuffix(host, ".tzzuuqaj.cc"):
+		return sourceYeguo
+	case strings.HasSuffix(host, ".fyvixrxs.cc"):
+		return sourceRelang
 	case strings.HasSuffix(host, ".girigirilove.com") || strings.HasSuffix(host, ".girigirilove.net"):
 		return sourceGiri
 	case host == "relang66.com" || host == "www.relang66.com" ||

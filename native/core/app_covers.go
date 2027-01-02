@@ -435,9 +435,10 @@ func nativeCoverOriginFailure(err error) bool {
 }
 
 type nativeCoverAttempt struct {
-	address string
-	referer string
-	proxy   bool
+	address  string
+	referer  string
+	proxy    bool
+	template string
 }
 
 // nativeCoverChainError 携带每次尝试的 host+失败简述，供前端长按显示原因；
@@ -519,7 +520,7 @@ func nativeCoverAttempts(addresses []string, referer string, proxyTemplates []st
 		if parsed, err := url.Parse(address); err != nil || parsed.Host == "" {
 			continue
 		}
-		proxies = append(proxies, nativeCoverAttempt{address: address, referer: referer, proxy: true})
+		proxies = append(proxies, nativeCoverAttempt{address: address, referer: referer, proxy: true, template: template})
 	}
 	if len(proxies) == 0 {
 		if altScheme != nil {
@@ -558,7 +559,7 @@ func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, ge
 		// 前两个直连域名失败后交替尝试代理，见 nativeCoverAttempts。
 		var proxyTemplates []string
 		if proxyFallbackAllowed(source) {
-			proxyTemplates = cache.downloader.proxyPool(fetchCtx)
+			proxyTemplates = cache.downloader.orderedProxyPool(fetchCtx)
 		}
 		attempts := nativeCoverAttempts(addresses, referer, proxyTemplates, drama.Cover)
 		// 自动（含自动 force 绕负缓存）走自动预算；只有用户手动刷新
@@ -581,7 +582,9 @@ func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, ge
 			data, err = cache.download(ctx, current.address, current.referer)
 			cancel()
 			if err == nil {
-				if !current.proxy {
+				if current.proxy {
+					cache.downloader.rememberPreferredProxyTemplate(current.template)
+				} else {
 					cache.noteCoverOrigin(source, current.address, true)
 				}
 				break

@@ -128,16 +128,27 @@ List<_BigCategory> _bigCategories(SourceScope scope) {
 }
 
 class _PinnedCategory {
-  const _PinnedCategory(this.source, this.categoryId, this.categoryName);
+  const _PinnedCategory(
+    this.source,
+    this.categoryId,
+    this.categoryName, {
+    this.customName = '',
+  });
   final String source;
   final String categoryId;
   final String categoryName;
+  final String customName;
   String get key => 'pinned:$source|$categoryId';
-  String get title => '${SourceSite.byId(source).name} · $categoryName';
+  String get title => customName.trim().isNotEmpty
+      ? customName.trim()
+      : '${SourceSite.byId(source).name} · $categoryName';
+  _PinnedCategory renamed(String name) =>
+      _PinnedCategory(source, categoryId, categoryName, customName: name);
   Map<String, dynamic> toJson() => {
     'source': source,
     'categoryId': categoryId,
     'categoryName': categoryName,
+    if (customName.trim().isNotEmpty) 'customName': customName.trim(),
   };
   static _PinnedCategory? fromJson(Object? value) {
     if (value is! Map) return null;
@@ -145,7 +156,12 @@ class _PinnedCategory {
     final categoryId = value['categoryId'] as String? ?? '';
     final categoryName = value['categoryName'] as String? ?? '';
     if (source.isEmpty || categoryName.isEmpty) return null;
-    return _PinnedCategory(source, categoryId, categoryName);
+    return _PinnedCategory(
+      source,
+      categoryId,
+      categoryName,
+      customName: value['customName'] as String? ?? '',
+    );
   }
 }
 
@@ -1840,6 +1856,11 @@ extension _HomePageUi on _PhoneHomeScreenState {
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('重命名'),
+              onTap: () => Navigator.pop(sheetContext, 'rename'),
+            ),
+            ListTile(
               leading: const Icon(Icons.arrow_upward_rounded),
               title: const Text('上移'),
               onTap: () => Navigator.pop(sheetContext, 'up'),
@@ -1858,12 +1879,36 @@ extension _HomePageUi on _PhoneHomeScreenState {
         ),
       ),
     );
-    if (action == null) return;
+    if (action == null || !mounted) return;
     final pins = [..._pins];
     final index = pins.indexWhere((entry) => entry.key == pin.key);
     if (index < 0) return;
-    if (action == 'remove') {
+    if (action == 'rename') {
+      final name = await _askPinName(pin.title, pin.categoryName);
+      if (name == null || !mounted) return;
+      pins[index] = pin.renamed(name);
+    } else if (action == 'remove') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('删除分类'),
+          content: Text('删除「${pin.title}」？栏目数据一并清除。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('删除'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
       pins.removeAt(index);
+      _state.sections[scope.id]?.remove(pin.key);
+      _refreshFailures.remove('${scope.id}:${pin.key}');
     } else if (action == 'up' && index > 0) {
       pins.insert(index - 1, pins.removeAt(index));
     } else if (action == 'down' && index < pins.length - 1) {
@@ -1872,6 +1917,37 @@ extension _HomePageUi on _PhoneHomeScreenState {
     _state.pinnedCategories[scope.id] = pins;
     await _state.save();
     if (mounted) _setState(() {});
+  }
+
+  Future<String?> _askPinName(String initial, String categoryName) async {
+    final controller = TextEditingController(text: initial);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('分类名称'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 20,
+          decoration: InputDecoration(hintText: categoryName),
+          onSubmitted: (value) => Navigator.pop(dialogContext, value),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (result == null) return null;
+    final name = result.trim();
+    return name == categoryName ? '' : name;
   }
 
   Future<void> _addPinnedCategory() async {
@@ -1930,7 +2006,14 @@ extension _HomePageUi on _PhoneHomeScreenState {
       ),
     );
     if (category == null || !mounted) return;
-    final pin = _PinnedCategory(source.id, category.id, category.name);
+    final customName = await _askPinName(category.name, category.name);
+    if (customName == null || !mounted) return;
+    final pin = _PinnedCategory(
+      source.id,
+      category.id,
+      category.name,
+      customName: customName,
+    );
     if (_pins.any((entry) => entry.key == pin.key)) return;
     if (_pins.length >= 12) {
       ScaffoldMessenger.of(
@@ -1983,6 +2066,9 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
   String _status = '';
   int _generation = 0;
   bool _applied = false;
+  // 本轮是否远程刷新：默认分片源走本地缓存，点「远程刷新」才 force 联网；
+  // 续页跟随本轮模式，首屏与续页数据源一致。
+  bool _remoteRefresh = false;
 
   LocalStore get store => widget.store;
 
@@ -2044,9 +2130,10 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
     }
   }
 
-  Future<void> _load({bool more = false}) async {
+  Future<void> _load({bool more = false, bool remoteRefresh = false}) async {
     if (_draftSources.isEmpty || _loading || _loadingMore) return;
     if (more && !_hasMore) return;
+    if (!more) _remoteRefresh = remoteRefresh;
     final generation = ++_generation;
     setState(() {
       _loading = !more;
@@ -2072,7 +2159,10 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
         category: category,
         sort: remoteCatalogSortParam(capabilities, _draftSort),
         more: more,
-        force: !more,
+        force: _remoteRefresh ? true : !more,
+        localFirstSources: _remoteRefresh
+            ? const {}
+            : _draftSources.where(_shardSources.contains).toSet(),
         onProgress: (progress) {
           if (!mounted || generation != _generation) return;
           setState(() {
@@ -2088,7 +2178,7 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
         _loading = false;
         _loadingMore = false;
         _status = page.warning.isEmpty
-            ? '共 ${_items.length} 部${page.hasMore ? ' · 下拉加载更多' : ''}'
+            ? '${_remoteRefresh ? '远程刷新' : _draftSources.any(_shardSources.contains) ? '本地缓存' : '远程'} · 共 ${_items.length} 部${page.hasMore ? ' · 下拉加载更多' : ''}'
             : page.warning;
       });
     } catch (error) {
@@ -2290,9 +2380,22 @@ class _PhoneFilterPageState extends State<_PhoneFilterPage> {
             ),
           ],
           const SizedBox(height: 20),
-          FilledButton(
-            onPressed: _loading ? null : () => unawaited(_load()),
-            child: Text(_loading ? '加载中…' : '查看结果'),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton(
+                  onPressed: _loading ? null : () => unawaited(_load()),
+                  child: Text(_loading ? '加载中…' : '查看结果'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: _loading
+                    ? null
+                    : () => unawaited(_load(remoteRefresh: true)),
+                child: const Text('远程刷新'),
+              ),
+            ],
           ),
           if (_status.isNotEmpty) ...[
             const SizedBox(height: 12),
@@ -2546,7 +2649,8 @@ class _PhoneSearchPageState extends State<_PhoneSearchPage> {
         query: text,
         searchMode: widget.store.searchMode,
         more: more,
-        force: !more,
+        // 本地模式首屏不 force，否则原生跳过分片索引只搜内存剧库。
+        force: widget.store.searchMode == 'local' ? false : !more,
         onProgress: (progress) {
           if (!mounted || generation != _generation) return;
           setState(() {

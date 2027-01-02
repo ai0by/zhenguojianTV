@@ -22,6 +22,7 @@ import (
 
 type nativeStreamAsset struct {
 	address     string
+	alternates  []string
 	data        []byte
 	contentType string
 	total       int64
@@ -138,6 +139,54 @@ func (stream *nativeStreamServer) nativeRequest(request *http.Request) (*http.Re
 	return stream.downloader.doMediaRequestWithClient(request, &client)
 }
 
+// nativeFetchAsset 按域名覆盖数组逐个试：首选失败（网络错误或非
+// 200/206）换下一个域名同路径重试，全部失败返回最后一个 HTTP 响应
+// （无响应时返回错误）。播放、预载、预缓存共用。
+func (stream *nativeStreamServer) nativeFetchAsset(ctx context.Context, session *nativeStreamSession, asset nativeStreamAsset, method string, headers map[string]string) (*http.Response, error) {
+	addresses := append([]string{asset.address}, asset.alternates...)
+	var lastResponse *http.Response
+	var lastErr error
+	for _, address := range addresses {
+		if ctx.Err() != nil {
+			break
+		}
+		upstream, err := http.NewRequestWithContext(ctx, method, address, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		upstream.Header.Set("User-Agent", userAgent)
+		if session != nil && session.referer != "" {
+			upstream.Header.Set("Referer", session.referer)
+		}
+		for name, value := range headers {
+			upstream.Header.Set(name, value)
+		}
+		response, err := stream.nativeRequest(upstream)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if response.StatusCode == http.StatusOK || response.StatusCode == http.StatusPartialContent {
+			if lastResponse != nil {
+				lastResponse.Body.Close()
+			}
+			return response, nil
+		}
+		if lastResponse != nil {
+			lastResponse.Body.Close()
+		}
+		lastResponse = response
+	}
+	if lastResponse != nil {
+		return lastResponse, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("媒体地址无效")
+	}
+	return nil, lastErr
+}
+
 var nativePlaylistURI = regexp.MustCompile(`URI="([^"]+)"`)
 
 // newNativeStreamServer 起一个本机流代理。
@@ -218,7 +267,8 @@ func (stream *nativeStreamServer) nativeOpen(media providerMedia) (string, strin
 	}
 	stream.sessions[token] = session
 	stream.mu.Unlock()
-	entry := nativeStreamAsset{address: media.URL, contentType: "video/mp4"}
+	candidates := domainOverrideURLs(source, domainRewritePlay, media.URL)
+	entry := nativeStreamAsset{address: candidates[0], alternates: candidates[1:], contentType: "video/mp4"}
 	if parsed, err := url.Parse(media.URL); err == nil && strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8") {
 		entry.contentType = "application/vnd.apple.mpegurl"
 	}
@@ -287,13 +337,11 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 				return ""
 			}
 			address := parsed.ResolveReference(relative).String()
-			// 播放列表里的绝对/相对分片地址也走域名改写表：奶香香分片域
-			// tsbfnxx.com:65、155 旧播放域等能随配置切到更快的媒体域。
-			address = applyDomainRewrite(session.source, domainRewritePlay, address)
-			if !isProviderHTTPMediaURL(address) {
+			candidates := domainOverrideURLs(session.source, domainRewritePlay, address)
+			if !isProviderHTTPMediaURL(candidates[0]) {
 				return ""
 			}
-			asset := nativeStreamAsset{address: address, contentType: contentType}
+			asset := nativeStreamAsset{address: candidates[0], alternates: candidates[1:], contentType: contentType}
 			if key && len(session.key) == 16 {
 				asset.data = append([]byte{}, session.key...)
 				asset.contentType = "application/octet-stream"
@@ -541,21 +589,13 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 			// leader 失败/被 seek 取消：下一轮尝试自己当 leader。
 		}
 	}
-	upstream, err := http.NewRequestWithContext(ctx, request.Method, asset.address, nil)
-	if err != nil {
-		http.Error(writer, "媒体地址无效", http.StatusBadGateway)
-		return
-	}
-	upstream.Header.Set("User-Agent", userAgent)
-	if session.referer != "" {
-		upstream.Header.Set("Referer", session.referer)
-	}
+	headers := map[string]string{}
 	for _, name := range []string{"Range", "If-Range"} {
 		if value := request.Header.Get(name); value != "" {
-			upstream.Header.Set(name, value)
+			headers[name] = value
 		}
 	}
-	response, err := stream.nativeRequest(upstream)
+	response, err := stream.nativeFetchAsset(ctx, session, asset, request.Method, headers)
 	if err != nil {
 		http.Error(writer, "读取媒体失败，请重试", http.StatusBadGateway)
 		return
@@ -563,12 +603,12 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
-		err := stream.downloader.catalogResponseError(upstream, response, body)
+		err := stream.downloader.catalogResponseError(response.Request, response, body)
 		http.Error(writer, err.Error(), response.StatusCode)
 		return
 	}
 	contentType := strings.ToLower(response.Header.Get("Content-Type"))
-	finalURL := upstream.URL
+	finalURL, _ := url.Parse(asset.address)
 	if response.Request != nil && response.Request.URL != nil {
 		finalURL = response.Request.URL
 	}

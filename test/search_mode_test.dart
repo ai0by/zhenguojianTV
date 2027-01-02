@@ -68,11 +68,11 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  test('search mode persists in local store and defaults to remote', () async {
+  test('search mode persists in local store and defaults to local', () async {
     SharedPreferences.setMockInitialValues(const {});
     final store = LocalStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
-    expect(store.searchMode, 'remote');
+    expect(store.searchMode, 'local');
     await store.setSearchMode('local');
     expect(store.searchMode, 'local');
     await store.setSearchMode('remote');

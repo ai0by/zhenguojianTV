@@ -157,7 +157,7 @@ func TestSenlinCoverRefererAndRepair(t *testing.T) {
 		t.Fatalf("封面 Referer 应为站点域名: %q", got)
 	}
 	address, err := downloader.nativeCoverAddress(context.Background(), nativeDrama{ID: "senlin:101", Source: sourceSenlin})
-	if err != nil || address != "https://img.test/fresh.jpg" {
+	if err != nil || address != "https://2604.senlin2026.com/fresh.jpg" {
 		t.Fatalf("封面修复重取失败: %q %v", address, err)
 	}
 }
@@ -464,7 +464,7 @@ func Test155CoverRewritesToReachablePlayHost(t *testing.T) {
 		Pic:     "https://155p261111.com/20261220/a/1.jpg",
 		PlayURL: "HD$https://2611.v155p.com/20261220/a/index.m3u8",
 	})
-	if drama.Cover != "https://2611.v155p.com/20261220/a/1.jpg" {
+	if drama.Cover != "https://b.v155p261209.com/20261220/a/1.jpg" {
 		t.Fatalf("155 目录封面未按分集主机改写: %q", drama.Cover)
 	}
 }
@@ -778,8 +778,8 @@ func TestSenlinCoverFallbackChain(t *testing.T) {
 			t.Fatalf("森林封面死域名未改写到 2604: %q", got)
 		}
 		addresses := coverDownloadAddresses(sourceSenlin, dead)
-		// 封面不走代理：回退链只有 2604 → 2605 两条直连。
-		if len(addresses) != 2 ||
+		// 覆盖数组 2604 → 2605 + 原死域名兜底。
+		if len(addresses) != 3 ||
 			!strings.HasPrefix(addresses[0], "https://2604.senlin2026.com/") ||
 			!strings.HasPrefix(addresses[1], "https://2605.senlin2026.com/") {
 			t.Fatalf("森林封面回退链错误: %v", addresses)
@@ -799,8 +799,8 @@ func TestSenlinCoverFallbackChain(t *testing.T) {
 	if got := coverDownloadAddresses(source155, "https://1028.slp261028.top/a.jpg"); len(got) != 1 {
 		t.Fatalf("非森林封面不应套回退链: %v", got)
 	}
-	if got := coverDownloadAddresses(sourceSenlin, "https://img.test/a.jpg"); len(got) != 1 || got[0] != "https://img.test/a.jpg" {
-		t.Fatalf("森林其他封面域名不应改写: %v", got)
+	if got := coverDownloadAddresses(sourceSenlin, "https://img.test/a.jpg"); len(got) != 3 || got[2] != "https://img.test/a.jpg" {
+		t.Fatalf("森林封面覆盖链应含原域名兜底: %v", got)
 	}
 }
 
@@ -936,12 +936,12 @@ func TestTaohuaProfileCoverAndAds(t *testing.T) {
 		!isBoundedCatalogSource(sourceTaohua) || !snapshotBaseBucketExempt(sourceTaohua) {
 		t.Fatal("桃花应进快照+基础桶豁免、ac=detail 带分集、pagesize=100、走长视频与有界缓存")
 	}
-	// 封面回退链：25→26→24→23…（公告在用 25），旧缓存地址同样生效，key 按路径归一。
+	// 封面覆盖链：thjpg27（https/http 交错）→ jp98jpg5.bar → 原域名兜底。
 	addresses := coverDownloadAddresses(sourceTaohua, "https://thjpg24.cyou/upload/vod/x.png")
-	if len(addresses) != len(taohuaCoverFallbackHosts)*2 ||
-		!strings.HasPrefix(addresses[0], "https://thjpg25.cyou/") ||
-		!strings.HasPrefix(addresses[1], "http://thjpg25.cyou/") ||
-		!strings.HasPrefix(addresses[2], "https://thjpg26.cyou/") ||
+	if len(addresses) != 6 ||
+		!strings.HasPrefix(addresses[0], "https://thjpg27.cyou/") ||
+		!strings.HasPrefix(addresses[1], "http://thjpg27.cyou/") ||
+		!strings.HasPrefix(addresses[2], "https://jp98jpg5.bar/") ||
 		!strings.HasPrefix(addresses[4], "https://thjpg24.cyou/") {
 		t.Fatalf("桃花封面回退链错误: %v", addresses)
 	}
@@ -953,8 +953,9 @@ func TestTaohuaProfileCoverAndAds(t *testing.T) {
 		coverCacheKeyAddress(sourceTaohua, "https://thjpg25.cyou/upload/vod/x.png") {
 		t.Fatal("桃花封面缓存 key 应按路径归一")
 	}
-	if got := coverDownloadAddresses(sourceSenlin, "https://thjpg24.cyou/x.png"); len(got) != 1 {
-		t.Fatal("非桃花源不应走桃花封面链")
+	if got := coverDownloadAddresses(sourceSenlin, "https://thjpg24.cyou/x.png"); len(got) != 3 ||
+		!strings.HasPrefix(got[0], "https://2604.senlin2026.com/") {
+		t.Fatalf("森林封面应走森林覆盖链: %v", got)
 	}
 	// 广告剥离：正片 thts4.top 多数段，广告 thm3u8.co 少数段。
 	var builder strings.Builder
@@ -1140,10 +1141,10 @@ func Test91MDAndShayuProfiles(t *testing.T) {
 func TestShayuMacrepPlayHostRewrite(t *testing.T) {
 	cases := map[string]string{
 		"https://2603.sysl2026.com/20261201/x/index.m3u8": "https://2603.shayuv261209.com/20261201/x/index.m3u8",
-		"https://cdn2.shayubf3.com/x/index.m3u8":          "https://cdn2.shayuv261209.com/x/index.m3u8",
+		"https://cdn2.shayubf3.com/x/index.m3u8":          "https://2603.shayuv261209.com/x/index.m3u8",
 		"https://2609.sysl2026.com/20261127/x/index.m3u8": "https://2611.sysl2026.com/20261127/x/index.m3u8",
 		"https://2609.sysl2026.com/20261030/x/index.m3u8": "https://2610.sysl2026.com/20261030/x/index.m3u8",
-		"https://2612.sysl2026.com/20261201/x/index.m3u8": "https://2612.sysl2026.com/20261201/x/index.m3u8",
+		"https://2612.sysl2026.com/20261201/x/index.m3u8": "https://2603.shayuv261209.com/20261201/x/index.m3u8",
 	}
 	for in, want := range cases {
 		if got := rewriteMaccmsAPIMediaHost(sourceShayu, in); got != want {
@@ -1157,13 +1158,11 @@ func TestShayuMacrepPlayHostRewrite(t *testing.T) {
 
 func TestTaohuaPlayHostRewrite(t *testing.T) {
 	cases := map[string]string{
-		"https://thm3u8.com/20261201/x/index.m3u8": "https://thm3u8.org/20261201/x/index.m3u8",
-		"https://thm3u8.vip/20261201/x/index.m3u8": "https://thm3u8.co/20261201/x/index.m3u8",
-		"https://thm3u8.org/20261201/x/index.m3u8": "https://thm3u8.org/20261201/x/index.m3u8",
-		"https://thm3u8.co/20261201/x/index.m3u8":  "https://thm3u8.co/20261201/x/index.m3u8",
-		// 2026-12-29 实测 thts4.top 慢域换快域，统一重写到 thm3u8.co
-		// （与 config/domain_rewrites.json revision 202612291500 一致）。
-		"https://thts4.top/20261201/x/seg.ts": "https://thm3u8.co/20261201/x/seg.ts",
+		// 覆盖数组首选 tjm3u8.cc，不看原域名。
+		"https://thm3u8.com/20261201/x/index.m3u8": "https://tjm3u8.cc/20261201/x/index.m3u8",
+		"https://thm3u8.vip/20261201/x/index.m3u8": "https://tjm3u8.cc/20261201/x/index.m3u8",
+		"https://thm3u8.org/20261201/x/index.m3u8": "https://tjm3u8.cc/20261201/x/index.m3u8",
+		"https://thts4.top/20261201/x/seg.ts":      "https://tjm3u8.cc/20261201/x/seg.ts",
 	}
 	for in, want := range cases {
 		if got := rewriteMaccmsAPIMediaHost(sourceTaohua, in); got != want {
@@ -1241,8 +1240,8 @@ func TestMaccmsBigSourcesPageSizeDetailAndSnapshot(t *testing.T) {
 		t.Fatalf("鲨鱼搜索失败: %v %v", items, err)
 	}
 	if items[0].Desc != "鲨鱼简介" ||
-		!strings.Contains(items[0].PlayURL, "https://cdn.test/1.m3u8") ||
-		!strings.Contains(items[0].PlayURL, "https://cdn.test/2.m3u8") ||
+		!strings.Contains(items[0].PlayURL, "https://2603.shayuv261209.com/1.m3u8") ||
+		!strings.Contains(items[0].PlayURL, "https://2603.shayuv261209.com/2.m3u8") ||
 		items[0].EpisodeCount != 2 {
 		t.Fatalf("鲨鱼目录行应带简介与全部分集: %+v", items[0])
 	}

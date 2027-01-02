@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,18 +12,15 @@ import (
 	"time"
 )
 
-// 通用域名改写表：站方迁移播放/封面域名后，旧快照/收藏/缓存里的旧地址
-// 按规则换到新域名（路径、查询不变）。规则放远程
-// config/domain_rewrites.json，随镜像池一起拉取缓存，改规则不用发版；
-// 远程没拉到时用内置兜底规则。远程规则与内置同键（source+kind+
-// hostFrom+pathPrefix）时远程胜出，其余合并。
+// 域名覆盖表：每源每类（play/cover）一组域名数组，URL 的 host 被数组
+// 覆盖、路径不变，按数组顺序逐个试、哪个通走哪个，原 host 不在数组里
+// 时排最后兜底。没有 from：站方换新域名族就是往数组前面加一条。
+// 数组条目可带协议（http://un.example.com 强制 http）或路径前缀
+// （2611.example.com/202611 只对该前缀路径生效，鲨鱼按月分流）。
+// 配置放远程 config/domain_rewrites.json（加密信封），改数组不用发版；
+// 远程没拉到时用内置兜底数组。远程同源同类数组整体覆盖内置。
 const domainRewriteConfigPath = "gh/ai0by/zhenguojianTV@main/config/domain_rewrites.json"
 
-// domainRewriteSecret 派生远程域名改写表的解密密钥。
-// 与 scripts/domain_rewrites_crypto.py 的 SECRET 必须一致：
-// sha256(SECRET) 得到 AES-256 密钥，nonce 12 字节前置。密文信封格式与
-// source_mirrors.json 相同（version=2），但只认 version=1 明文的旧版客户端
-// 会退回内置规则，必须升级才能拿到最新改写表。
 const domainRewriteSecret = "zhenguojianTV/domain-rewrites/v2"
 
 var domainRewriteConfigURLs = []string{
@@ -37,201 +35,254 @@ const (
 	domainRewriteCover = "cover"
 )
 
-type domainRewriteRule struct {
-	Source     string `json:"source"`
-	HostFrom   string `json:"hostFrom"`
-	HostTo     string `json:"hostTo"`
-	Kind       string `json:"kind"`
-	PathPrefix string `json:"pathPrefix,omitempty"`
-	SchemeTo   string `json:"schemeTo,omitempty"`
+type domainOverrideHosts struct {
+	Play  []string `json:"play,omitempty"`
+	Cover []string `json:"cover,omitempty"`
 }
 
 type domainRewriteDocument struct {
-	Version    int                 `json:"version"`
-	Revision   int64               `json:"revision"`
-	TTLSeconds int                 `json:"ttlSeconds"`
-	Rules      []domainRewriteRule `json:"rules"`
+	Version    int                            `json:"version"`
+	Revision   int64                          `json:"revision"`
+	TTLSeconds int                            `json:"ttlSeconds"`
+	Sources    map[string]domainOverrideHosts `json:"sources,omitempty"`
+	// 旧版 from→to 规则（version=1），CDN 滞后时兼容转换：hostTo 收进
+	// 对应源/类的数组，pathPrefix/schemeTo 编进条目。
+	Rules []struct {
+		Source     string `json:"source"`
+		HostFrom   string `json:"hostFrom"`
+		HostTo     string `json:"hostTo"`
+		Kind       string `json:"kind"`
+		PathPrefix string `json:"pathPrefix,omitempty"`
+		SchemeTo   string `json:"schemeTo,omitempty"`
+	} `json:"rules,omitempty"`
 }
 
-// 内置兜底规则（与 config/domain_rewrites.json 保持一致）：
-// 桃花播放 thm3u8.com→.org、.vip→.co（2026-12-26 主站公告）；
-// 桃花分片域 aits1→aim3u8、thts4→thm3u8.co（2026-12-29 实测慢域换快域）；
-// 鲨鱼 macrep 播放迁移（2026-12-26 公告 58 条，2609 按路径月份分流）
-// 与封面旧域 sycdn→un（http）；森林封面死域→2604 别名；黑桃 vod→play；
-// 155 播放 2612→b.v155p261209（实测更快，b.v155p.com 按 2026-12-09 公告迁移）；
-// 奶香香播放 vostrely→bfkjnwevjvnxx（2026-12-29 公告），分片域 tsbfnxx→同域
-// （443 直连实测比 :65 快）；桃花 AI 短剧封面 98jpg1.vip→jp98jpg5.bar
-// （2026-12-29 实测同路径 200 / 108KB / 26~36MB/s，旧域 TLS 被重置）；
-// 黄果AI 封面旧域 pic.tuafjz.cn 已 DNS 失效 → pic.efzstic.cn（2026-12-31 实测，
-// 新站详情页/列表封面都是这个域）。黄果AI 封面、黄果旧版相对路径封面基址
-// （legacyImageBaseURL）与 pic.zdmhyg.cn 都走本表：以后站方再换封面域，只改
-// 远端 config/domain_rewrites.json（source+kind=cover），不用发版；内置规则是
-// 拉不到远端时的本机保底。
-var builtinDomainRewriteRules = []domainRewriteRule{
-	{Source: sourceTaohua, HostFrom: "thm3u8.com", HostTo: "thm3u8.org", Kind: domainRewritePlay},
-	{Source: sourceTaohua, HostFrom: "thm3u8.vip", HostTo: "thm3u8.co", Kind: domainRewritePlay},
-	{Source: sourceTaohua, HostFrom: "aits1.vip", HostTo: "aim3u8.vip", Kind: domainRewritePlay},
-	{Source: sourceTaohua, HostFrom: "thts4.top", HostTo: "thm3u8.co", Kind: domainRewritePlay},
-	{Source: sourceTaohua, HostFrom: "98jpg1.vip", HostTo: "jp98jpg5.bar", Kind: domainRewriteCover},
-	{Source: sourceShayu, HostFrom: "2603.sysl2026.com", HostTo: "2603.shayuv261209.com", Kind: domainRewritePlay},
-	{Source: sourceShayu, HostFrom: "cdn2.shayubf3.com", HostTo: "cdn2.shayuv261209.com", Kind: domainRewritePlay},
-	{Source: sourceShayu, HostFrom: "2609.sysl2026.com", HostTo: "2611.sysl2026.com", Kind: domainRewritePlay, PathPrefix: "/202611"},
-	{Source: sourceShayu, HostFrom: "2609.sysl2026.com", HostTo: "2610.sysl2026.com", Kind: domainRewritePlay, PathPrefix: "/202610"},
-	{Source: sourceShayu, HostFrom: "sycdn.kd-pic6669.com", HostTo: "un.shayu260522.top", Kind: domainRewriteCover, SchemeTo: "http"},
-	{Source: sourceShayu, HostFrom: "un.shayu260522.top", HostTo: "un.shayu260522.top", Kind: domainRewriteCover, SchemeTo: "http"},
-	{Source: sourceSenlin, HostFrom: "1028.slp261028.top", HostTo: "2604.senlin2026.com", Kind: domainRewriteCover},
-	{Source: sourceSenlin, HostFrom: "1111.slp261111.top", HostTo: "2604.senlin2026.com", Kind: domainRewriteCover},
-	{Source: sourceHeitao, HostFrom: "vod.djqiepian.app", HostTo: "play.djqiepian.app", Kind: domainRewritePlay},
-	{Source: sourceHeitao, HostFrom: "vod.djqiepian.app", HostTo: "play.djqiepian.app", Kind: domainRewriteCover},
-	{Source: source155, HostFrom: "2612.v155p.com", HostTo: "b.v155p261209.com", Kind: domainRewritePlay},
-	{Source: source155, HostFrom: "b.v155p.com", HostTo: "b.v155p261209.com", Kind: domainRewritePlay},
-	{Source: sourceNaixx, HostFrom: "vostrely.com", HostTo: "bfkjnwevjvnxx.com", Kind: domainRewritePlay},
-	{Source: sourceNaixx, HostFrom: "tsbfnxx.com", HostTo: "bfkjnwevjvnxx.com", Kind: domainRewritePlay},
-	{Source: sourceHuangguoAI, HostFrom: "pic.tuafjz.cn", HostTo: "pic.efzstic.cn", Kind: domainRewriteCover},
+// 内置兜底数组（与 config/domain_rewrites.json 保持一致）。
+var builtinDomainOverrides = map[string]domainOverrideHosts{
+	sourceTaohua: {
+		Play:  []string{"tjm3u8.cc", "thm3u8.org", "thm3u8.co", "aim3u8.vip"},
+		Cover: []string{"thjpg27.cyou", "jp98jpg5.bar"},
+	},
+	sourceShayu: {
+		Play: []string{
+			"2603.shayuv261209.com", "cdn2.shayuv261209.com",
+			"2611.sysl2026.com/202611", "2610.sysl2026.com/202610",
+		},
+		Cover: []string{"http://un.shayu260522.top"},
+	},
+	sourceSenlin: {
+		Cover: []string{"2604.senlin2026.com", "2605.senlin2026.com"},
+	},
+	sourceHeitao: {
+		Play:  []string{"play.djqiepian.app"},
+		Cover: []string{"play.djqiepian.app"},
+	},
+	source155: {
+		Play: []string{"b.v155p261209.com"},
+	},
+	sourceNaixx: {
+		Play:  []string{"bfkjnwevjvnxx.com"},
+		Cover: []string{"guzwiayz.com"},
+	},
+	sourceHuangguoAI: {
+		Cover: []string{"pic.efzstic.cn"},
+	},
 }
 
 var domainRewriteCache struct {
 	sync.Mutex
 	expires time.Time
-	rules   []domainRewriteRule
+	sources map[string]domainOverrideHosts
 }
 
-func validDomainRewriteHost(host string) bool {
-	host = strings.ToLower(strings.TrimSpace(host))
-	if host == "" || len(host) > 253 || strings.ContainsAny(host, "/:?#@ ") {
-		return false
+type domainOverrideEntry struct {
+	scheme string
+	host   string
+	prefix string
+}
+
+func parseDomainOverrideEntry(raw string) (domainOverrideEntry, bool) {
+	text := strings.ToLower(strings.TrimSpace(raw))
+	entry := domainOverrideEntry{}
+	if strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://") {
+		parts := strings.SplitN(text, "://", 2)
+		entry.scheme, text = parts[0], parts[1]
 	}
-	return strings.Contains(host, ".")
+	if index := strings.Index(text, "/"); index >= 0 {
+		entry.prefix = text[index:]
+		text = text[:index]
+	}
+	entry.host = text
+	if entry.host == "" || len(entry.host) > 253 ||
+		strings.ContainsAny(entry.host, ":?#@ ") || !strings.Contains(entry.host, ".") {
+		return domainOverrideEntry{}, false
+	}
+	return entry, true
 }
 
-func parseDomainRewriteDocument(body []byte) ([]domainRewriteRule, time.Duration, int64) {
-	plain, err := decryptRemoteEnvelope(body, domainRewriteSecret, "远程域名改写配置")
+func sanitizeDomainOverrideHosts(hosts []string) []string {
+	out := make([]string, 0, len(hosts))
+	seen := map[string]bool{}
+	for _, raw := range hosts {
+		entry, ok := parseDomainOverrideEntry(raw)
+		if !ok {
+			continue
+		}
+		text := entry.host + entry.prefix
+		if entry.scheme != "" {
+			text = entry.scheme + "://" + text
+		}
+		if seen[text] {
+			continue
+		}
+		seen[text] = true
+		out = append(out, text)
+		if len(out) >= 16 {
+			break
+		}
+	}
+	return out
+}
+
+func parseDomainRewriteDocument(body []byte) (map[string]domainOverrideHosts, time.Duration, int64) {
+	plain, err := decryptRemoteEnvelope(body, domainRewriteSecret, "远程域名覆盖配置")
 	if err != nil {
 		return nil, 0, 0
 	}
 	var doc domainRewriteDocument
-	if json.Unmarshal(plain, &doc) != nil || doc.Version != 1 {
+	if json.Unmarshal(plain, &doc) != nil || (doc.Version != 1 && doc.Version != 2) {
 		return nil, 0, 0
 	}
 	ttl := time.Duration(doc.TTLSeconds) * time.Second
 	if ttl < 10*time.Minute || ttl > 24*time.Hour {
 		ttl = 6 * time.Hour
 	}
-	rules := make([]domainRewriteRule, 0, len(doc.Rules))
-	for _, rule := range doc.Rules {
-		rule.Source = canonicalProviderSource(strings.TrimSpace(rule.Source))
-		rule.HostFrom = strings.ToLower(strings.TrimSpace(rule.HostFrom))
-		rule.HostTo = strings.ToLower(strings.TrimSpace(rule.HostTo))
-		rule.Kind = strings.ToLower(strings.TrimSpace(rule.Kind))
-		if rule.Source == "" || !validDomainRewriteHost(rule.HostFrom) ||
-			!validDomainRewriteHost(rule.HostTo) ||
-			(rule.Kind != domainRewritePlay && rule.Kind != domainRewriteCover) ||
-			(rule.SchemeTo != "" && rule.SchemeTo != "http" && rule.SchemeTo != "https") ||
-			(rule.PathPrefix != "" && !strings.HasPrefix(rule.PathPrefix, "/")) {
+	sources := map[string]domainOverrideHosts{}
+	for source, hosts := range doc.Sources {
+		canonical := canonicalProviderSource(strings.TrimSpace(source))
+		if canonical == "" {
 			continue
 		}
-		rules = append(rules, rule)
-		if len(rules) >= 256 {
-			break
+		clean := domainOverrideHosts{
+			Play:  sanitizeDomainOverrideHosts(hosts.Play),
+			Cover: sanitizeDomainOverrideHosts(hosts.Cover),
 		}
+		if len(clean.Play) == 0 && len(clean.Cover) == 0 {
+			continue
+		}
+		sources[canonical] = clean
 	}
-	if len(rules) == 0 {
+	for _, rule := range doc.Rules {
+		canonical := canonicalProviderSource(strings.TrimSpace(rule.Source))
+		kind := strings.ToLower(strings.TrimSpace(rule.Kind))
+		if canonical == "" || (kind != domainRewritePlay && kind != domainRewriteCover) {
+			continue
+		}
+		entry := strings.ToLower(strings.TrimSpace(rule.HostTo))
+		if rule.SchemeTo != "" {
+			entry = strings.ToLower(rule.SchemeTo) + "://" + entry
+		}
+		entry += rule.PathPrefix
+		hosts := sources[canonical]
+		if kind == domainRewritePlay {
+			hosts.Play = sanitizeDomainOverrideHosts(append(hosts.Play, entry))
+		} else {
+			hosts.Cover = sanitizeDomainOverrideHosts(append(hosts.Cover, entry))
+		}
+		sources[canonical] = hosts
+	}
+	if len(sources) == 0 {
 		return nil, 0, 0
 	}
-	return rules, ttl, doc.Revision
+	return sources, ttl, doc.Revision
 }
 
-// currentDomainRewriteRules 返回生效规则：内置兜底与远程合并，远程同键胜出。
-func currentDomainRewriteRules() []domainRewriteRule {
+// currentDomainOverrides 返回生效数组：远程同源同类整体覆盖内置，
+// 远程没配的源/类用内置兜底。
+func currentDomainOverrides() map[string]domainOverrideHosts {
 	domainRewriteCache.Lock()
-	remote := domainRewriteCache.rules
+	remote := domainRewriteCache.sources
 	domainRewriteCache.Unlock()
 	if len(remote) == 0 {
-		return builtinDomainRewriteRules
+		return builtinDomainOverrides
 	}
-	key := func(r domainRewriteRule) string {
-		return r.Source + "|" + r.Kind + "|" + r.HostFrom + "|" + r.PathPrefix
+	merged := make(map[string]domainOverrideHosts, len(builtinDomainOverrides)+len(remote))
+	for source, hosts := range builtinDomainOverrides {
+		merged[source] = hosts
 	}
-	merged := make(map[string]domainRewriteRule, len(builtinDomainRewriteRules)+len(remote))
-	order := make([]string, 0, len(builtinDomainRewriteRules)+len(remote))
-	for _, rule := range append(append([]domainRewriteRule{}, builtinDomainRewriteRules...), remote...) {
-		k := key(rule)
-		if _, exists := merged[k]; !exists {
-			order = append(order, k)
+	for source, hosts := range remote {
+		current := merged[source]
+		if len(hosts.Play) > 0 {
+			current.Play = hosts.Play
 		}
-		merged[k] = rule
+		if len(hosts.Cover) > 0 {
+			current.Cover = hosts.Cover
+		}
+		merged[source] = current
 	}
-	rules := make([]domainRewriteRule, 0, len(order))
-	for _, k := range order {
-		rules = append(rules, merged[k])
-	}
-	return rules
+	return merged
 }
 
-func matchDomainRewriteRule(rules []domainRewriteRule, source, kind, host, path string) *domainRewriteRule {
-	var fallback *domainRewriteRule
-	for i := range rules {
-		rule := &rules[i]
-		if rule.Source != source || rule.Kind != kind || rule.HostFrom != host {
-			continue
-		}
-		if rule.PathPrefix == "" {
-			fallback = rule
-			continue
-		}
-		if strings.HasPrefix(path, rule.PathPrefix) {
-			return rule
-		}
-	}
-	return fallback
-}
-
-// applyDomainRewrite 按改写表换域名。kind 为 play/cover；
-// pathPrefix 规则优先于无前缀规则。支持链式改写（旧域→过渡域→现役域），
-// 最多 4 跳并防环：内置兜底把 pic.tuafjz.cn 换到 pic.efzstic.cn 后，远端还能
-// 继续配 pic.efzstic.cn → 下一个域，旧快照里两代之前的地址也能一次到位。
-func applyDomainRewrite(source, kind, raw string) string {
+// domainOverrideURLs 生成覆盖候选：数组域名按序套原路径（带路径前缀的
+// 条目只对匹配路径生效并排在无前缀条目前），原地址不在候选里时排最后。
+// 该源/类没配数组时只返回原地址。
+func domainOverrideURLs(source, kind, raw string) []string {
 	canonical := canonicalProviderSource(source)
-	if canonical == "" || strings.TrimSpace(raw) == "" {
-		return raw
-	}
 	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || parsed.Host == "" {
-		return raw
+	if canonical == "" || err != nil || parsed.Host == "" ||
+		net.ParseIP(parsed.Hostname()) != nil {
+		return []string{raw}
 	}
-	rules := currentDomainRewriteRules()
-	changed := false
-	visited := map[string]bool{}
-	for hops := 0; hops < 4; hops++ {
-		host := strings.ToLower(parsed.Hostname())
-		if visited[host] {
-			break
+	hosts := currentDomainOverrides()[canonical]
+	entries := hosts.Play
+	if kind == domainRewriteCover {
+		entries = hosts.Cover
+	}
+	if len(entries) == 0 {
+		return []string{raw}
+	}
+	var prefixed, plain []string
+	seen := map[string]bool{}
+	add := func(list *[]string, candidate string) {
+		if !seen[candidate] {
+			seen[candidate] = true
+			*list = append(*list, candidate)
 		}
-		visited[host] = true
-		rule := matchDomainRewriteRule(rules, canonical, kind, host, parsed.Path)
-		if rule == nil {
-			break
+	}
+	for _, text := range entries {
+		entry, ok := parseDomainOverrideEntry(text)
+		if !ok {
+			continue
 		}
-		if rule.SchemeTo != "" {
-			parsed.Scheme = rule.SchemeTo
-			changed = true
+		candidate := *parsed
+		candidate.Host = entry.host
+		if entry.scheme != "" {
+			candidate.Scheme = entry.scheme
 		}
-		if rule.HostTo != "" && rule.HostTo != host {
-			if visited[rule.HostTo] {
-				break
+		if entry.prefix != "" {
+			if strings.HasPrefix(parsed.Path, entry.prefix) {
+				add(&prefixed, candidate.String())
 			}
-			parsed.Host = rule.HostTo
-			changed = true
+			continue
 		}
+		add(&plain, candidate.String())
 	}
-	if !changed {
-		return raw
+	urls := append(prefixed, plain...)
+	if len(urls) == 0 {
+		return []string{raw}
 	}
-	return parsed.String()
+	if !seen[raw] {
+		urls = append(urls, raw)
+	}
+	return urls
 }
 
-// refreshDomainRewrites 随镜像池拉取远程改写表：多线并行、先比 revision。
-// 缓存未过期直接返回；拉取失败保留旧规则/内置兜底，10 分钟后重试。
+// applyDomainRewrite 取覆盖数组第一个候选（目录行/封面入口归一化用）；
+// 真正逐个试在播放拉取与封面尝试链里走 domainOverrideURLs 全表。
+func applyDomainRewrite(source, kind, raw string) string {
+	return domainOverrideURLs(source, kind, raw)[0]
+}
+
 func (d *Downloader) refreshDomainRewrites(ctx context.Context) {
 	now := time.Now()
 	domainRewriteCache.Lock()
@@ -239,36 +290,35 @@ func (d *Downloader) refreshDomainRewrites(ctx context.Context) {
 		domainRewriteCache.Unlock()
 		return
 	}
-	// 先占位防并发重复拉取，失败时改成 10 分钟重试。
 	domainRewriteCache.expires = now.Add(time.Hour)
 	domainRewriteCache.Unlock()
 
 	fetchCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	type outcome struct {
-		rules    []domainRewriteRule
+		sources  map[string]domainOverrideHosts
 		ttl      time.Duration
 		revision int64
 	}
 	outcomes := make(chan outcome, len(domainRewriteConfigURLs))
 	for _, endpoint := range domainRewriteConfigURLs {
 		go func(endpoint string) {
-			rules, ttl, revision := d.fetchDomainRewriteDocument(fetchCtx, endpoint)
-			outcomes <- outcome{rules: rules, ttl: ttl, revision: revision}
+			sources, ttl, revision := d.fetchDomainRewriteDocument(fetchCtx, endpoint)
+			outcomes <- outcome{sources: sources, ttl: ttl, revision: revision}
 		}(endpoint)
 	}
-	var best []domainRewriteRule
+	var best map[string]domainOverrideHosts
 	var bestTTL time.Duration
 	bestRevision := int64(-1)
 	for range domainRewriteConfigURLs {
 		result := <-outcomes
-		if len(result.rules) > 0 && result.revision > bestRevision {
-			best, bestTTL, bestRevision = result.rules, result.ttl, result.revision
+		if len(result.sources) > 0 && result.revision > bestRevision {
+			best, bestTTL, bestRevision = result.sources, result.ttl, result.revision
 		}
 	}
 	domainRewriteCache.Lock()
 	if len(best) > 0 {
-		domainRewriteCache.rules = best
+		domainRewriteCache.sources = best
 		domainRewriteCache.expires = now.Add(bestTTL)
 	} else {
 		domainRewriteCache.expires = now.Add(10 * time.Minute)
@@ -276,15 +326,13 @@ func (d *Downloader) refreshDomainRewrites(ctx context.Context) {
 	domainRewriteCache.Unlock()
 }
 
-func (d *Downloader) fetchDomainRewriteDocument(ctx context.Context, endpoint string) ([]domainRewriteRule, time.Duration, int64) {
+func (d *Downloader) fetchDomainRewriteDocument(ctx context.Context, endpoint string) (map[string]domainOverrideHosts, time.Duration, int64) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, 0, 0
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", userAgent)
-	// 独立 client：不走目录请求闸门/站源代理，CDN 配置直连即可；
-	// 也避免后台刷新污染站源请求计数与竞速。
 	client := &http.Client{Timeout: 1500 * time.Millisecond}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -304,6 +352,6 @@ func (d *Downloader) fetchDomainRewriteDocument(ctx context.Context, endpoint st
 func resetDomainRewriteCache() {
 	domainRewriteCache.Lock()
 	domainRewriteCache.expires = time.Time{}
-	domainRewriteCache.rules = nil
+	domainRewriteCache.sources = nil
 	domainRewriteCache.Unlock()
 }

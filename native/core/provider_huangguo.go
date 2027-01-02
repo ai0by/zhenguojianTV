@@ -762,11 +762,12 @@ func (d *Downloader) fetchProviderTextViaProxy(ctx context.Context, rawURL, refe
 		return "", errProxyFallbackUnavailable
 	}
 	var lastErr error
-	for _, template := range d.proxyPool(ctx) {
+	for _, template := range d.orderedProxyPool(ctx) {
 		body, err := d.fetchProviderTextTimeout(
 			withoutProxyFallback(ctx), rawURL,
 			expandProxyTemplate(template, rawURL), referer, providerTimeout)
 		if err == nil && body != "" {
+			d.rememberPreferredProxyTemplate(template)
 			return body, nil
 		}
 		lastErr = err

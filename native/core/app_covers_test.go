@@ -124,22 +124,22 @@ func TestCoverPreferredOriginPersistCircuitAndCap(t *testing.T) {
 		return sourceFixtureResponse(request, http.StatusNotFound, "x"), nil
 	})
 	cache := newNativeCoverCache(dir, downloader)
-	cache.noteCoverOrigin(sourceTaohua, "http://thjpg25.cyou/a.jpg", true)
+	cache.noteCoverOrigin(sourceTaohua, "http://thjpg27.cyou/a.jpg", true)
 	ordered := cache.orderedCoverAddresses(sourceTaohua, "https://thjpg24.cyou/upload/vod/x.png")
-	if len(ordered) != len(taohuaCoverFallbackHosts)*2 ||
-		ordered[0] != "http://thjpg25.cyou/upload/vod/x.png" {
+	if len(ordered) != 6 ||
+		ordered[0] != "http://thjpg27.cyou/upload/vod/x.png" {
 		t.Fatalf("preferred origin 未排首或候选链被截断: %v", ordered)
 	}
 	reloaded := newNativeCoverCache(dir, downloader)
-	if got := reloaded.preferred[sourceTaohua].Origin; got != "http://thjpg25.cyou" {
+	if got := reloaded.preferred[sourceTaohua].Origin; got != "http://thjpg27.cyou" {
 		t.Fatalf("preferred 未持久化: %q", got)
 	}
 	for i := 0; i < 3; i++ {
-		reloaded.noteCoverOrigin(sourceTaohua, "http://thjpg25.cyou/a.jpg", false)
+		reloaded.noteCoverOrigin(sourceTaohua, "http://thjpg27.cyou/a.jpg", false)
 	}
 	ordered = reloaded.orderedCoverAddresses(sourceTaohua, "https://thjpg24.cyou/upload/vod/x.png")
-	if len(ordered) != len(taohuaCoverFallbackHosts)*2 ||
-		ordered[1] != "http://thjpg25.cyou/upload/vod/x.png" {
+	if len(ordered) != 6 ||
+		ordered[1] != "http://thjpg27.cyou/upload/vod/x.png" {
 		t.Fatalf("熔断后 preferred 应只降一位且保留完整候选链: %v", ordered)
 	}
 	// 404/410/无效图片是单张封面的问题，不能熔断整个 origin；超时/5xx 才计入。

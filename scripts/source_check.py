@@ -1745,7 +1745,7 @@ def main():
         in_pool = e["host"] in known
         # 替换类：新域名未被改写表覆盖才算信号；公布类：池外才算
         if e["kind"].endswith("_replace"):
-            covered = any(r.get("source") == e["source"] and r.get("hostFrom") == e["from"]
+            covered = any(r.get("source") == e["source"]
                           and r.get("hostTo") == e["to"] for r in rules)
             in_effect = e["kind"] == "cover_replace" and e["to"] in media.get(e["source"], {}).get("cover_hosts", [])
             signals.append({**e, "in_pool": in_pool, "rewrite_covered": covered,

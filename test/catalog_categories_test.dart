@@ -293,7 +293,12 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(repository.searchModes, isNotEmpty);
+    expect(repository.searchModes.last, 'local');
+    await tester.tap(find.byKey(const ValueKey('search-mode-remote')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
     expect(repository.searchModes.last, 'remote');
+    expect(store.searchMode, 'remote');
     await tester.tap(find.byKey(const ValueKey('search-mode-local')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));

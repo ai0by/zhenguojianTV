@@ -324,15 +324,7 @@ func (stream *nativeStreamServer) nativePrecacheStream(ctx context.Context, toke
 // 只接受 200：206 说明只拿到片段，存下来没有意义。返回值里第二个是
 // **跳转后的最终地址**，仅用于给播放列表做相对地址基准。
 func (stream *nativeStreamServer) nativeFetchFull(ctx context.Context, session *nativeStreamSession, asset nativeStreamAsset, pacer *nativePrecachePacer) (nativeStreamAsset, string, bool) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.address, nil)
-	if err != nil {
-		return asset, asset.address, false
-	}
-	request.Header.Set("User-Agent", userAgent)
-	if session.referer != "" {
-		request.Header.Set("Referer", session.referer)
-	}
-	response, err := stream.nativeRequest(request)
+	response, err := stream.nativeFetchAsset(ctx, session, asset, http.MethodGet, nil)
 	if err != nil {
 		return asset, asset.address, false
 	}

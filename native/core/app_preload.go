@@ -115,17 +115,11 @@ func (stream *nativeStreamServer) nativePrefetch(ctx context.Context, token, ent
 		playlist := strings.Contains(asset.contentType, "mpegurl")
 		if len(asset.data) == 0 {
 			requests++
-			request, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.address, nil)
-			if err != nil {
-				return false
-			}
-			if session.referer != "" {
-				request.Header.Set("Referer", session.referer)
-			}
+			headers := map[string]string{}
 			if !playlist {
-				request.Header.Set("Range", fmt.Sprintf("bytes=0-%d", remaining-1))
+				headers["Range"] = fmt.Sprintf("bytes=0-%d", remaining-1)
 			}
-			response, err := stream.downloader.doMediaRequest(request)
+			response, err := stream.nativeFetchAsset(ctx, session, asset, http.MethodGet, headers)
 			if err != nil {
 				return false
 			}
@@ -348,16 +342,14 @@ func (stream *nativeStreamServer) nativeServePrefix(ctx context.Context, writer 
 	}
 	var response *http.Response
 	if end >= int64(len(asset.data)) && request.Method != http.MethodHead {
-		upstream, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.address, nil)
-		if err != nil || validator == "" {
+		if validator == "" {
 			return false
 		}
-		if session.referer != "" {
-			upstream.Header.Set("Referer", session.referer)
-		}
-		upstream.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", len(asset.data), end))
-		upstream.Header.Set("If-Range", validator)
-		response, err = stream.nativeRequest(upstream)
+		var err error
+		response, err = stream.nativeFetchAsset(ctx, session, asset, http.MethodGet, map[string]string{
+			"Range":    fmt.Sprintf("bytes=%d-%d", len(asset.data), end),
+			"If-Range": validator,
+		})
 		if err != nil {
 			return false
 		}

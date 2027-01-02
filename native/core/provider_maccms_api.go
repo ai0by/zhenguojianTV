@@ -136,8 +136,7 @@ func (p maccmsAPIProfile) categoryNameAllowed(name string) bool {
 // 远程 config/domain_rewrites.json 可热更新）：播放与封面规则都试一遍，
 // 旧快照/收藏/缓存里的旧域名地址同样救活。
 func rewriteMaccmsAPIMediaHost(source, raw string) string {
-	raw = applyDomainRewrite(source, domainRewritePlay, raw)
-	return applyDomainRewrite(source, domainRewriteCover, raw)
+	return applyDomainRewrite(source, domainRewritePlay, raw)
 }
 
 // v155FallbackPlayHost：155 封面改写的默认播放 CDN 节点。实测 2612 节点对
@@ -175,7 +174,7 @@ func rewriteMaccmsAPICoverHost(source, raw, playURL string) string {
 		return raw
 	}
 	if canonical != source155 {
-		return rewriteMaccmsAPIMediaHost(canonical, raw)
+		return applyDomainRewrite(canonical, domainRewriteCover, raw)
 	}
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -195,7 +194,7 @@ func rewriteMaccmsAPICoverHost(source, raw, playURL string) string {
 	target := v155FallbackPlayHost
 	if playParsed, playErr := url.Parse(strings.TrimSpace(playURL)); playErr == nil && playParsed.Host != "" {
 		playHost := strings.ToLower(playParsed.Hostname())
-		if strings.HasSuffix(playHost, ".v155p.com") {
+		if strings.HasSuffix(playHost, ".v155p.com") || strings.Contains(playHost, "v155p") {
 			target = playParsed.Host
 		}
 	}
@@ -240,6 +239,32 @@ func isTaohuaCoverHost(host string) bool {
 }
 
 func coverDownloadAddresses(source, raw string) []string {
+	canonical := canonicalProviderSource(source)
+	if canonical != source91MD && canonical != sourceChangzhang {
+		if hosts := currentDomainOverrides()[canonical].Cover; len(hosts) > 0 {
+			urls := domainOverrideURLs(canonical, domainRewriteCover, raw)
+			addresses := make([]string, 0, len(urls)*2)
+			for _, candidate := range urls {
+				addresses = append(addresses, candidate)
+				parsed, err := url.Parse(candidate)
+				if err != nil {
+					continue
+				}
+				// 桃花移动屏蔽多按 SNI 重置 https，明文同域名常可通，交错试；
+				// 鲨鱼封面 https 无有效 TLS，http 首选、https 兜底。
+				alt := *parsed
+				if canonical == sourceTaohua && parsed.Scheme == "https" {
+					alt.Scheme = "http"
+					addresses = append(addresses, alt.String())
+				}
+				if canonical == sourceShayu && parsed.Scheme == "http" {
+					alt.Scheme = "https"
+					addresses = append(addresses, alt.String())
+				}
+			}
+			return addresses
+		}
+	}
 	if canonicalProviderSource(source) == sourceShayu {
 		parsed, err := url.Parse(strings.TrimSpace(raw))
 		if err != nil || parsed.Host == "" {
@@ -1144,9 +1169,10 @@ func (d *Downloader) maccmsAPIRequestWithBasesProxy(ctx context.Context, profile
 	}
 	// 直连轮询全失败：黑洞源且开关开启时逐个套代理池重试原接口地址。
 	if allowProxy && proxyFallbackAllowed(profile.source) && ctx.Err() == nil {
-		for _, template := range d.proxyPool(ctx) {
+		for _, template := range d.orderedProxyPool(ctx) {
 			page, err := d.maccmsAPIRequestOnce(withoutProxyFallback(ctx), profile, template, targetOrigin, values)
 			if err == nil {
+				d.rememberPreferredProxyTemplate(template)
 				d.stashMaccmsClasses(profile, page.Class)
 				return page, nil
 			}
@@ -1705,9 +1731,10 @@ func (d *Downloader) fetchMaccmsAPISuggest(ctx context.Context, profile maccmsAP
 	cancel()
 	if ids == nil && !sawEmpty && proxyFallbackAllowed(profile.source) && ctx.Err() == nil {
 		// 直连竞速全失败：逐个套代理池重试 suggest。
-		for _, template := range d.proxyPool(ctx) {
+		for _, template := range d.orderedProxyPool(ctx) {
 			proxyIDs, err := d.maccmsSuggestOnce(withoutProxyFallback(ctx), profile, template, targetOrigin, query)
 			if err == nil && len(proxyIDs) > 0 {
+				d.rememberPreferredProxyTemplate(template)
 				ids = proxyIDs
 				winningBase = template
 				break

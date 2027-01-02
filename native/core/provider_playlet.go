@@ -215,12 +215,13 @@ func (d *Downloader) playletRequest(ctx context.Context, source, route string, v
 	}
 	// 直连轮询全失败：黑洞源且开关开启时逐个套代理池重试原接口地址。
 	if proxyFallbackAllowed(source) && ctx.Err() == nil {
-		for _, template := range d.proxyPool(ctx) {
+		for _, template := range d.orderedProxyPool(ctx) {
 			for _, base := range bases {
 				data, err := d.playletRequestAddress(withoutProxyFallback(ctx),
 					expandProxyTemplate(template, strings.TrimRight(base, "/")+route),
 					base, route, values)
 				if err == nil {
+					d.rememberPreferredProxyTemplate(template)
 					return data, nil
 				}
 				lastErr = err
