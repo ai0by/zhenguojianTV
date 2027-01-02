@@ -177,6 +177,33 @@ def family(host):
     return ".".join(parts[-2:]) if len(parts) >= 2 else host
 
 
+# 重点大源：公告/macrep 深解析 + 播放/封面 host 族比对 + 封面验活，明细置顶醒目
+DEEP_SOURCES = ("taohua", "shayu", "zy155", "naixx")
+
+
+def media_family(host):
+    """媒体域名族：去掉纯数字子域与标签内数字，thjpg27.cyou/thjpg26.cyou 同族，
+    2612.sysl2026.com 与 2603.sysl2026.com 同族；thm3u8 与 tjm3u8 不同族。"""
+    labels = [re.sub(r"\d+", "", x) for x in host.lower().split(".")]
+    labels = [x for x in labels if x]
+    return ".".join(labels[-2:]) if len(labels) >= 2 else ".".join(labels)
+
+
+# 已知媒体域名族种子（2027-01-02 采样核定；新族出现即报变更）。
+# 桃花 tjm3u8.cc 故意不入种子：新播放族待用户确认后由改写表/池覆盖即自动已知。
+KNOWN_MEDIA_FAMILIES = {
+    "senlin": {"slp.top", "senlin.com"},
+    "zy155": {"p.com", "vp.com"},
+    "naixx": {"guzwiayz.com", "vostrely.com", "bfkjnwevjvnxx.com", "nxxzyimg.com", "tsbfnxx.com"},
+    "changzhang": {"czzyplay.com"},
+    "heitao": {"djqiepian.app"},
+    "modu": {"mdzypic.com", "modujx.com"},
+    "taohua": {"thjpg.cyou", "thm3u8.org", "thm3u8.co", "aits.vip", "aimu.vip", "thts.top"},
+    "91md": {"cdn.com"},
+    "shayu": {"shayu.top", "sysl.com", "shayuv.com", "kd-pic.com"},
+}
+
+
 def load_pool():
     import source_mirrors_crypto as crypto
     last_err = None
@@ -196,14 +223,33 @@ def load_pool():
 
 
 def rewrite_rules():
+    # domain_rewrites.json 已加密（与镜像池同信封、不同 secret，见 Go
+    # provider_domain_rewrites.go）；读不到规则会让已知 host 集合为空、误报/漏报。
+    def rules_of(raw):
+        doc = json.loads(raw)
+        if isinstance(doc, dict) and doc.get("data"):
+            import domain_rewrites_crypto as crypto
+            doc = crypto.decrypt_document(doc)
+        if not isinstance(doc, dict):
+            return []
+        if isinstance(doc.get("rules"), list):
+            return doc["rules"]
+        # 覆盖数组模型：合成 hostTo 条目供已知 host 比对（无 from）。
+        out = []
+        for source, hosts in (doc.get("sources") or {}).items():
+            for kind in ("play", "cover"):
+                for entry in (hosts or {}).get(kind) or []:
+                    host = str(entry).split("://")[-1].split("/")[0].lower()
+                    out.append({"source": source, "kind": kind, "hostTo": host})
+        return out
     status, _l, body, _e = fetch(REWRITES_URL, timeout=15)
     if status == 200 and body:
         try:
-            return json.loads(body.decode("utf-8")).get("rules", [])
+            return rules_of(body.decode("utf-8"))
         except Exception:
             pass
     try:
-        return json.loads((REPO / "config/domain_rewrites.json").read_text()).get("rules", [])
+        return rules_of((REPO / "config/domain_rewrites.json").read_text())
     except Exception:
         return []
 
@@ -281,11 +327,11 @@ def clean_text(raw):
     return re.sub(r"<[^>]+>", " ", t)
 
 
-def entry(source, kind, label, url=None, host=None, frm=None, to=None):
+def entry(source, kind, label, url=None, host=None, frm=None, to=None, **extra):
     h = host or host_of(url or to or "")
     return {"source": source, "kind": kind, "label": label,
             "url": url or (f"https://{h}/" if h else None), "host": h,
-            "from": frm, "to": to}
+            "from": frm, "to": to, **extra}
 
 
 def parse_homeroad(source, text):
@@ -401,6 +447,14 @@ def parse_naixx(text):
         m = re.search(pat, flat, re.I)
         if m:
             out.append(entry("naixx", kind, label, frm=m.group(1).lower(), to=m.group(2).lower()))
+    # 现行域名（无「替换为」写法时也抓）：公告换现行域而未写迁移对时不漏
+    for kind, label, pat in [
+        ("cover_current", "公告现行图片域名", r"(?:正在使用(?:的)?图片域名|图片域名)[：:]\s*([a-z0-9.-]+\.[a-z]{2,})(?![a-z0-9]|\s*替换)"),
+        ("play_current", "公告现行播放域名", r"(?:正在使用(?:的)?播放域名|播放域名)[：:]\s*([a-z0-9.-]+\.[a-z]{2,})(?![a-z0-9]|\s*替换)"),
+    ]:
+        m = re.search(pat, flat, re.I)
+        if m and not any(e["host"] == m.group(1).lower() for e in out):
+            out.append(entry("naixx", kind, label, host=m.group(1).lower()))
     return out
 
 
@@ -408,10 +462,19 @@ def parse_taohua(text):
     out, flat = [], clean_text(text)
     m = re.search(r"正在使用(?:的)?图片域名[：:]\s*([a-z0-9.-]+\.[a-z]{2,})", flat, re.I)
     if m:
-        out.append(entry("taohua", "cover_current", "正在使用图片域名", host=m.group(1).lower()))
+        out.append(entry("taohua", "cover_current", "公告现行图片域名", host=m.group(1).lower()))
     m = re.search(r'TP_IMG\s*=\s*"https?://([^/"]+)', text)
     if m and not any(e["host"] == m.group(1).lower() for e in out):
-        out.append(entry("taohua", "cover_current", "TP_IMG", host=m.group(1).lower()))
+        out.append(entry("taohua", "cover_current", "公告现行图片域名(TP_IMG)", host=m.group(1).lower()))
+    # 移动屏蔽名单：名单含池内/封面链在用域名时必须报（2027-01 thjpg26 及更早全屏蔽）
+    blocked = set()
+    for m in re.finditer(r"已被移动屏蔽(?:的)?图片域名[：:]?\s*([^。；;]{0,600})", flat):
+        window = re.split(r"正在使用|现行|✅", m.group(1))[0]
+        blocked |= {d.lower() for d in DOMAIN_RE.findall(window)}
+    blocked -= {e["host"] for e in out if e["kind"] == "cover_current"}
+    if blocked:
+        out.append(entry("taohua", "cover_blocked", "公告移动屏蔽名单",
+                         host=sorted(blocked)[0], hosts=sorted(blocked)))
     for m in re.finditer(r"旧\s*([a-z0-9.-]+\.[a-z]{2,})\s*→\s*新\s*([a-z0-9.-]+\.[a-z]{2,})", flat, re.I):
         out.append(entry("taohua", "play_replace", "播放域名", frm=m.group(1).lower(), to=m.group(2).lower()))
     return out
@@ -421,7 +484,21 @@ def parse_macrep(source, text):
     dates = sorted(set(re.findall(r"20\d\d-\d\d-\d\d", text)))
     hosts = sorted({d.lower() for d in DOMAIN_RE.findall(text)
                     if d.lower() not in AD_HOSTS and not d.lower().endswith(AD_SUFFIX)})
-    return {"latest_date": dates[-1] if dates else None, "dates": dates[-5:], "hosts": hosts}
+    # 最新公告段域名：最新日期首次出现到下一个日期之间（历史迁移对不重复报）
+    latest_hosts = []
+    if dates:
+        flat = clean_text(text)
+        i = flat.find(dates[-1])
+        if i >= 0:
+            seg = flat[i:i + 4000]
+            nxt = re.search(r"20\d\d-\d\d-\d\d", seg[len(dates[-1]):])
+            if nxt:
+                seg = seg[:len(dates[-1]) + nxt.start()]
+            latest_hosts = sorted({d.lower() for d in DOMAIN_RE.findall(seg)
+                                   if d.lower() not in AD_HOSTS
+                                   and not d.lower().endswith(AD_SUFFIX)})
+    return {"latest_date": dates[-1] if dates else None, "dates": dates[-5:],
+            "hosts": hosts, "latest_hosts": latest_hosts}
 
 
 def parse_2048():
@@ -566,6 +643,7 @@ def media_hosts():
         pic = row.get("vod_pic") or ""
         if host_of(pic):
             info["cover_hosts"] = [host_of(pic)]
+            info["cover_url"] = pic
         vid = row.get("vod_id")
         if vid is not None:
             s2, _l2, b2, e2 = fetch_page(f"{base}/api.php/provide/vod/?ac=detail&ids={vid}", timeout=15)
@@ -576,8 +654,14 @@ def media_hosts():
                 pic2 = json.loads(b2.decode("utf-8"))["list"][0].get("vod_pic") or ""
                 if host_of(pic2) and host_of(pic2) not in info["cover_hosts"]:
                     info["cover_hosts"].append(host_of(pic2))
+                if pic2 and not info.get("cover_url"):
+                    info["cover_url"] = pic2
             except Exception:
                 info["error"] = e2
+        if name in DEEP_SOURCES and info.get("cover_url"):
+            cs, _cl, _cb, ce = fetch(info["cover_url"], timeout=12, limit=1024)
+            info["cover_status"] = cs
+            info["cover_error"] = ce
         return name, info
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
@@ -1656,6 +1740,8 @@ def main():
     for c in redirect_candidates(sources, redirects):
         signals.append({**c, "in_pool": False, "signal": True})
     for e in structured:
+        if e["kind"] == "cover_blocked":
+            continue
         in_pool = e["host"] in known
         # 替换类：新域名未被改写表覆盖才算信号；公布类：池外才算
         if e["kind"].endswith("_replace"):
@@ -1671,12 +1757,34 @@ def main():
                         "host": host_of(PUBLISH_PAGES[name]), "url": PUBLISH_PAGES[name],
                         "latest_date": info["latest_date"], "hosts": info["hosts"],
                         "in_pool": True, "signal": False})
+        # macrep 迁移对里出现池/改写表/已知族外的新域名（鲨鱼/155 重点源）
+        if name in DEEP_SOURCES:
+            known_fams = {media_family(h) for h in known} | KNOWN_MEDIA_FAMILIES.get(name, set())
+            for h in info.get("latest_hosts", []):
+                if h not in known and media_family(h) not in known_fams:
+                    signals.append({"source": name, "kind": "macrep_new_host",
+                                    "label": "macrep新域名", "host": h,
+                                    "url": f"https://{h}/", "in_pool": False, "signal": True})
+    # 公告屏蔽名单含在用域名（池内或改写表 hostFrom）即信号
+    for e in structured:
+        if e["kind"] == "cover_blocked":
+            in_use = sorted(set(e.get("hosts", [])) & known)
+            signals.append({**e, "in_pool": bool(in_use), "in_use_blocked": in_use,
+                            "signal": bool(in_use)})
     for name, info in media.items():
+        known_fams = ({media_family(host_of(u)) for u in sources.get(name, []) if "{url}" not in u}
+                      | {media_family(str(r.get(k, ""))) for r in rules
+                         if r.get("source") == name for k in ("hostFrom", "hostTo")}
+                      | KNOWN_MEDIA_FAMILIES.get(name, set()))
         for kind, hosts in (("cover", info["cover_hosts"]), ("play", info["play_hosts"])):
             for h in hosts:
-                signals.append({"source": name, "kind": f"media_{kind}", "label": f"{kind} host抽样",
-                                "host": h, "url": f"https://{h}/",
-                                "in_pool": h in known, "signal": False})
+                fam = media_family(h)
+                is_new_fam = fam not in known_fams and h not in known
+                signals.append({"source": name, "kind": f"media_{kind}",
+                                "label": (f"新{'播放' if kind == 'play' else '封面'}域名族 {h}"
+                                          if is_new_fam else f"{kind} host抽样"),
+                                "host": h, "url": f"https://{h}/", "family": fam,
+                                "in_pool": h in known, "signal": is_new_fam})
 
     prev = {}
     if STATE_PATH.exists():
@@ -1775,7 +1883,7 @@ def main():
     # 候选 = 新信号 + 当前信号中的换址/公布类（去重），逐个接口验证
     cand_map = {}
     for s in signals:
-        if s.get("signal") and s["kind"] not in ("macrep",) and not s["kind"].startswith("media_"):
+        if s.get("signal") and s["kind"] not in ("macrep", "cover_blocked"):
             cand_map[(s["source"], s["host"])] = {
                 "source": s["source"], "kind": s["kind"], "url": s["url"], "host": s["host"],
                 "label": s.get("label"), "from": s.get("from"), "to": s.get("to"),
@@ -1784,7 +1892,11 @@ def main():
         for h in hosts:
             cand_map[(name, h)] = {"source": name, "kind": "publish_generic",
                                    "url": f"https://{h}/", "host": h, "is_new": True}
-    cand_list = list(cand_map.values())[:40]
+    # 重点源与媒体新族优先，防候选上限把桃花新族截掉（2027-01-02 tjm3u8 被 40 上限吞）
+    cand_list = sorted(cand_map.values(),
+                       key=lambda c: (c["source"] not in DEEP_SOURCES,
+                                      not c["kind"].startswith("media_"),
+                                      c["source"], c["host"]))[:60]
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
         candidates = list(ex.map(validate_candidate, cand_list)) if cand_list else []
 
@@ -1843,15 +1955,27 @@ def main():
         dead_by_source.setdefault(d["source"], []).append(d)
     cand_new_by_source = {}
     for c in candidates:
-        if c.get("is_new"):
-            cand_new_by_source.setdefault(c["source"], []).append(c)
+        cand_new_by_source.setdefault(c["source"], []).append(c)
     health_change_by_source = {c["source"]: c for c in health_changes}
     detail_lines = [f"站源巡检 {time.strftime('%Y-%m-%dT%H:%M:%S%z')} 池revision={revision}"]
-    for name in sorted(health):
+    ordered = [n for n in DEEP_SOURCES if n in health] + [n for n in sorted(health) if n not in DEEP_SOURCES]
+    for name in ordered:
         info = health.get(name)
         changes = []
+        # 当前全部候选都进变更行（不只本轮新）：未处理信号不能因状态 diff 消失，
+        # 2027-01-02 thjpg27 即因此漏报。标注记忆过滤在表单生成侧。
         for c in cand_new_by_source.get(name, []):
-            changes.append(f"新候选 {c['url']} 根{c.get('root_status')} 接口{(c.get('api') or {}).get('status')}")
+            tag = "新候选" if c.get("is_new") else "候选(持续)"
+            label = f"[{c['label']}] " if c.get("label") else ""
+            changes.append(f"{tag} {label}{c['url']} 根{c.get('root_status')} 接口{(c.get('api') or {}).get('status')}")
+        for sig in signals:
+            if sig["source"] != name or not sig.get("signal"):
+                continue
+            if sig["kind"] == "cover_blocked":
+                changes.append(f"公告移动屏蔽名单含在用域名 {','.join(sig.get('in_use_blocked', []))}")
+        minfo = media.get(name) or {}
+        if name in DEEP_SOURCES and minfo.get("cover_url") and minfo.get("cover_status") != 200:
+            changes.append(f"封面采样验活失败 {minfo['cover_url']} status={minfo.get('cover_status')} error={minfo.get('cover_error')}")
         for h in publish_removed.get(name, []):
             changes.append(f"发布页登记消失 https://{h}/")
         pp = (pages.get(name) or {}).get("publish_parse") or {}
@@ -1860,7 +1984,7 @@ def main():
         hc = health_change_by_source.get(name)
         if hc:
             changes.append(f"健康 {hc['from']}->{hc['to']}")
-        detail_lines.append(f"站源名：{name}")
+        detail_lines.append(f"站源名：{name}{'【重点】' if name in DEEP_SOURCES else ''}")
         detail_lines.append(f"变更：{'；'.join(changes) if changes else '无'}")
         if info:
             st = info["stages"]
