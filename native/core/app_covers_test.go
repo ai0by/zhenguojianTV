@@ -29,7 +29,7 @@ func TestCoverStickyHostAndNegativeCache(t *testing.T) {
 		if _, err := cache.loadAddress(context.Background(), nativeDrama{
 			ID: id, Source: sourceSenlin,
 			Cover: "https://1028.slp261028.top/upload/vod/" + id + ".jpg",
-		}, false); err != nil {
+		}, false, false); err != nil {
 			t.Fatalf("封面加载失败: %v", err)
 		}
 	}
@@ -44,16 +44,16 @@ func TestCoverStickyHostAndNegativeCache(t *testing.T) {
 	})
 	cache = newNativeCoverCache(t.TempDir(), downloader)
 	drama := nativeDrama{ID: "hongguo:301", Source: sourceHongguo, Cover: "https://img.test/a.jpg"}
-	if _, err := cache.loadAddress(context.Background(), drama, false); err == nil {
+	if _, err := cache.loadAddress(context.Background(), drama, false, false); err == nil {
 		t.Fatal("首次封面应失败")
 	}
-	if _, err := cache.loadAddress(context.Background(), drama, false); err == nil {
+	if _, err := cache.loadAddress(context.Background(), drama, false, false); err == nil {
 		t.Fatal("负缓存期内封面应快速失败")
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("负缓存未生效，请求次数=%d", calls.Load())
 	}
-	if _, err := cache.loadAddress(context.Background(), drama, true); err == nil || calls.Load() != 2 {
+	if _, err := cache.loadAddress(context.Background(), drama, true, false); err == nil || calls.Load() != 2 {
 		t.Fatalf("force 应绕过负缓存: calls=%d err=%v", calls.Load(), err)
 	}
 }
@@ -70,7 +70,7 @@ func TestCoverDomainRewriteUsesRemoteTableWithBuiltinFallback(t *testing.T) {
 	_, _ = cache.loadAddress(context.Background(), nativeDrama{
 		ID: "huangguoai:123", Source: sourceHuangguoAI,
 		Cover: "https://pic.tuafjz.cn/upload_01/x.jpg?auth_key=1",
-	}, false)
+	}, false, false)
 	if len(hosts) == 0 || hosts[0] != "pic.efzstic.cn" {
 		t.Fatalf("旧封面域未按内置兜底规则改写: %v", hosts)
 	}
@@ -89,7 +89,7 @@ func TestCoverChainBudgetAndCancelExcept(t *testing.T) {
 	_, err := cache.loadAddress(context.Background(), nativeDrama{
 		ID: "taohua:401", Source: sourceTaohua,
 		Cover: "https://thjpg24.cyou/upload/vod/x.png",
-	}, false)
+	}, false, false)
 	if err == nil || time.Since(started) > 2*time.Second {
 		t.Fatalf("回退链未受总预算约束: elapsed=%v err=%v", time.Since(started), err)
 	}
@@ -100,7 +100,7 @@ func TestCoverChainBudgetAndCancelExcept(t *testing.T) {
 		_, err := cache.loadAddress(context.Background(), nativeDrama{
 			ID: "taohua:402", Source: sourceTaohua,
 			Cover: "https://thjpg24.cyou/upload/vod/y.png",
-		}, false)
+		}, false, false)
 		done <- err
 	}()
 	time.Sleep(50 * time.Millisecond)
@@ -165,7 +165,7 @@ func TestCoverSingleCandidateAltSchemeAnd403Referer(t *testing.T) {
 	cache := newNativeCoverCache(t.TempDir(), downloader)
 	if _, err := cache.loadAddress(context.Background(), nativeDrama{
 		ID: "hongguo:999", Source: sourceHongguo, Cover: "https://img.test/a.jpg",
-	}, false); err != nil {
+	}, false, false); err != nil {
 		t.Fatalf("单候选双协议/Referer 兜底失败: %v seen=%v", err, seen)
 	}
 	if len(seen) < 2 {
@@ -244,7 +244,7 @@ func TestCoverProxyFallbackInterleavedAndFailureDetails(t *testing.T) {
 	if _, err := cache.loadAddress(context.Background(), nativeDrama{
 		ID: "senlin:601", Source: sourceSenlin,
 		Cover: "https://1028.slp261028.top/upload/vod/a.jpg",
-	}, false); err != nil {
+	}, false, false); err != nil {
 		t.Fatalf("代理穿插应救回封面: %v hosts=%v", err, hosts)
 	}
 	want := []string{"2604.senlin2026.com", "2605.senlin2026.com", "p1.example"}
@@ -262,7 +262,7 @@ func TestCoverProxyFallbackInterleavedAndFailureDetails(t *testing.T) {
 	_, err := cache.loadAddress(context.Background(), nativeDrama{
 		ID: "senlin:602", Source: sourceSenlin,
 		Cover: "https://1028.slp261028.top/upload/vod/b.jpg",
-	}, true)
+	}, true, false)
 	if err == nil {
 		t.Fatal("全失败应报错")
 	}
@@ -280,10 +280,31 @@ func TestCoverProxyFallbackInterleavedAndFailureDetails(t *testing.T) {
 	cache = newNativeCoverCache(t.TempDir(), downloader)
 	_, _ = cache.loadAddress(context.Background(), nativeDrama{
 		ID: "hongguo:603", Source: sourceHongguo, Cover: "https://img.test/a.jpg",
-	}, false)
+	}, false, false)
 	for _, host := range hosts {
 		if strings.HasPrefix(host, "p1.") || strings.HasPrefix(host, "p2.") {
 			t.Fatalf("普通源不应走代理: %v", hosts)
 		}
+	}
+}
+
+func TestNativeCoverBudgetManualVsAuto(t *testing.T) {
+	multi := []string{"https://a.example/x.jpg", "https://b.example/x.jpg"}
+	single := []string{"https://a.example/x.jpg"}
+	proxies := []string{"https://p1.example/?url={url}"}
+	if got := nativeCoverBudget(multi, nil, false); got != 30*time.Second {
+		t.Fatalf("自动多候选预算应为 30s: %v", got)
+	}
+	if got := nativeCoverBudget(multi, proxies, false); got != 30*time.Second {
+		t.Fatalf("自动代理穿插预算应为 30s: %v", got)
+	}
+	if got := nativeCoverBudget(single, nil, false); got != 20*time.Second {
+		t.Fatalf("自动单候选无代理预算应为 20s: %v", got)
+	}
+	if got := nativeCoverBudget(multi, proxies, true); got != 60*time.Second {
+		t.Fatalf("手动预算应为 60s: %v", got)
+	}
+	if got := nativeCoverBudget(single, nil, true); got != 60*time.Second {
+		t.Fatalf("手动单候选预算应为 60s: %v", got)
 	}
 }

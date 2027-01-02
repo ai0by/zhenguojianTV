@@ -175,7 +175,7 @@ func TestCoverDownloadRetriesOnce(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("\xff\xd8\xff\xe0synthetic")), ContentLength: 13, Request: request}, nil
 	})
 	cache := newNativeCoverCache(t.TempDir(), downloader)
-	path, err := cache.loadAddress(context.Background(), nativeDrama{ID: "senlin:101", Source: sourceSenlin, Cover: "https://img.test/a.jpg"}, false)
+	path, err := cache.loadAddress(context.Background(), nativeDrama{ID: "senlin:101", Source: sourceSenlin, Cover: "https://img.test/a.jpg"}, false, false)
 	if err != nil || path == "" || attempts != 2 {
 		t.Fatalf("封面重试失败: path=%q attempts=%d err=%v", path, attempts, err)
 	}
@@ -822,7 +822,7 @@ func TestSenlinCoverDownloadFallsBack(t *testing.T) {
 	path, err := cache.loadAddress(context.Background(), nativeDrama{
 		ID: "senlin:101", Source: sourceSenlin,
 		Cover: "https://1111.slp261111.top/upload/vod/20260613-1/abc.jpg",
-	}, false)
+	}, false, false)
 	if err != nil || path == "" || len(hosts) != 2 || hosts[0] != "2604.senlin2026.com" || hosts[1] != "2605.senlin2026.com" {
 		t.Fatalf("森林封面 2604→2605 回退失败: path=%q hosts=%v err=%v", path, hosts, err)
 	}
@@ -839,7 +839,7 @@ func TestSenlinCoverDownloadFallsBack(t *testing.T) {
 	path, err = cache.loadAddress(context.Background(), nativeDrama{
 		ID: "senlin:102", Source: sourceSenlin,
 		Cover: "https://1028.slp261028.top/upload/vod/20261225-1/abc.png",
-	}, false)
+	}, false, false)
 	if err == nil || len(hosts) != 2 {
 		t.Fatalf("森林封面不应走代理: path=%q hosts=%v err=%v", path, hosts, err)
 	}

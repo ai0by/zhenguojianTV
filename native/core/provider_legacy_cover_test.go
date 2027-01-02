@@ -53,7 +53,7 @@ func TestLegacyCoverAddressesAndSyntheticPayloads(t *testing.T) {
 				return sourceFixtureResponse(request, 200, string(xor)), nil
 			})
 			drama := nativeDrama{ID: "cloudfront:synthetic", Source: sourceCloudFront, Cover: sample.input}
-			path, err := engine.covers.load(context.Background(), drama, false)
+			path, err := engine.covers.load(context.Background(), drama, false, false)
 			if err != nil {
 				t.Fatal(err)
 			}

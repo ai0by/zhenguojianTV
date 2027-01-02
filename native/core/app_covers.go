@@ -30,12 +30,24 @@ const nativeCoverCacheGlobalBytes = 768 << 20
 const nativeCoverTTL = 30 * 24 * time.Hour
 const nativeCoverNegativeTTL = 45 * time.Second
 
-var nativeCoverChainBudget = 18 * time.Second
+// 自动链预算 30s：单跳上限 6s，代理穿插（直连1,直连2,代理1,直连3,
+// 代理2,…）至少能试到代理2；旧 18s 常在代理1 前就耗尽。
+var nativeCoverChainBudget = 30 * time.Second
 var nativeCoverChainAttempt = 6 * time.Second
 
-// 手动重载（force）放宽链预算，走完全部直连+代理尝试；
-// 自动加载保持 18s 不拖整屏。
-var nativeCoverForceChainBudget = 60 * time.Second
+// 手动刷新（用户点按钮接管）放宽链预算，走完全部直连+代理尝试。
+// 自动 force 只绕负缓存，预算与首轮一致，不再借手动预算。
+var nativeCoverManualChainBudget = 60 * time.Second
+
+func nativeCoverBudget(addresses, proxies []string, manual bool) time.Duration {
+	if manual {
+		return nativeCoverManualChainBudget
+	}
+	if len(addresses) == 1 && len(proxies) == 0 {
+		return 20 * time.Second
+	}
+	return nativeCoverChainBudget
+}
 
 type nativeCoverHTTPError struct{ status int }
 
@@ -80,6 +92,9 @@ type nativeCoverCall struct {
 	waiters  int
 	cancel   context.CancelFunc
 	finished bool
+	// manual 标记这条在途请求走的是手动预算。手动请求撞上自动在途
+	// 请求时不并入（预算不够），等它结束后再按手动预算走一轮。
+	manual bool
 }
 
 type nativeCoverPreferred struct {
@@ -220,7 +235,7 @@ func validNativeCoverURL(address *url.URL) bool {
 	return address != nil && (address.Scheme == "https" || address.Scheme == "http") && address.Hostname() != "" && address.User == nil
 }
 
-func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDrama, force bool) (string, error) {
+func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDrama, force, manual bool) (string, error) {
 	drama.Cover = repairLegacyCoverURL(drama)
 	rewriteSource := canonicalProviderSource(drama.Source)
 	if rewriteSource == "" {
@@ -242,46 +257,67 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 	digest := sha256.Sum256([]byte(source + "\x00" + coverCacheKeyAddress(source, drama.Cover)))
 	key := hex.EncodeToString(digest[:])
 	path := cache.pathFor(source, key)
-	cache.mu.Lock()
-	fallback := ""
-	if entry, found := cache.entries[key]; found {
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() == entry.size {
-			entry.usedAt = time.Now()
-			cache.entries[key] = entry
-			age := time.Since(entry.updatedAt)
-			if !force && age >= 0 && age < nativeCoverTTL {
+	for {
+		cache.mu.Lock()
+		fallback := ""
+		if entry, found := cache.entries[key]; found {
+			if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() == entry.size {
+				entry.usedAt = time.Now()
+				cache.entries[key] = entry
+				age := time.Since(entry.updatedAt)
+				if !force && age >= 0 && age < nativeCoverTTL {
+					cache.mu.Unlock()
+					return path, nil
+				}
+				if !force {
+					fallback = path
+				}
+			} else {
+				delete(cache.entries, key)
+				cache.size -= entry.size
+				cache.sizes[entry.source] -= entry.size
+				cache.counts[entry.source]--
+			}
+		}
+		if !force && !manual && fallback == "" {
+			if failedAt, found := cache.failures[key]; found && time.Since(failedAt) < nativeCoverNegativeTTL {
 				cache.mu.Unlock()
-				return path, nil
+				return "", errors.New("海报暂不可用")
 			}
-			if !force {
-				fallback = path
+		}
+		call := cache.pending[key]
+		if call != nil && manual && !call.manual {
+			// 手动撞上在途自动请求：不并入自动预算那条，等它结束——
+			// 成功直接用，失败再按手动预算走一轮。
+			call.waiters++
+			cache.mu.Unlock()
+			waitedPath, waitedErr := cache.waitCoverCall(ctx, call)
+			if waitedErr == nil {
+				return waitedPath, nil
 			}
-		} else {
-			delete(cache.entries, key)
-			cache.size -= entry.size
-			cache.sizes[entry.source] -= entry.size
-			cache.counts[entry.source]--
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			continue
 		}
-	}
-	if !force && fallback == "" {
-		if failedAt, found := cache.failures[key]; found && time.Since(failedAt) < nativeCoverNegativeTTL {
-			cache.mu.Unlock()
-			return "", errors.New("海报暂不可用")
+		if call == nil {
+			if len(cache.pending) >= 512 {
+				cache.mu.Unlock()
+				return "", errors.New("海报正在加载，请稍后重试")
+			}
+			fetchCtx, cancel := context.WithCancel(context.Background())
+			call = &nativeCoverCall{source: source, done: make(chan struct{}), cancel: cancel, manual: manual}
+			cache.pending[key] = call
+			go cache.fetch(fetchCtx, source, cache.generations[source], key, drama, referer, fallback, manual, call)
 		}
+		call.waiters++
+		cache.mu.Unlock()
+		return cache.waitCoverCall(ctx, call)
 	}
-	call := cache.pending[key]
-	if call == nil {
-		if len(cache.pending) >= 512 {
-			cache.mu.Unlock()
-			return "", errors.New("海报正在加载，请稍后重试")
-		}
-		fetchCtx, cancel := context.WithCancel(context.Background())
-		call = &nativeCoverCall{source: source, done: make(chan struct{}), cancel: cancel}
-		cache.pending[key] = call
-		go cache.fetch(fetchCtx, source, cache.generations[source], key, drama, referer, fallback, force, call)
-	}
-	call.waiters++
-	cache.mu.Unlock()
+}
+
+// waitCoverCall 等一条在途封面请求结束；调用前须已在锁内给 call.waiters++。
+func (cache *nativeCoverCache) waitCoverCall(ctx context.Context, call *nativeCoverCall) (string, error) {
 	select {
 	case <-ctx.Done():
 		cache.mu.Lock()
@@ -378,7 +414,7 @@ func (cache *nativeCoverCache) orderedCoverAddresses(source, raw string) []strin
 			return []string{hit}
 		}
 		// 熔断只降一位：仍排在第一个替代候选之后，预算内必能试到；
-		// 放到链尾时多候选源（桃花 20 个）在 18s 预算内根本走不到它。
+		// 放到链尾时多候选源（桃花 20 个）在自动预算内根本走不到它。
 		return append([]string{ordered[0], hit}, ordered[1:]...)
 	}
 	return append([]string{hit}, ordered...)
@@ -509,7 +545,7 @@ func nativeCoverAttempts(addresses []string, referer string, proxyTemplates []st
 	return attempts
 }
 
-func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, generation int64, key string, drama nativeDrama, referer, fallback string, force bool, call *nativeCoverCall) {
+func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, generation int64, key string, drama nativeDrama, referer, fallback string, manual bool, call *nativeCoverCall) {
 	var data []byte
 	var err error
 	var attemptDetails []string
@@ -525,14 +561,9 @@ func (cache *nativeCoverCache) fetch(fetchCtx context.Context, source string, ge
 			proxyTemplates = cache.downloader.proxyPool(fetchCtx)
 		}
 		attempts := nativeCoverAttempts(addresses, referer, proxyTemplates, drama.Cover)
-		budget := nativeCoverChainBudget
-		if len(addresses) == 1 && len(proxyTemplates) == 0 {
-			budget = 20 * time.Second
-		}
-		if force {
-			// 手动重载走完全部直连+代理尝试，不被自动加载预算截断。
-			budget = nativeCoverForceChainBudget
-		}
+		// 自动（含自动 force 绕负缓存）走自动预算；只有用户手动刷新
+		// 才走 60s 手动预算走完全部直连+代理尝试。
+		budget := nativeCoverBudget(addresses, proxyTemplates, manual)
 		deadline := time.Now().Add(budget)
 		for attempt := 0; attempt < len(attempts); attempt++ {
 			current := attempts[attempt]

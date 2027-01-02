@@ -401,8 +401,14 @@ abstract class AppRepository {
   /// 等待名额，销毁时按 owner 精确释放。以前的计数按 `cover()` 调用次数累加、
   /// 只在 dispose 减一次，重试越多计数越大，既取消不掉已离屏的排队请求，
   /// 又可能误扣别的组件导致封面被当成离屏取消（显示成一直不加载）。
-  Future<String> coverFor(Drama drama, Object owner, {bool force = false}) =>
-      cover(drama, force: force);
+  /// `manual` 表示用户点了封面刷新按钮接管：手动请求不并入自动重试的
+  /// 在途请求，单独发给 native 走手动预算（见 NativeRepository 覆盖）。
+  Future<String> coverFor(
+    Drama drama,
+    Object owner, {
+    bool force = false,
+    bool manual = false,
+  }) => cover(drama, force: force);
   void releaseCover(Drama drama, Object owner) => cancelCover(drama);
   void invalidateCovers({Set<String> keepSources = const {}}) {}
   void cancelCover(Drama drama) {}
@@ -490,13 +496,18 @@ class NativeRepository extends AppRepository {
   }
 
   @override
-  Future<String> coverFor(Drama drama, Object owner, {bool force = false}) {
+  Future<String> coverFor(
+    Drama drama,
+    Object owner, {
+    bool force = false,
+    bool manual = false,
+  }) {
     final key = _coverKey(drama);
     final owners = _coverOwners.putIfAbsent(key, () => <Object>{});
     if (owners.add(owner)) {
       _coverWaiters[key] = (_coverWaiters[key] ?? 0) + 1;
     }
-    return _coverShared(drama, key, force: force);
+    return _coverShared(drama, key, force: force, manual: manual);
   }
 
   @override
@@ -1346,9 +1357,12 @@ class NativeRepository extends AppRepository {
     Drama drama,
     String key, {
     required bool force,
+    bool manual = false,
   }) {
     final generation = _coverGeneration;
-    final flightKey = '$generation|$key';
+    // 手动请求单独一条 flight：不并入自动重试在途请求（那条只有自动
+    // 预算），native 侧等自动请求结束后再按手动预算走一轮。
+    final flightKey = manual ? '$generation|$key|manual' : '$generation|$key';
     final pending = _coverInFlight[flightKey];
     if (pending != null) return pending;
     if (!force) {
@@ -1360,6 +1374,7 @@ class NativeRepository extends AppRepository {
       drama,
       key: key,
       force: force,
+      manual: manual,
       generation: generation,
     );
     _coverInFlight[flightKey] = request;
@@ -1377,9 +1392,10 @@ class NativeRepository extends AppRepository {
     Drama drama, {
     required String key,
     required bool force,
+    bool manual = false,
     required int generation,
   }) async {
-    await _acquireCoverSlot(generation, key, priority: force);
+    await _acquireCoverSlot(generation, key, priority: force || manual);
     try {
       if (generation != _coverGeneration) {
         throw AppFailure('海报请求已取消', code: 'cover_stale');
@@ -1389,6 +1405,7 @@ class NativeRepository extends AppRepository {
         'action': 'cover',
         'drama': drama.toJson(),
         'force': force,
+        'manual': manual,
       });
       final file = result['path'] as String? ?? '';
       if (file.isEmpty) throw AppFailure('海报暂不可用');

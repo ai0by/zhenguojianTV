@@ -72,16 +72,8 @@ List<_BigCategory> _bigCategories(SourceScope scope) {
       ]),
     ];
   }
-  const adultPools = ['senlin', 'zy155', 'naixx', 'shayu', '91md', 'taohua'];
-  List<_SourceSlice> keywordSlices(
-    List<String> keywords, {
-    List<_SourceSlice> head = const [],
-  }) => [
-    ...head,
-    for (final source in adultPools) _SourceSlice(source, keywords),
-  ];
-  return [
-    const _BigCategory('short', '短剧', [
+  return const [
+    _BigCategory('short', '短剧', [
       _SourceSlice('huangdou'),
       _SourceSlice('huangju'),
       _SourceSlice('51duanju'),
@@ -96,43 +88,42 @@ List<_BigCategory> _bigCategories(SourceScope scope) {
       _SourceSlice('cloudfront'),
       _SourceSlice('xigua'),
     ]),
-    const _BigCategory('anime', '动漫', [
+    _BigCategory('anime', '动漫', [
       _SourceSlice('modu-r18'),
       _SourceSlice('huangguoai', ['漫剧']),
       _SourceSlice('xigua', ['漫剧']),
     ]),
-    _BigCategory(
-      'anchor',
-      '主播',
-      keywordSlices(
-        const ['主播', '网红'],
-        head: const [
-          _SourceSlice('2048ai', ['主播', '网红']),
-        ],
-      ),
-    ),
-    _BigCategory(
-      'domestic',
-      '国产',
-      keywordSlices(
-        const ['国产', '华语'],
-        head: const [
-          _SourceSlice('2048ai', ['国产', '华语']),
-          _SourceSlice('91md'),
-        ],
-      ),
-    ),
-    _BigCategory(
-      'subtitle',
-      '中文字幕',
-      keywordSlices(
-        const ['中文字幕', '中文'],
-        head: const [
-          _SourceSlice('2048ai', ['中文字幕', '中文']),
-        ],
-      ),
-    ),
-    _BigCategory('western', '欧美', keywordSlices(const ['欧美'])),
+    _BigCategory('anchor', '主播', [
+      _SourceSlice('2048ai', ['主播', '网红']),
+      _SourceSlice('senlin', ['主播', '网红']),
+      _SourceSlice('zy155', ['主播', '网红']),
+      _SourceSlice('naixx', ['主播', '网红']),
+      _SourceSlice('shayu', ['主播', '网红']),
+      _SourceSlice('taohua', ['主播', '网红']),
+    ]),
+    _BigCategory('domestic', '国产', [
+      _SourceSlice('2048ai', ['国产', '华语']),
+      _SourceSlice('91md'),
+      _SourceSlice('senlin', ['国产', '华语']),
+      _SourceSlice('zy155', ['国产', '华语']),
+      _SourceSlice('naixx', ['国产', '华语']),
+      _SourceSlice('shayu', ['国产', '华语']),
+      _SourceSlice('taohua', ['国产', '华语']),
+    ]),
+    _BigCategory('subtitle', '中文字幕', [
+      _SourceSlice('2048ai', ['中文字幕', '中文']),
+      _SourceSlice('senlin', ['中文字幕', '中文']),
+      _SourceSlice('zy155', ['中文字幕', '中文']),
+      _SourceSlice('naixx', ['中文字幕', '中文']),
+      _SourceSlice('shayu', ['中文字幕', '中文']),
+    ]),
+    _BigCategory('western', '欧美', [
+      _SourceSlice('senlin', ['欧美']),
+      _SourceSlice('zy155', ['欧美']),
+      _SourceSlice('naixx', ['欧美']),
+      _SourceSlice('shayu', ['欧美']),
+      _SourceSlice('taohua', ['欧美']),
+    ]),
   ];
 }
 
@@ -380,6 +371,8 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
 
   // 首页刷新会话：同一栏目重复点挂现有会话；下拉刷可见栏目逐个进行。
   final _refreshing = <String, Future<void>>{};
+  Future<void> _shardBackgroundChain = Future<void>.value();
+  final _shardBackgroundRunning = <String>{};
   final _refreshProgress = <String, String>{};
   final _refreshFailures = <String, List<String>>{};
   String _pullStatus = '';
@@ -599,7 +592,7 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
     final menu = await _menu(slice.source);
     for (final keyword in slice.keywords) {
       for (final category in menu) {
-        if (category.id.isEmpty || category.id.startsWith('local:')) continue;
+        if (category.id.isEmpty) continue;
         if (category.name.contains(keyword)) return category.id;
       }
     }
@@ -645,9 +638,14 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
             failures++;
             details.add('${SourceSite.byId(slice.source).name}：分类菜单为空或未找到对应分类');
           } else {
+            final isShard = _shardSources.contains(slice.source);
             final page = await repository
-                .catalog(slice.source, category: category, force: force)
-                .timeout(const Duration(seconds: 10));
+                .catalog(
+                  slice.source,
+                  category: category,
+                  force: isShard ? false : force,
+                )
+                .timeout(Duration(seconds: isShard ? 30 : 10));
             if (generation != _generation) return;
             final items =
                 page.items
@@ -752,12 +750,96 @@ class _PhoneHomeScreenState extends State<PhoneHomeScreen> {
             });
           }
         }
+        if (force && mounted && gen == _generation) {
+          _backgroundRefreshShards(
+            id,
+            slices,
+            sectionScope: sectionScope,
+            generation: gen,
+          );
+        }
       } finally {
         _refreshing.remove(key);
       }
     }();
     _refreshing[key] = future;
     return future;
+  }
+
+  void _backgroundRefreshShards(
+    String id,
+    List<_SourceSlice> slices, {
+    required SourceScope sectionScope,
+    required int generation,
+  }) {
+    final key = '${sectionScope.id}:$id';
+    final visible = store.sources.map((site) => site.id).toSet();
+    final shardSlices = <_SourceSlice>[];
+    final seen = <String>{};
+    for (final slice in slices) {
+      if (!_shardSources.contains(slice.source)) continue;
+      if (!visible.contains(slice.source)) continue;
+      if (!seen.add(slice.source)) continue;
+      shardSlices.add(slice);
+    }
+    if (shardSlices.isEmpty) return;
+    if (!_shardBackgroundRunning.add(key)) return;
+    _shardBackgroundChain = _shardBackgroundChain.then((_) async {
+      try {
+        var anyNonEmpty = false;
+        for (final slice in shardSlices) {
+          if (!mounted || generation != _generation || scope != sectionScope) {
+            return;
+          }
+          try {
+            final category = await _resolveCategory(slice);
+            if (category == null) continue;
+            final page = await repository
+                .catalog(slice.source, category: category, force: true)
+                .timeout(const Duration(seconds: 60));
+            if (page.items.any((drama) => drama.source == slice.source)) {
+              anyNonEmpty = true;
+            }
+          } catch (_) {}
+        }
+        if (!anyNonEmpty) return;
+        if (!mounted ||
+            generation != _generation ||
+            scope != sectionScope ||
+            !_sectionIds.contains(id)) {
+          return;
+        }
+        final result = await _sampleSlices(
+          slices,
+          generation: generation,
+          force: false,
+        );
+        if (result.items.isEmpty) return;
+        if (!mounted ||
+            generation != _generation ||
+            scope != sectionScope ||
+            !_sectionIds.contains(id)) {
+          return;
+        }
+        _state.putSection(
+          sectionScope,
+          id,
+          _SectionData(
+            updatedAt: DateTime.now(),
+            items: result.items,
+            alt: result.alt,
+          ),
+        );
+        try {
+          await _state.save();
+        } catch (_) {}
+        unawaited(_prefetchCovers(result.items));
+        if (mounted) setState(() {});
+      } catch (_) {
+      } finally {
+        _shardBackgroundRunning.remove(key);
+      }
+    });
   }
 
   /// 栏目刷新后后台串行预取采样池封面进缓存，低优先级不堵前台队列。

@@ -66,7 +66,7 @@ func TestNativeCoverDecryptsAndPersistsAcrossRestart(t *testing.T) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			path, err := engine.covers.load(context.Background(), drama, false)
+			path, err := engine.covers.load(context.Background(), drama, false, false)
 			if err != nil {
 				t.Error(err)
 				return
@@ -85,10 +85,10 @@ func TestNativeCoverDecryptsAndPersistsAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := restarted.covers.load(context.Background(), drama, false); err != nil || calls.Load() != 1 {
+	if _, err := restarted.covers.load(context.Background(), drama, false, false); err != nil || calls.Load() != 1 {
 		t.Fatal("restart did not reuse the disk image", err, calls.Load())
 	}
-	if _, err := restarted.covers.load(context.Background(), drama, true); err != nil || calls.Load() != 2 {
+	if _, err := restarted.covers.load(context.Background(), drama, true, false); err != nil || calls.Load() != 2 {
 		t.Fatal("explicit cover retry did not refetch", err, calls.Load())
 	}
 }
@@ -128,11 +128,11 @@ func TestNativeCoverFormatsFailuresAndOfflineFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	drama := nativeDrama{ID: "huangguoai:2", Source: sourceHuangguoAI, Cover: upstream.URL + "/cover"}
-	if _, err := engine.covers.load(context.Background(), drama, false); err == nil || len(engine.covers.entries) != 0 {
+	if _, err := engine.covers.load(context.Background(), drama, false, false); err == nil || len(engine.covers.entries) != 0 {
 		t.Fatal("invalid cover was cached")
 	}
 	// 失败负缓存期内非 force 快速失败，手动重试 force 绕过。
-	path, err := engine.covers.load(context.Background(), drama, true)
+	path, err := engine.covers.load(context.Background(), drama, true, false)
 	if err != nil {
 		t.Fatal("cover failure could not be retried", err)
 	}
@@ -146,10 +146,10 @@ func TestNativeCoverFormatsFailuresAndOfflineFallback(t *testing.T) {
 	}
 	// 过期后应至少发起一次刷新请求（前 2 次是建缓存阶段），失败（503）时回退旧图。
 	// 单地址 http 夹具的第二条 https 候选连不上服务器、不进 handler，故只计 3 次。
-	if cached, err := restarted.covers.load(context.Background(), drama, false); err != nil || cached != path || calls.Load() < 3 {
+	if cached, err := restarted.covers.load(context.Background(), drama, false, false); err != nil || cached != path || calls.Load() < 3 {
 		t.Fatal("expired image was not retained during a network failure", err, cached, calls.Load())
 	}
-	if _, err := restarted.covers.load(context.Background(), drama, true); err == nil {
+	if _, err := restarted.covers.load(context.Background(), drama, true, false); err == nil {
 		t.Fatal("forced retry hid an upstream failure behind stale data")
 	}
 }
@@ -182,7 +182,7 @@ func TestNativeCoverRedirectAndBoundedDiskCache(t *testing.T) {
 	}
 	engine.covers.limit = int64(len(plain) * 2)
 	for _, path := range []string{"/redirect", "/second", "/third"} {
-		_, err := engine.covers.load(context.Background(), nativeDrama{Source: sourceHuangguoAI, Cover: upstream.URL + path}, false)
+		_, err := engine.covers.load(context.Background(), nativeDrama{Source: sourceHuangguoAI, Cover: upstream.URL + path}, false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,7 +207,7 @@ func TestNativeCoverCachePerSourceLRUAndClear(t *testing.T) {
 		{sourceChangzhang, "/cz1"}, {sourceChangzhang, "/cz2"}, {sourceHongguo, "/hg1"},
 		{sourceChangzhang, "/cz3"},
 	} {
-		path, err := engine.covers.load(context.Background(), nativeDrama{Source: item.source, Cover: upstream.URL + item.path}, false)
+		path, err := engine.covers.load(context.Background(), nativeDrama{Source: item.source, Cover: upstream.URL + item.path}, false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -373,7 +373,7 @@ func TestNativeCoverRepairOnlyForAddressFailures(t *testing.T) {
 			t.Fatal(err)
 		}
 		drama := nativeDrama{ID: "invalid", Source: sourceHuangguoAI, Cover: upstream.URL + "/cover"}
-		if _, err := engine.covers.load(context.Background(), drama, false); err == nil {
+		if _, err := engine.covers.load(context.Background(), drama, false, false); err == nil {
 			t.Fatal("cover load unexpectedly succeeded")
 		}
 		if len(engine.covers.repairs) != tc.repairs {
@@ -397,7 +397,7 @@ func TestNativeCoverCancelReleasesFetch(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := engine.covers.load(ctx, nativeDrama{ID: "huangguoai:cancel", Source: sourceHuangguoAI, Cover: upstream.URL + "/cover"}, false)
+		_, err := engine.covers.load(ctx, nativeDrama{ID: "huangguoai:cancel", Source: sourceHuangguoAI, Cover: upstream.URL + "/cover"}, false, false)
 		done <- err
 	}()
 	select {

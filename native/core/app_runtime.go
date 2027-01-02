@@ -151,6 +151,9 @@ type nativeInput struct {
 	Session  string      `json:"session"`
 	Sequence int64       `json:"sequence"`
 	Force    bool        `json:"force"`
+	// Manual（封面手动刷新）：用户点了封面刷新按钮接管，cover action
+	// 透传给封面链走手动预算；旧调用不带 = 自动。只对 cover 有意义。
+	Manual bool `json:"manual"`
 	// BypassCache（0.8.30）只由播放失败重试的 `resolveFresh` 带上：把这一集
 	// 在进程内的红果片源短缓存作废，强制重新问上游。与 Force 分开 ——
 	// Force 是 resolveOnline / 目录刷新的「别用已下载本地文件 / 别用目录缓存」，
@@ -697,7 +700,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 		engine.covers.cancelExcept(input.CatalogSources)
 		return true, nil
 	case "cover":
-		return engine.loadCover(ctx, input.Drama, input.Force)
+		return engine.loadCover(ctx, input.Drama, input.Force, input.Manual)
 	case "prepareCover":
 		return engine.prepareCover(ctx, input.Drama)
 	case "detail":

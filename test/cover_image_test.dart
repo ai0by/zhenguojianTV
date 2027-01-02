@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:duanju_app/core_bridge.dart';
@@ -33,6 +34,26 @@ class AutoRetryCoverRepository extends FixtureRepository {
       throw AppFailure('合成海报失败', code: failureCode);
     }
     return File('test/fixtures/cover.png').absolute.path;
+  }
+}
+
+/// 可控时序的假仓库：记录每次请求的 force/manual，请求结果由测试
+/// 逐个完成，用来验证自动重试在途、手动接管与迟到结果的时序。
+class ManualCoverRepository extends FixtureRepository {
+  final attempts = <({bool force, bool manual})>[];
+  final completers = <Completer<String>>[];
+
+  @override
+  Future<String> coverFor(
+    Drama drama,
+    Object owner, {
+    bool force = false,
+    bool manual = false,
+  }) {
+    attempts.add((force: force, manual: manual));
+    final completer = Completer<String>();
+    completers.add(completer);
+    return completer.future;
   }
 }
 
@@ -128,4 +149,71 @@ void main() {
     expect(queued.attempts, [false, false]);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'failed state stays during auto retry, manual tap takes over',
+    (tester) async {
+      final repository = ManualCoverRepository();
+      await tester.pumpWidget(coverWidget(repository));
+      await tester.pump();
+      expect(repository.attempts, [(force: false, manual: false)]);
+      expect(find.byTooltip('重试海报'), findsNothing);
+
+      // 首次失败：失败态出现，等待自动重试定时器期间按钮常驻、无转圈。
+      repository.completers[0].completeError(AppFailure('首次失败'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.byTooltip('重试海报'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+
+      // 自动重试触发（1.5s + 随机 0~1199ms）在途：不切回 placeholder，
+      // 按钮常驻可点并带小转圈，长按看原因可用。
+      await tester.pump(const Duration(milliseconds: 3000));
+      await tester.pump();
+      expect(repository.attempts, [
+        (force: false, manual: false),
+        (force: true, manual: false),
+      ]);
+      expect(find.byTooltip('重试海报'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      await tester.longPress(find.byTooltip('重试海报'));
+      await tester.pump();
+      expect(find.text('封面加载失败原因'), findsOneWidget);
+      await tester.tap(find.text('关闭'));
+      await tester.pump();
+      expect(find.byTooltip('重试海报'), findsOneWidget);
+
+      // 手动点击接管：单独发 manual 请求，不并入自动在途请求。
+      await tester.tap(find.byTooltip('重试海报'));
+      await tester.pump();
+      expect(repository.attempts, [
+        (force: false, manual: false),
+        (force: true, manual: false),
+        (force: true, manual: true),
+      ]);
+      expect(find.byTooltip('重试海报'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      // 手动失败停在失败态；自动请求迟到的成功不覆盖手动状态。
+      repository.completers[2].completeError(AppFailure('手动失败'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.byTooltip('重试海报'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      repository.completers[1].complete(
+        File('test/fixtures/cover.png').absolute.path,
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(Image), findsNothing);
+      expect(find.byTooltip('重试海报'), findsOneWidget);
+
+      // 手动失败后 10s 内不再有新的自动尝试（覆盖 1.5/3/6s 三档）。
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pump();
+      expect(repository.attempts, hasLength(3));
+      expect(find.byTooltip('重试海报'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

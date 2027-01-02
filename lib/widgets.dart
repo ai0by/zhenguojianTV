@@ -253,6 +253,15 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   bool _retrying = false;
   static const _maxAutoRetries = 3;
 
+  /// 用户点过刷新按钮后接管：取消待执行的自动重试，自动结果迟到不覆盖
+  /// 手动状态，手动失败后也不再排自动重试（含元数据触发的）。
+  /// 成功或换片后解除。
+  bool _manualTakenOver = false;
+
+  /// 当前 `_file` 请求在途。失败后重试期间失败态常驻（按钮可点、长按看
+  /// 原因），只在按钮右下加小转圈，不切回无按钮 placeholder。
+  bool _requestPending = false;
+
   /// 上次实际解码宽度（重试时按同一宽度 evict 图片缓存）。
   int _decodeWidth = 440;
 
@@ -285,6 +294,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       _autoRetryTimer?.cancel();
       _autoRetryTimer = null;
       _autoRetries = 0;
+      _manualTakenOver = false;
       _coverFailed = _retryOnFailure = false;
       _coverErrorCode = '';
       _coverErrorMessage = '';
@@ -298,7 +308,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
 
   /// 请求封面。站源未返回海报时会抛错，这里统一转成失败的 Future，
   /// 交给 FutureBuilder 走重试界面，避免未捕获异常。
-  Future<String> _requestCover({bool force = false}) {
+  Future<String> _requestCover({bool force = false, bool manual = false}) {
     final drama = force
         ? widget.repository.catalogUpdates.current(widget.drama)
         : widget.drama;
@@ -314,14 +324,72 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
         widget.repository.releaseCover(previous, this);
       }
       _waiterDrama = drama;
-      request = widget.repository.coverFor(drama, this, force: force);
+      request = widget.repository.coverFor(
+        drama,
+        this,
+        force: force,
+        manual: manual,
+      );
     } catch (_) {
-      return Future<String>.error(AppFailure('海报暂不可用'));
+      request = Future<String>.error(AppFailure('海报暂不可用'));
     }
-    // 在交给 FutureBuilder 之前先挂一个空处理器，避免 Future 先完成时报错
-    // 被判定为未处理异常；FutureBuilder 仍可正常读到同一个错误。
-    unawaited(request.then<void>((_) {}, onError: (Object _) {}));
+    _requestPending = true;
+    // 在交给 FutureBuilder 之前先挂处理器，避免 Future 先完成时报错被判定
+    // 为未处理异常；FutureBuilder 仍可正常读到同一个结果。回调按 Future
+    // identity 校验：手动接管后自动请求迟到的成功/失败不覆盖手动状态。
+    unawaited(
+      request.then<void>(
+        (_) => _onCoverSuccess(request),
+        onError: (Object error) => _onCoverFailure(request, error),
+      ),
+    );
     return request;
+  }
+
+  void _onCoverSuccess(Future<String> request) {
+    if (!mounted || !identical(_file, request)) return;
+    _autoRetryTimer?.cancel();
+    _autoRetryTimer = null;
+    setState(() {
+      _requestPending = false;
+      _coverFailed = false;
+      _manualTakenOver = false;
+      _coverErrorCode = '';
+      _coverErrorMessage = '';
+      _failedPath = null;
+    });
+  }
+
+  void _onCoverFailure(Future<String> request, Object error) {
+    if (!mounted || !identical(_file, request)) return;
+    setState(() {
+      _requestPending = false;
+      _recordFailure(null, error);
+    });
+    _afterFailure();
+  }
+
+  void _recordFailure(String? path, Object? error) {
+    _coverFailed = true;
+    _failedPath = path;
+    _coverErrorCode = error is AppFailure ? error.code : '';
+    _coverErrorMessage = error?.toString() ?? '';
+  }
+
+  /// 失败后的自动恢复排期。手动接管后一律不排：用户点了刷新，后台自动
+  /// 加载就没必要再跑，手动失败停在失败态等用户再点。
+  void _afterFailure() {
+    if (_manualTakenOver) return;
+    if (_retryOnFailure) _queueRetry();
+    if (_coverErrorCode == 'cover_queue_timeout') {
+      // 排队超时只是没轮到下载槽，封面本身没失败：按普通请求（非 force、
+      // 不抢优先级）稍后重排，否则整屏封面里排在后面的那几张会一直停在
+      // 重试图标上，只能手动点（0.9.5 恢复自动重试并修正等待计数泄漏）。
+      _scheduleAutoRetry(force: false);
+    } else if (_coverErrorCode != 'cover_stale' &&
+        _coverErrorCode != 'cover_negative') {
+      _scheduleAutoRetry();
+    }
   }
 
   void _metadataChanged() {
@@ -330,17 +398,21 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     );
     if (revision == _coverRevision) return;
     _coverRevision = revision;
+    // 手动接管后元数据刷新也不触发重试，用户点了刷新就以手动结果为准。
+    if (_manualTakenOver) return;
     _retryOnFailure = true;
     _autoRetries = 0;
-    if (_coverFailed) _queueRetry();
+    if (_coverFailed && !_requestPending) _queueRetry();
   }
 
   void _queueRetry() {
-    if (_retryQueued || !_retryOnFailure) return;
+    if (_retryQueued || !_retryOnFailure || _manualTakenOver) return;
     _retryQueued = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _retryQueued = false;
-      if (!mounted || !_retryOnFailure) return;
+      if (!mounted || !_retryOnFailure || _manualTakenOver) return;
+      // 请求在途时先不发，失败回调会凭 _retryOnFailure 重新排期。
+      if (_requestPending) return;
       _retryOnFailure = false;
       _retry(_failedPath);
     });
@@ -361,7 +433,18 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     super.dispose();
   }
 
-  Future<void> _retry(String? path, {bool force = true}) async {
+  Future<void> _retry(
+    String? path, {
+    bool force = true,
+    bool manual = false,
+  }) async {
+    if (manual) {
+      // 点击刷新即接管：先取消待执行的自动重试，后台自动加载不再跑；
+      // 在途的自动请求结果迟到时按 Future identity 被忽略。
+      _manualTakenOver = true;
+    }
+    _autoRetryTimer?.cancel();
+    _autoRetryTimer = null;
     _retrying = true;
     try {
       if (path != null) {
@@ -373,12 +456,13 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       }
       // 先安全地取得 Future 再更新状态：站源未返回海报时会同步抛错，
       // 若直接写进 setState 会成为未捕获异常。
-      final next = _requestCover(force: force);
+      final next = _requestCover(force: force, manual: manual);
       if (!mounted) return;
       setState(() {
-        _coverFailed = _retryOnFailure = false;
-        _coverErrorCode = '';
-        _failedPath = null;
+        // 失败态常驻：重试在途/等待期间按钮与长按原因都保留，
+        // 成功回调才清掉失败态，不切回无按钮 placeholder。
+        _retryOnFailure = false;
+        _requestPending = true;
         _file = next;
       });
     } finally {
@@ -388,6 +472,8 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
 
   void _scheduleAutoRetry({bool force = true}) {
     if (_retrying ||
+        _manualTakenOver ||
+        _requestPending ||
         _autoRetryTimer != null ||
         _autoRetries >= _maxAutoRetries) {
       return;
@@ -397,7 +483,9 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     );
     _autoRetryTimer = Timer(delay, () {
       _autoRetryTimer = null;
-      if (!mounted || !_coverFailed) return;
+      if (!mounted || !_coverFailed || _manualTakenOver || _requestPending) {
+        return;
+      }
       _autoRetries++;
       // 失败已写入 45s 负缓存，force=false 的重试会被负缓存直接吞掉
       // 并以 cover_negative 收尾、不再排期（桃花/鲨鱼/厂长「有的封面
@@ -407,32 +495,40 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     });
   }
 
-  Widget _failed(String? path, [Object? error]) {
-    _coverFailed = true;
-    _failedPath = path;
-    _coverErrorCode = error is AppFailure ? error.code : '';
-    _coverErrorMessage = error?.toString() ?? '';
-    if (_retryOnFailure) _queueRetry();
-    if (_coverErrorCode == 'cover_queue_timeout') {
-      // 排队超时只是没轮到下载槽，封面本身没失败：按普通请求（非 force、
-      // 不抢优先级）稍后重排，否则整屏封面里排在后面的那几张会一直停在
-      // 重试图标上，只能手动点（0.9.5 恢复自动重试并修正等待计数泄漏）。
-      _scheduleAutoRetry(force: false);
-    } else if (_coverErrorCode != 'cover_stale' &&
-        _coverErrorCode != 'cover_negative') {
-      _scheduleAutoRetry();
-    }
+  /// 失败态常驻视图：自动重试等待/在途、手动重试在途期间都保持，
+  /// 刷新按钮始终可点、长按看原因始终可用；请求在途时按钮右下加小转圈。
+  Widget _failedView(String? path) {
     return Center(
-      child: GestureDetector(
-        onLongPress: _showCoverError,
-        child: IconButton(
-          tooltip: '重试海报',
-          onPressed: () => _retry(path),
-          icon: Icon(
-            Icons.refresh_rounded,
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          IconButton(
+            tooltip: '重试海报',
+            onPressed: () => _retry(path, manual: true),
+            // 长按挂在 IconButton 自身：外层 GestureDetector 的长按会被
+            // tooltip 的长按手势抢走，原因弹窗出不来。
+            onLongPress: _showCoverError,
+            icon: Icon(
+              Icons.refresh_rounded,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
           ),
-        ),
+          if (_requestPending)
+            Positioned(
+              right: 2,
+              bottom: 2,
+              child: IgnorePointer(
+                child: SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -472,20 +568,29 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       return FutureBuilder<String>(
         future: _file,
         builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
-            return widget.placeholder;
+          if (snapshot.connectionState == ConnectionState.done &&
+              snapshot.hasData &&
+              !snapshot.hasError &&
+              !_coverFailed) {
+            return Image.file(
+              File(snapshot.data!),
+              fit: BoxFit.cover,
+              cacheWidth: _decodeWidth,
+              gaplessPlayback: true,
+              excludeFromSemantics: true,
+              errorBuilder: (_, error, stack) {
+                _recordFailure(snapshot.data, error);
+                _afterFailure();
+                return _failedView(snapshot.data);
+              },
+            );
           }
-          if (snapshot.hasError || !snapshot.hasData) {
-            return _failed(null, snapshot.error);
+          // 失败后重试在途/等待定时器期间保持失败态，不切回 placeholder；
+          // 只有从未失败过的首轮加载才显示 placeholder。
+          if (_coverFailed || snapshot.hasError) {
+            return _failedView(_failedPath);
           }
-          return Image.file(
-            File(snapshot.data!),
-            fit: BoxFit.cover,
-            cacheWidth: _decodeWidth,
-            gaplessPlayback: true,
-            excludeFromSemantics: true,
-            errorBuilder: (_, error, stack) => _failed(snapshot.data, error),
-          );
+          return widget.placeholder;
         },
       );
     },
