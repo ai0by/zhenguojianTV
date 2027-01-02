@@ -44,6 +44,8 @@ type shardLight struct {
 	Ordinal  int32 `json:"o,omitempty"`
 	Episodes int32 `json:"n,omitempty"`
 	VIP      int8  `json:"p,omitempty"` // 0 未知 1 是 -1 否
+	// Deleted 是增量片墓碑：该 id 已下架，合并时排除基础片同 id 条目。
+	Deleted bool `json:"x,omitempty"`
 }
 
 func shardLightFromDrama(item nativeDrama, part string) shardLight {
@@ -247,6 +249,9 @@ func (cache *shardIndexCache) cachedOrder(orderKey, key string, build func() []i
 
 type shardStoreMeta struct {
 	Parts map[string]int `json:"parts"`
+	// Total 是增量叠加去重后的总条数（同步完整时由 index count 写入）；
+	// Parts 求和会把 delta 覆盖的基础条目重复计，只作兜底。
+	Total int `json:"total,omitempty"`
 }
 
 func sanitizeShardPart(part string) string {
@@ -302,11 +307,27 @@ func (engine *nativeEngine) shardStoreCount(source string) int {
 	}
 	engine.shardMu.Lock()
 	defer engine.shardMu.Unlock()
+	meta := engine.loadShardMetaLocked(source)
+	if meta.Total > 0 {
+		return meta.Total
+	}
 	total := 0
-	for _, count := range engine.loadShardMetaLocked(source).Parts {
+	for _, count := range meta.Parts {
 		total += count
 	}
 	return total
+}
+
+// setShardStoreTotal 记录增量叠加去重后的总条数（整源同步完整时调用）。
+func (engine *nativeEngine) setShardStoreTotal(source string, total int) {
+	if engine.directory == "" || total <= 0 {
+		return
+	}
+	engine.shardMu.Lock()
+	defer engine.shardMu.Unlock()
+	meta := engine.loadShardMetaLocked(source)
+	meta.Total = total
+	engine.saveShardMetaLocked(source, meta)
 }
 
 func (engine *nativeEngine) shardStoreHasParts(source string) bool {
@@ -326,6 +347,7 @@ type shardPartWriter struct {
 	fullBuf    *bufio.Writer
 	idxBuf     *bufio.Writer
 	count      int
+	tombstones int
 	mismatched int
 	invalid    int
 	lights     []shardLight
@@ -382,6 +404,8 @@ func (writer *shardPartWriter) write(item nativeDrama) error {
 	item.SourceID = sourceID
 	if writer.count > 0 {
 		_, _ = writer.fullGzip.Write([]byte(","))
+	}
+	if writer.count+writer.tombstones > 0 {
 		_, _ = writer.idxGzip.Write([]byte(","))
 	}
 	body, err := json.Marshal(item)
@@ -402,6 +426,33 @@ func (writer *shardPartWriter) write(item nativeDrama) error {
 	}
 	writer.lights = append(writer.lights, light)
 	writer.count++
+	return nil
+}
+
+// writeTombstone 落一条删除墓碑：只进轻量索引（合并时排除基础同 id），
+// 全量文件不写占位，详情定位不到即走在线兜底。
+func (writer *shardPartWriter) writeTombstone(id string) error {
+	idSource, sourceID, found := strings.Cut(strings.TrimSpace(id), ":")
+	sourceID = strings.TrimSpace(sourceID)
+	if !found || sourceID == "" || canonicalProviderSource(idSource) != writer.source {
+		writer.invalid++
+		return nil
+	}
+	light := shardLight{
+		ID: providerDramaID(writer.source, sourceID), Part: writer.part, Deleted: true,
+	}
+	if writer.count+writer.tombstones > 0 {
+		_, _ = writer.idxGzip.Write([]byte(","))
+	}
+	body, err := json.Marshal(light)
+	if err != nil {
+		return err
+	}
+	if _, err := writer.idxGzip.Write(body); err != nil {
+		return err
+	}
+	writer.lights = append(writer.lights, light)
+	writer.tombstones++
 	return nil
 }
 
@@ -459,16 +510,10 @@ func (writer *shardPartWriter) finish() error {
 	meta.Parts[writer.part] = writer.count
 	engine.saveShardMetaLocked(writer.source, meta)
 	if engine.shardCache != nil && engine.shardCache.source == writer.source {
-		// 整对象替换：拷贝而非原地 splice，同步期间 UI 可能正在读旧索引切片
-		// 与旧下标；旧对象只读，读完即可被回收。
-		kept := make([]shardLight, 0, len(engine.shardCache.entries)+len(writer.lights))
-		for _, entry := range engine.shardCache.entries {
-			if entry.Part != writer.part {
-				kept = append(kept, entry)
-			}
-		}
-		kept = append(kept, writer.lights...)
-		engine.shardCache = newShardIndexCache(writer.source, kept)
+		// 增量叠加后合并顺序（delta 新到旧优先、墓碑排除）只能按落盘
+		// 文件序重建，失效驻留索引、下次读时整表重载；旧对象只读，
+		// 读侧持有也能安全读完。
+		engine.shardCache = nil
 	}
 	return nil
 }
@@ -528,6 +573,18 @@ func (engine *nativeEngine) applyShardPartStream(source, part string, plain []by
 			return fail(errors.New("剧集快照内容无法解析"))
 		}
 		key, _ := keyToken.(string)
+		if key == "deleted" {
+			var deleted []string
+			if err := decoder.Decode(&deleted); err != nil {
+				return fail(errors.New("剧集快照内容无法解析"))
+			}
+			for _, id := range deleted {
+				if err := writer.writeTombstone(id); err != nil {
+					return fail(err)
+				}
+			}
+			continue
+		}
 		if key != "items" {
 			var skip json.RawMessage
 			if err := decoder.Decode(&skip); err != nil {
@@ -549,8 +606,11 @@ func (engine *nativeEngine) applyShardPartStream(source, part string, plain []by
 				return fail(err)
 			}
 		}
+		if token, err := decoder.Token(); err != nil || token != json.Delim(']') {
+			return fail(errors.New("剧集快照内容无法解析"))
+		}
 	}
-	if !foundItems || writer.count == 0 {
+	if !foundItems || writer.count+writer.tombstones == 0 {
 		return fail(errors.New("剧集快照没有有效剧集"))
 	}
 	if err := writer.finish(); err != nil {
@@ -600,6 +660,9 @@ func (engine *nativeEngine) shardIndexFor(source string) *shardIndexCache {
 				return
 			}
 			seen[light.ID] = true
+			if light.Deleted {
+				return
+			}
 			light.Part = part
 			if shared, found := categories[light.Category]; found {
 				light.Category = shared
@@ -630,19 +693,59 @@ func (engine *nativeEngine) residentShardIndex(source string) *shardIndexCache {
 	return nil
 }
 
-// shardIndexFiles 列出某源全部分片索引文件：真分片优先于 legacy 迁移片，
-// 同组按文件名升序（顺序确定，新旧路径必须一致）。
+const shardDeltaPartPrefix = "delta-"
+
+func isShardDeltaPart(part string) bool {
+	return strings.HasPrefix(part, shardDeltaPartPrefix)
+}
+
+// shardDeltaSeq 取增量片序号（delta-d<base>-<seq> 的尾段），解析不到为 0。
+func shardDeltaSeq(part string) int {
+	tail := part
+	if index := strings.LastIndex(part, "-"); index >= 0 {
+		tail = part[index+1:]
+	}
+	seq := 0
+	for _, char := range tail {
+		if char < '0' || char > '9' {
+			return 0
+		}
+		seq = seq*10 + int(char-'0')
+	}
+	return seq
+}
+
+// shardIndexFiles 列出某源全部分片索引文件，顺序即增量叠加合并序：
+// delta 新到旧在前（同 id 覆盖基础、墓碑排除），基础片按文件名升序，
+// legacy 迁移片最后。
 func (engine *nativeEngine) shardIndexFiles(source string) []string {
 	dir := engine.shardStoreDir(source)
 	files, err := filepath.Glob(filepath.Join(dir, "*.idx.json.gz"))
 	if err != nil || len(files) == 0 {
 		return nil
 	}
+	rank := func(file string) int {
+		part := shardPartFromIdxFile(file)
+		switch {
+		case isShardDeltaPart(part):
+			return 0
+		case part == shardLegacyPart:
+			return 2
+		default:
+			return 1
+		}
+	}
 	sort.Slice(files, func(i, j int) bool {
-		legacyI := strings.HasSuffix(files[i], shardLegacyPart+".idx.json.gz")
-		legacyJ := strings.HasSuffix(files[j], shardLegacyPart+".idx.json.gz")
-		if legacyI != legacyJ {
-			return legacyJ
+		rankI, rankJ := rank(files[i]), rank(files[j])
+		if rankI != rankJ {
+			return rankI < rankJ
+		}
+		if rankI == 0 {
+			seqI := shardDeltaSeq(shardPartFromIdxFile(files[i]))
+			seqJ := shardDeltaSeq(shardPartFromIdxFile(files[j]))
+			if seqI != seqJ {
+				return seqI > seqJ
+			}
 		}
 		return files[i] < files[j]
 	})
@@ -666,28 +769,21 @@ func (engine *nativeEngine) streamShardIndex(source string, visit func(shardLigh
 	if len(files) == 0 {
 		return
 	}
-	hasLegacy := false
-	for _, file := range files {
-		if shardPartFromIdxFile(file) == shardLegacyPart {
-			hasLegacy = true
-			break
-		}
-	}
-	var seen map[string]bool
-	if hasLegacy {
-		seen = make(map[string]bool, 1024)
-	}
+	// seen 只记 delta 与 legacy 的 id（量小）：delta 覆盖/墓碑靠它挡住
+	// 基础片同 id；基础片内部发布侧已去重，不必全表建表拉高常驻。
+	seen := make(map[string]bool, 1024)
 	for _, file := range files {
 		part := shardPartFromIdxFile(file)
+		overlay := isShardDeltaPart(part) || part == shardLegacyPart
 		streamShardLightFile(file, func(light shardLight) {
-			if light.ID == "" {
+			if light.ID == "" || seen[light.ID] {
 				return
 			}
-			if seen != nil {
-				if seen[light.ID] {
-					return
-				}
+			if overlay {
 				seen[light.ID] = true
+			}
+			if light.Deleted {
+				return
 			}
 			light.Part = part
 			visit(light)
@@ -784,6 +880,52 @@ func (engine *nativeEngine) clearShardStore(source string) {
 	if engine.directory != "" {
 		_ = os.RemoveAll(engine.shardStoreDir(source))
 	}
+}
+
+// dropShardPartsNotIn 同步后清理 index 中已不存在的本地 part/delta 文件
+// 与 meta 残留（keep 为 index 全部 part id + delta-<id>）。
+func (engine *nativeEngine) dropShardPartsNotIn(source string, keep map[string]bool) {
+	source = canonicalProviderSource(source)
+	engine.shardMu.Lock()
+	defer engine.shardMu.Unlock()
+	meta := engine.loadShardMetaLocked(source)
+	changed := false
+	for _, file := range engine.shardIndexFiles(source) {
+		part := shardPartFromIdxFile(file)
+		if keep[part] {
+			continue
+		}
+		fullPath, idxPath := engine.shardPartPaths(source, part)
+		_ = os.Remove(fullPath)
+		_ = os.Remove(idxPath)
+		delete(meta.Parts, part)
+		changed = true
+	}
+	for part := range meta.Parts {
+		if !keep[part] {
+			delete(meta.Parts, part)
+			changed = true
+		}
+	}
+	if changed {
+		engine.saveShardMetaLocked(source, meta)
+		if engine.shardCache != nil && engine.shardCache.source == source {
+			engine.shardCache = nil
+		}
+	}
+}
+
+// clearShardDeltas 基础换版（compaction）时清掉本地全部增量片。
+func (engine *nativeEngine) clearShardDeltas(source string) {
+	source = canonicalProviderSource(source)
+	keep := map[string]bool{}
+	for _, file := range engine.shardIndexFiles(source) {
+		part := shardPartFromIdxFile(file)
+		if !isShardDeltaPart(part) {
+			keep[part] = true
+		}
+	}
+	engine.dropShardPartsNotIn(source, keep)
 }
 
 // dropShardPartsExcept 整源 replace 时删掉除 keep 外的分片文件。

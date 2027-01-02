@@ -114,7 +114,14 @@ def collect_files(
         if not isinstance(entry, dict):
             continue
         parts = entry.get("parts")
-        targets = parts if isinstance(parts, list) and parts else [entry]
+        if isinstance(parts, list) and parts:
+            targets = list(parts)
+            for key in ("deltas", "retained"):
+                extra = entry.get(key)
+                if isinstance(extra, list):
+                    targets.extend(extra)
+        else:
+            targets = [entry]
         for target in targets:
             if not isinstance(target, dict):
                 missing.append(f"{source}:<坏 part>")

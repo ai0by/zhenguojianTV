@@ -60,6 +60,11 @@ PARTED_SOURCES = frozenset({"senlin", "taohua", "shayu", "zy155", "naixx", "91md
 # 超限时除外，那种只能整条发）。
 PART_PLAIN_TARGET_BYTES = 32 << 20
 PART_MAX_BYTES = 10 << 20
+# 增量片叠加（0.10.6）：增量轮次分片源基础 parts 冻结，只产一个小
+# delta 片装新增/变更条目，App 只下 delta。delta 累计条数超过基础
+# 条数 10% 或链长超过 30 时本轮 compaction 整源重切分、清空链。
+DELTA_MAX_RATIO = 0.10
+DELTA_MAX_CHAIN = 30
 
 # jsDelivr 对 GitHub 分支有一个 50 MB 的整包上限：只要分支里所有文件加起来
 # 超过它，连单个 180KB 的文件都会返回 "Package size exceeded"。catalog 分支
@@ -163,8 +168,32 @@ def previous_entries(output_dir: Path) -> dict:
                         "encoding": str(part.get("encoding") or "gzip"),
                     }
                 )
-            if normalized:
-                kept[str(source)] = {
+            deltas = []
+            raw_deltas = entry.get("deltas")
+            if isinstance(raw_deltas, list):
+                for delta in raw_deltas:
+                    if not isinstance(delta, dict):
+                        deltas = None
+                        break
+                    file = str(delta.get("file") or "")
+                    if not file or not (output_dir / file).is_file():
+                        deltas = None
+                        break
+                    deltas.append(
+                        {
+                            "id": str(delta.get("id") or ""),
+                            "file": file,
+                            "shard": str(delta.get("shard") or ""),
+                            "sha256": str(delta.get("sha256") or ""),
+                            "count": int(delta.get("count") or 0),
+                            "size": int(delta.get("size") or 0),
+                            "encoding": str(delta.get("encoding") or "gzip"),
+                            "baseGeneratedAt": str(delta.get("baseGeneratedAt") or ""),
+                            "createdAt": str(delta.get("createdAt") or ""),
+                        }
+                    )
+            if normalized and deltas is not None:
+                kept_entry = {
                     "file": "",
                     "sha256": str(entry.get("sha256") or ""),
                     "count": int(entry.get("count") or 0),
@@ -172,7 +201,29 @@ def previous_entries(output_dir: Path) -> dict:
                     "encoding": str(entry.get("encoding") or "gzip"),
                     "parts": normalized,
                     "truncated": bool(entry.get("truncated")),
+                    "baseGeneratedAt": str(entry.get("baseGeneratedAt") or ""),
                 }
+                if deltas:
+                    kept_entry["deltas"] = deltas
+                retained = []
+                raw_retained = entry.get("retained")
+                if isinstance(raw_retained, list):
+                    for item in raw_retained:
+                        if not isinstance(item, dict):
+                            continue
+                        file = str(item.get("file") or "")
+                        if file and (output_dir / file).is_file():
+                            retained.append(
+                                {
+                                    "file": file,
+                                    "shard": str(item.get("shard") or ""),
+                                    "sha256": str(item.get("sha256") or ""),
+                                    "size": int(item.get("size") or 0),
+                                }
+                            )
+                if retained:
+                    kept_entry["retained"] = retained
+                kept[str(source)] = kept_entry
             continue
         file = str(entry.get("file") or "")
         if file and (output_dir / file).is_file():
@@ -201,6 +252,11 @@ def content_digest(entries: dict) -> str:
                 f"\0{part.get('id')}\0{part.get('file')}"
                 f"\0{part.get('sha256')}\0{part.get('count')}"
             )
+        for delta in entry.get("deltas") or []:
+            row += (
+                f"\0delta\0{delta.get('id')}\0{delta.get('file')}"
+                f"\0{delta.get('sha256')}\0{delta.get('count')}"
+            )
         rows.append(row)
     return hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()
 
@@ -222,7 +278,9 @@ def assign_shards(entries: dict, output_dir: Path) -> dict[str, str]:
         parts = entry.get("parts")
         if isinstance(parts, list) and parts:
             entry.pop("shard", None)
-            targets = parts
+            targets = list(parts)
+            targets.extend(entry.get("deltas") or [])
+            targets.extend(entry.get("retained") or [])
         else:
             targets = [entry]
         for target in targets:
@@ -248,13 +306,17 @@ def assign_shards(entries: dict, output_dir: Path) -> dict[str, str]:
     return result
 
 
-def _items_from_blob(blob: bytes, key: bytes, encoding: str = "") -> list:
-    """解密（分片还要 gunzip）一份快照文件，取出带 id 的 items。"""
+def _payload_from_blob(blob: bytes, key: bytes, encoding: str = "") -> dict:
     plain = decrypt(blob, key)
     if encoding == "gzip" or plain[:2] == b"\x1f\x8b":
         plain = gzip.decompress(plain)
     payload = json.loads(plain)
-    items = payload.get("items")
+    return payload if isinstance(payload, dict) else {}
+
+
+def _items_from_blob(blob: bytes, key: bytes, encoding: str = "") -> list:
+    """解密（分片还要 gunzip）一份快照文件，取出带 id 的 items。"""
+    items = _payload_from_blob(blob, key, encoding).get("items")
     if not isinstance(items, list):
         return []
     return [item for item in items if isinstance(item, dict) and item.get("id")]
@@ -273,18 +335,48 @@ def load_previous_items(output_dir: Path, source: str, key: bytes) -> list:
     parts = entry.get("parts")
     try:
         if isinstance(parts, list) and parts:
-            items: list = []
+            base_items: list = []
             for part in parts:
                 file = str(part.get("file") or "")
                 path = output_dir / file
                 if not file or not path.is_file():
                     raise FileNotFoundError(file or "<空 part file>")
-                items.extend(
+                base_items.extend(
                     _items_from_blob(
                         path.read_bytes(), key, str(part.get("encoding") or "")
                     )
                 )
-            return items
+            deltas = entry.get("deltas")
+            if not isinstance(deltas, list) or not deltas:
+                return base_items
+            deleted: set[str] = set()
+            delta_items: list = []
+            for delta in reversed(deltas):
+                file = str(delta.get("file") or "")
+                path = output_dir / file
+                if not file or not path.is_file():
+                    raise FileNotFoundError(file or "<空 delta file>")
+                payload = _payload_from_blob(
+                    path.read_bytes(), key, str(delta.get("encoding") or "")
+                )
+                for ident in payload.get("deleted") or []:
+                    deleted.add(str(ident))
+                items = payload.get("items")
+                if isinstance(items, list):
+                    delta_items.extend(
+                        item
+                        for item in items
+                        if isinstance(item, dict) and item.get("id")
+                    )
+            merged: list = []
+            seen: set[str] = set()
+            for item in delta_items + base_items:
+                ident = str(item.get("id") or "")
+                if not ident or ident in seen or ident in deleted:
+                    continue
+                seen.add(ident)
+                merged.append(item)
+            return merged
         file = str(entry.get("file") or "") or f"sources/{source}.json.enc"
         path = output_dir / file
         if not path.is_file():
@@ -446,14 +538,28 @@ def merge_items(fresh: list, previous: list) -> list:
     return merged
 
 
-def _encode_part(source: str, part_id: str, label: str, items: list, key: bytes) -> bytes:
+def _encode_part(
+    source: str,
+    part_id: str,
+    label: str,
+    items: list,
+    key: bytes,
+    deleted: list | None = None,
+) -> bytes:
     """一片的落盘字节：明文 JSON -> gzip（mtime=0 确定性）-> AES 加密。"""
+    payload = {"source": source, "part": part_id, "label": label, "items": items}
+    if deleted:
+        payload["deleted"] = deleted
     plain = json.dumps(
-        {"source": source, "part": part_id, "label": label, "items": items},
+        payload,
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode("utf-8")
     return encrypt(gzip.compress(plain, compresslevel=9, mtime=0), key)
+
+
+def _canonical_item(item: dict) -> str:
+    return json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def _split_chunk(source: str, label: str, items: list, key: bytes) -> list[list]:
@@ -552,6 +658,8 @@ def build(input_dir: Path, output_dir: Path, merge: bool = False) -> dict:
         # 增量模式：本轮只翻前几页，用上一轮快照把后面的剧补齐。
         # 合并后体积再大也走分片，不再像旧版那样退回本轮子集或整站跳过。
         fresh_count = len(cleaned)
+        fresh_items = cleaned
+        older: list = []
         candidates = [cleaned]
         if merge:
             older = load_previous_items(output_dir, source, key)
@@ -608,6 +716,105 @@ def build(input_dir: Path, output_dir: Path, merge: bool = False) -> dict:
         if len(cleaned) > fresh_count:
             print(f"[merge] {source}: 本轮 {fresh_count} 条 + 上一轮补齐 {len(cleaned) - fresh_count} 条")
         inherited_truncated = bool(entries.get(source, {}).get("truncated"))
+        previous_entry = entries.get(source) or {}
+        previous_parts = previous_entry.get("parts")
+        parted = source in PARTED_SOURCES or len(body) > MAX_SOURCE_BYTES
+        retained_blobs: dict[str, bytes] = {}
+        if (
+            merge
+            and parted
+            and isinstance(previous_parts, list)
+            and previous_parts
+            and older
+            and len(older) * 10 >= int(previous_entry.get("count") or 0) * 9
+        ):
+            previous_by_id = {
+                str(item.get("id") or ""): _canonical_item(item) for item in older
+            }
+            changed = [
+                item
+                for item in fresh_items
+                if previous_by_id.get(str(item.get("id") or ""))
+                != _canonical_item(item)
+            ]
+            if not changed:
+                produced.add(source)
+                print(f"[delta] {source}: 本轮无新增/变更，基础片与增量链原样保留")
+                continue
+            previous_deltas = list(previous_entry.get("deltas") or [])
+            base_count = sum(int(part.get("count") or 0) for part in previous_parts)
+            cumulative = sum(int(d.get("count") or 0) for d in previous_deltas)
+            if (
+                len(previous_deltas) + 1 > DELTA_MAX_CHAIN
+                or base_count <= 0
+                or cumulative + len(changed) > base_count * DELTA_MAX_RATIO
+            ):
+                print(
+                    f"[compaction] {source}: 增量链 {len(previous_deltas)} 片"
+                    f"/累计 {cumulative + len(changed)} 条超过阈值"
+                    f"（基础 {base_count} 条），本轮整源重切分",
+                    file=sys.stderr,
+                )
+            else:
+                base_hash = hashlib.sha256(
+                    "".join(str(part.get("sha256") or "") for part in previous_parts).encode(
+                        "utf-8"
+                    )
+                ).hexdigest()
+                base_generated = (
+                    str(previous_entry.get("baseGeneratedAt") or "")
+                    or str(previous.get("generatedAt") or "")
+                    or _now()
+                )
+                delta_id = f"d{base_hash[:8]}-{len(previous_deltas) + 1:03d}"
+                blob = _encode_part(source, delta_id, "增量", changed, key)
+                name = f"sources/{source}/{delta_id}.json.enc"
+                (output_dir / name).parent.mkdir(parents=True, exist_ok=True)
+                (output_dir / name).write_bytes(blob)
+                delta_entry = {
+                    "id": delta_id,
+                    "file": name,
+                    "shard": "",
+                    "sha256": hashlib.sha256(blob).hexdigest(),
+                    "count": len(changed),
+                    "size": len(blob),
+                    "encoding": "gzip",
+                    "baseGeneratedAt": base_generated,
+                    "createdAt": _now(),
+                }
+                deltas = previous_deltas + [delta_entry]
+                entry = dict(previous_entry)
+                entry.update(
+                    {
+                        "sha256": hashlib.sha256(
+                            "".join(
+                                str(part.get("sha256") or "")
+                                for part in previous_parts
+                            ).encode("utf-8")
+                            + "".join(d["sha256"] for d in deltas).encode("utf-8")
+                        ).hexdigest(),
+                        "count": len(cleaned),
+                        "size": int(previous_entry.get("size") or 0) + len(blob),
+                        "deltas": deltas,
+                        "baseGeneratedAt": base_generated,
+                    }
+                )
+                if inherited_truncated:
+                    entry["truncated"] = True
+                entries[source] = entry
+                produced.add(source)
+                print(
+                    f"[delta] {source}: 新增/变更 {len(changed)} 条 -> {name}"
+                    f"（{len(blob)} 字节，增量链 {len(deltas)} 片，"
+                    f"基础 {len(previous_parts)} 片未动）"
+                )
+                continue
+        if parted and isinstance(previous_entry.get("deltas"), list):
+            for delta in previous_entry["deltas"]:
+                file = str(delta.get("file") or "")
+                path = output_dir / file
+                if file and path.is_file():
+                    retained_blobs[file] = path.read_bytes()
         # 先清掉这个源上一轮的产物（单文件或旧 part 目录），避免源在
         # 单文件 <-> 分片之间切换、或 part 数变少时留下孤儿文件被误读。
         (sources_dir / f"{source}.json.enc").unlink(missing_ok=True)
@@ -634,6 +841,17 @@ def build(input_dir: Path, output_dir: Path, merge: bool = False) -> dict:
                         "encoding": "gzip",
                     }
                 )
+            previous_part_shas = [
+                str(part.get("sha256") or "")
+                for part in (previous_parts or [])
+                if isinstance(part, dict)
+            ]
+            base_generated = (
+                str(previous_entry.get("baseGeneratedAt") or "")
+                if previous_part_shas == [part["sha256"] for part in part_entries]
+                and previous_entry.get("baseGeneratedAt")
+                else _now()
+            )
             entries[source] = {
                 # file 留空：旧客户端看到空 file 跳过该源，不会去下不存在的文件。
                 "file": "",
@@ -645,7 +863,25 @@ def build(input_dir: Path, output_dir: Path, merge: bool = False) -> dict:
                 "size": total_size,
                 "encoding": "gzip",
                 "parts": part_entries,
+                "baseGeneratedAt": base_generated,
             }
+            if retained_blobs:
+                retained = []
+                for file, blob in sorted(retained_blobs.items()):
+                    (output_dir / file).parent.mkdir(parents=True, exist_ok=True)
+                    (output_dir / file).write_bytes(blob)
+                    retained.append(
+                        {
+                            "file": file,
+                            "shard": "",
+                            "sha256": hashlib.sha256(blob).hexdigest(),
+                            "size": len(blob),
+                        }
+                    )
+                entries[source]["retained"] = retained
+                print(
+                    f"[compaction] {source}: 旧增量片 {len(retained)} 个保留一代防 CDN 滞后"
+                )
             produced_name = f"sources/{source}/（{len(part_entries)} 片）"
             produced_size = total_size
         else:

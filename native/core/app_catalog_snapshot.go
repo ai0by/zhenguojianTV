@@ -83,6 +83,20 @@ type catalogSnapshotPart struct {
 	Encoding string `json:"encoding,omitempty"`
 }
 
+// catalogSnapshotDelta 是增量片（0.10.6 增量片叠加）：基础 parts 冻结，
+// 每轮增量只产一个 delta 装新增/变更条目与删除墓碑，App 只下缺失的。
+type catalogSnapshotDelta struct {
+	ID              string `json:"id"`
+	File            string `json:"file"`
+	Shard           string `json:"shard,omitempty"`
+	SHA256          string `json:"sha256"`
+	Count           int    `json:"count"`
+	Size            int64  `json:"size,omitempty"`
+	Encoding        string `json:"encoding,omitempty"`
+	BaseGeneratedAt string `json:"baseGeneratedAt,omitempty"`
+	CreatedAt       string `json:"createdAt,omitempty"`
+}
+
 type catalogSnapshotAsset struct {
 	File string `json:"file"`
 	// Shard 是这个文件所在的分支（catalog-s1 / catalog-s2 / ...）。老索引没有
@@ -95,6 +109,10 @@ type catalogSnapshotAsset struct {
 	Size     int64                 `json:"size,omitempty"`
 	Encoding string                `json:"encoding,omitempty"`
 	Parts    []catalogSnapshotPart `json:"parts,omitempty"`
+	// Deltas 是叠加在基础 parts 上的增量链（旧 index 无此字段）；
+	// BaseGeneratedAt 标识基础版，变化即 compaction，本地 delta 全清。
+	Deltas          []catalogSnapshotDelta `json:"deltas,omitempty"`
+	BaseGeneratedAt string                 `json:"baseGeneratedAt,omitempty"`
 }
 
 type catalogSnapshotIndex struct {
@@ -110,6 +128,7 @@ type catalogSnapshotPayload struct {
 	Part        string        `json:"part,omitempty"`
 	Label       string        `json:"label,omitempty"`
 	Items       []nativeDrama `json:"items"`
+	Deleted     []string      `json:"deleted,omitempty"`
 }
 
 // catalogSnapshotState 记录"已经灌过哪一版快照"，避免每次启动都重复下载。
@@ -123,6 +142,10 @@ type catalogSnapshotState struct {
 	// Parts 记录已下载分片 "source/partId" -> sha256，用户勾选子集时
 	// 只下选中的，未选分片不进本地剧库。
 	Parts map[string]string `json:"parts,omitempty"`
+	// Deltas 记录已应用增量片 "source/deltaId" -> sha256；
+	// BaseGeneratedAt 记录每源本地基础版，与 index 不一致即 compaction。
+	Deltas          map[string]string `json:"deltas,omitempty"`
+	BaseGeneratedAt map[string]string `json:"baseGeneratedAt,omitempty"`
 }
 
 // nativeCatalogSnapshotSyncResult 是一轮同步的结果（失败必须显形，不能再
@@ -803,6 +826,45 @@ func (engine *nativeEngine) syncCatalogSnapshot(ctx context.Context, allowed []s
 	return engine.syncCatalogSnapshotParts(ctx, allowed, force, nil)
 }
 
+type catalogDeltaAction int
+
+const (
+	catalogDeltaApply catalogDeltaAction = iota
+	// catalogDeltaClearLocal 基础换版（compaction）：清本地 delta 后按新基础同步。
+	catalogDeltaClearLocal
+	// catalogDeltaFullResync 链断裂：本地 delta 与远程链对不上，整源重下。
+	catalogDeltaFullResync
+)
+
+// catalogDeltaPlan 判定一源增量链怎么走：远程 delta 的 base 与 index
+// 基础版不一致、或本地已应用的 delta 不在远程链里（中间片被远程
+// 撤掉）都是链断裂；本地基础版与远程不一致是 compaction。
+func catalogDeltaPlan(asset catalogSnapshotAsset, localBase string, localDeltas map[string]string, source string) catalogDeltaAction {
+	base := asset.BaseGeneratedAt
+	remoteIDs := make(map[string]bool, len(asset.Deltas))
+	for _, delta := range asset.Deltas {
+		remoteIDs[delta.ID] = true
+		if delta.BaseGeneratedAt != "" && base != "" && delta.BaseGeneratedAt != base {
+			return catalogDeltaFullResync
+		}
+		if base == "" {
+			base = delta.BaseGeneratedAt
+		}
+	}
+	for key := range localDeltas {
+		if id, found := strings.CutPrefix(key, source+"/"); found && !remoteIDs[id] {
+			if localBase != "" && base != "" && localBase != base {
+				return catalogDeltaClearLocal
+			}
+			return catalogDeltaFullResync
+		}
+	}
+	if localBase != "" && base != "" && localBase != base {
+		return catalogDeltaClearLocal
+	}
+	return catalogDeltaApply
+}
+
 // selectedParts 为用户勾选分片 "source/partId"；空表示全部分片。
 func (engine *nativeEngine) syncCatalogSnapshotParts(ctx context.Context, allowed []string, force bool, selectedParts []string) (nativeCatalogSnapshotSyncResult, error) {
 	if !engine.snapshotProgress.running.CompareAndSwap(false, true) {
@@ -865,6 +927,14 @@ func (engine *nativeEngine) syncCatalogSnapshotParts(ctx context.Context, allowe
 	for key, sha := range applied.Parts {
 		appliedParts[key] = sha
 	}
+	appliedDeltas := make(map[string]string, len(applied.Deltas))
+	for key, sha := range applied.Deltas {
+		appliedDeltas[key] = sha
+	}
+	appliedBase := make(map[string]string, len(applied.BaseGeneratedAt))
+	for source, base := range applied.BaseGeneratedAt {
+		appliedBase[source] = base
+	}
 	selected := make(map[string]bool, len(selectedParts))
 	for _, key := range selectedParts {
 		selected[strings.TrimSpace(key)] = true
@@ -896,24 +966,58 @@ func (engine *nativeEngine) syncCatalogSnapshotParts(ctx context.Context, allowe
 		source string
 		asset  catalogSnapshotAsset
 		part   *catalogSnapshotPart
+		delta  *catalogSnapshotDelta
 	}
 	var jobs []syncJob
 	skipped := 0
+	deltaForce := map[string]bool{}
 	for _, source := range wanted {
 		asset := assets[source]
 		if len(asset.Parts) > 0 {
+			switch catalogDeltaPlan(asset, appliedBase[source], appliedDeltas, source) {
+			case catalogDeltaClearLocal:
+				engine.clearShardDeltas(source)
+				for key := range appliedDeltas {
+					if strings.HasPrefix(key, source+"/") {
+						delete(appliedDeltas, key)
+					}
+				}
+			case catalogDeltaFullResync:
+				engine.dropShardPartsNotIn(source, map[string]bool{})
+				for key := range appliedDeltas {
+					if strings.HasPrefix(key, source+"/") {
+						delete(appliedDeltas, key)
+					}
+				}
+				for key := range appliedParts {
+					if strings.HasPrefix(key, source+"/") {
+						delete(appliedParts, key)
+					}
+				}
+				deltaForce[source] = true
+			}
 			for index := range asset.Parts {
 				part := asset.Parts[index]
 				key := source + "/" + part.ID
 				if len(selected) > 0 && !selected[key] {
 					continue
 				}
-				if !force && part.SHA256 != "" && strings.EqualFold(appliedParts[key], part.SHA256) {
+				if !force && !deltaForce[source] && part.SHA256 != "" && strings.EqualFold(appliedParts[key], part.SHA256) {
 					skipped++
 					continue
 				}
 				partCopy := part
 				jobs = append(jobs, syncJob{source: source, asset: asset, part: &partCopy})
+			}
+			for index := range asset.Deltas {
+				delta := asset.Deltas[index]
+				key := source + "/" + delta.ID
+				if !force && !deltaForce[source] && delta.SHA256 != "" && strings.EqualFold(appliedDeltas[key], delta.SHA256) {
+					skipped++
+					continue
+				}
+				deltaCopy := delta
+				jobs = append(jobs, syncJob{source: source, asset: asset, delta: &deltaCopy})
 			}
 			continue
 		}
@@ -949,6 +1053,7 @@ func (engine *nativeEngine) syncCatalogSnapshotParts(ctx context.Context, allowe
 		source   string
 		asset    catalogSnapshotAsset
 		part     *catalogSnapshotPart
+		delta    *catalogSnapshotDelta
 		fallback bool
 		err      error
 	}
@@ -958,7 +1063,7 @@ func (engine *nativeEngine) syncCatalogSnapshotParts(ctx context.Context, allowe
 	// 分片逐片流式 apply：一片下载/解密/落盘完再下一片，
 	// 峰值只是一片的量级，不再 4 片并发叠加整库拷贝。
 	for _, job := range jobs {
-		if job.part != nil {
+		if job.part != nil || job.delta != nil {
 			workers = 1
 			break
 		}
@@ -972,7 +1077,7 @@ func (engine *nativeEngine) syncCatalogSnapshotParts(ctx context.Context, allowe
 		go func() {
 			defer group.Done()
 			for job := range jobQueue {
-				outcome := syncOutcome{source: job.source, asset: job.asset, part: job.part}
+				outcome := syncOutcome{source: job.source, asset: job.asset, part: job.part, delta: job.delta}
 				if err := ctx.Err(); err != nil {
 					// 总预算超时也要记首因，不能让没轮到的站源无声消失。
 					outcome.err = fmt.Errorf("同步总预算超时，未能下载：%w", err)
@@ -984,6 +1089,9 @@ func (engine *nativeEngine) syncCatalogSnapshotParts(ctx context.Context, allowe
 				if job.part != nil {
 					progressKey = job.source + "/" + job.part.ID
 				}
+				if job.delta != nil {
+					progressKey = job.source + "/" + job.delta.ID
+				}
 				onProgress := func(downloaded, total int64) {
 					engine.snapshotProgress.addBytes(progressKey, downloaded, total)
 				}
@@ -994,7 +1102,17 @@ func (engine *nativeEngine) syncCatalogSnapshotParts(ctx context.Context, allowe
 					}
 					return engine.applyCatalogSnapshotPayload(job.source, payload)
 				}
-				if job.part != nil {
+				if job.delta != nil {
+					plain, err := engine.fetchCatalogSnapshotPartPlain(ctx, catalogSnapshotPart{
+						ID: job.delta.ID, File: job.delta.File, Shard: job.delta.Shard,
+						SHA256: job.delta.SHA256, Count: job.delta.Count,
+					}, route, onProgress)
+					if err == nil {
+						err = engine.applyCatalogSnapshotPartStream(
+							job.source, shardDeltaPartPrefix+job.delta.ID, plain)
+					}
+					outcome.err = err
+				} else if job.part != nil {
 					plain, err := engine.fetchCatalogSnapshotPartPlain(ctx, *job.part, route, onProgress)
 					if err == nil {
 						err = engine.applyCatalogSnapshotPartStream(job.source, job.part.ID, plain)
@@ -1003,7 +1121,7 @@ func (engine *nativeEngine) syncCatalogSnapshotParts(ctx context.Context, allowe
 				} else {
 					outcome.err = tryAsset(job.asset, route)
 				}
-				if outcome.err != nil && job.part == nil {
+				if outcome.err != nil && job.part == nil && job.delta == nil {
 					if fallbackAsset, ok := fallbackAssets[job.source]; ok && ctx.Err() == nil {
 						if fallbackErr := tryAsset(fallbackAsset, indexes.secondRoute); fallbackErr == nil {
 							outcome.asset = fallbackAsset
@@ -1033,7 +1151,7 @@ func (engine *nativeEngine) syncCatalogSnapshotParts(ctx context.Context, allowe
 	// 按 wanted 顺序汇总，结果确定；失败逐站源记首因。
 	var firstErr error
 	for _, outcome := range outcomeList {
-		job := syncJob{source: outcome.source, asset: outcome.asset, part: outcome.part}
+		job := syncJob{source: outcome.source, asset: outcome.asset, part: outcome.part, delta: outcome.delta}
 		if outcome.err != nil {
 			if !containsSource(result.Failed, job.source) {
 				result.Failed = append(result.Failed, job.source)
@@ -1053,7 +1171,9 @@ func (engine *nativeEngine) syncCatalogSnapshotParts(ctx context.Context, allowe
 		if outcome.fallback {
 			result.Fallback = append(result.Fallback, job.source)
 		}
-		if job.part != nil {
+		if job.delta != nil {
+			appliedDeltas[job.source+"/"+job.delta.ID] = job.delta.SHA256
+		} else if job.part != nil {
 			appliedParts[job.source+"/"+job.part.ID] = job.part.SHA256
 		} else {
 			appliedAssets[job.source] = outcome.asset.SHA256
@@ -1064,6 +1184,47 @@ func (engine *nativeEngine) syncCatalogSnapshotParts(ctx context.Context, allowe
 	}
 	result.Changed = len(result.Updated) > 0
 	result.UpToDate = !result.Changed && len(result.Failed) == 0 && skipped > 0
+
+	for _, source := range wanted {
+		asset := assets[source]
+		if len(asset.Parts) == 0 || containsSource(result.Failed, source) {
+			continue
+		}
+		keep := make(map[string]bool, len(asset.Parts)+len(asset.Deltas))
+		complete := true
+		for _, part := range asset.Parts {
+			keep[part.ID] = true
+			if !strings.EqualFold(appliedParts[source+"/"+part.ID], part.SHA256) {
+				complete = false
+			}
+		}
+		for _, delta := range asset.Deltas {
+			keep[shardDeltaPartPrefix+delta.ID] = true
+			if !strings.EqualFold(appliedDeltas[source+"/"+delta.ID], delta.SHA256) {
+				complete = false
+			}
+		}
+		if complete {
+			engine.dropShardPartsNotIn(source, keep)
+		}
+		for key := range appliedParts {
+			if id, found := strings.CutPrefix(key, source+"/"); found && !keep[id] {
+				delete(appliedParts, key)
+			}
+		}
+		for key := range appliedDeltas {
+			if id, found := strings.CutPrefix(key, source+"/"); found &&
+				!keep[shardDeltaPartPrefix+id] {
+				delete(appliedDeltas, key)
+			}
+		}
+		if asset.BaseGeneratedAt != "" {
+			appliedBase[source] = asset.BaseGeneratedAt
+		}
+		if complete {
+			engine.setShardStoreTotal(source, asset.Count)
+		}
+	}
 
 	// 整轮只落盘一次：apply 阶段只改内存，这里统一写剧库。
 	// 旧实现每站源 seed 后全量 gzip 落盘，21 站源写 21 次。
@@ -1092,11 +1253,13 @@ func (engine *nativeEngine) syncCatalogSnapshotParts(ctx context.Context, allowe
 	// 落盘失败不记状态：下轮整份重试，而不是记了已灌却没落盘。
 	if writeErr == nil && (result.Changed || skipped > 0) {
 		engine.saveCatalogSnapshotState(catalogSnapshotState{
-			GeneratedAt: index.GeneratedAt,
-			AppliedAt:   time.Now(),
-			Sources:     seeded,
-			Assets:      appliedAssets,
-			Parts:       appliedParts,
+			GeneratedAt:     index.GeneratedAt,
+			AppliedAt:       time.Now(),
+			Sources:         seeded,
+			Assets:          appliedAssets,
+			Parts:           appliedParts,
+			Deltas:          appliedDeltas,
+			BaseGeneratedAt: appliedBase,
 		})
 	}
 	if writeErr != nil {

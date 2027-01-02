@@ -670,7 +670,8 @@ class CatalogSnapshotPartedTests(unittest.TestCase):
             self.assertEqual(index['version'], 2)
             entry = index['sources']['senlin']
             self.assertEqual(
-                set(entry), {'file', 'sha256', 'count', 'size', 'encoding', 'parts'}
+                set(entry),
+                {'file', 'sha256', 'count', 'size', 'encoding', 'parts', 'baseGeneratedAt'},
             )
             self.assertEqual(entry['file'], '')  # 旧客户端跳过不崩
             self.assertEqual(entry['encoding'], 'gzip')
@@ -858,6 +859,103 @@ class CatalogSnapshotPartedTests(unittest.TestCase):
                 self.assertEqual(part['shard'], assignment[part['file']])
             self.assertEqual(
                 entries['hongguo']['shard'], assignment['sources/hongguo.json.enc']
+            )
+
+
+@unittest.skipUnless(HAVE_CRYPTO, '缺少 cryptography')
+class CatalogSnapshotDeltaTests(unittest.TestCase):
+    """增量片叠加：基础片冻结、只产 delta、超阈值 compaction。"""
+
+    def _dump(self, directory: Path, source: str, items: list[dict]) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        payload = {'source': source, 'generatedAt': '2027-01-02T00:00:00Z', 'items': items}
+        (directory / f'{source}.json').write_text(
+            json.dumps(payload, ensure_ascii=False), encoding='utf-8'
+        )
+
+    def _items(self, start: int, count: int, title: str = '剧') -> list[dict]:
+        return [
+            {'id': f'senlin:{n}', 'title': f'{title}{n}', 'category': '国产'}
+            for n in range(start, start + count)
+        ]
+
+    def test_incremental_rounds_only_produce_delta(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / 'out'
+            self._dump(root / 'full', 'senlin', self._items(1, 100))
+            index = build(root / 'full', output)
+            base = index['sources']['senlin']
+            base_shas = [p['sha256'] for p in base['parts']]
+            self.assertNotIn('deltas', base)
+
+            # 第一轮增量：2 条新剧 + 1 条改名，基础片 sha 不变、只多一个 delta。
+            fresh = self._items(101, 2) + [
+                {'id': 'senlin:1', 'title': '改名1', 'category': '国产'}
+            ]
+            self._dump(root / 'inc1', 'senlin', fresh)
+            index = build(root / 'inc1', output, merge=True)
+            entry = index['sources']['senlin']
+            self.assertEqual([p['sha256'] for p in entry['parts']], base_shas)
+            self.assertEqual(entry['count'], 102)
+            self.assertEqual(len(entry['deltas']), 1)
+            delta = entry['deltas'][0]
+            self.assertEqual(delta['count'], 3)
+            self.assertEqual(delta['baseGeneratedAt'], entry['baseGeneratedAt'])
+            self.assertTrue(delta['shard'].startswith('catalog-s'))
+            payload = json.loads(
+                gzip.decompress(decrypt((output / delta['file']).read_bytes()))
+            )
+            self.assertEqual(
+                [i['id'] for i in payload['items']],
+                ['senlin:101', 'senlin:102', 'senlin:1'],
+            )
+
+            # 第二轮增量：链上再叠一个 delta，上一轮的 delta 文件不重写。
+            first_delta_bytes = (output / delta['file']).read_bytes()
+            self._dump(root / 'inc2', 'senlin', self._items(103, 1))
+            index = build(root / 'inc2', output, merge=True)
+            entry = index['sources']['senlin']
+            self.assertEqual(len(entry['deltas']), 2)
+            self.assertEqual(entry['count'], 103)
+            self.assertEqual(
+                (output / entry['deltas'][0]['file']).read_bytes(), first_delta_bytes
+            )
+
+            # 无变化轮次不产空 delta，digest 不变。
+            self._dump(root / 'inc3', 'senlin', self._items(103, 1))
+            again = build(root / 'inc3', output, merge=True)
+            self.assertEqual(again['digest'], index['digest'])
+            self.assertEqual(len(again['sources']['senlin']['deltas']), 2)
+
+    def test_delta_over_threshold_triggers_compaction(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / 'out'
+            self._dump(root / 'full', 'senlin', self._items(1, 100))
+            build(root / 'full', output)
+            self._dump(root / 'inc1', 'senlin', self._items(101, 5))
+            index = build(root / 'inc1', output, merge=True)
+            self.assertEqual(len(index['sources']['senlin']['deltas']), 1)
+            old_delta_file = index['sources']['senlin']['deltas'][0]['file']
+
+            # 累计 5+6=11 > 基础 100 的 10%，本轮 compaction 整源重切分。
+            self._dump(root / 'inc2', 'senlin', self._items(106, 6))
+            index = build(root / 'inc2', output, merge=True)
+            entry = index['sources']['senlin']
+            self.assertNotIn('deltas', entry)
+            self.assertEqual(entry['count'], 111)
+            recovered = set()
+            for part in entry['parts']:
+                payload = json.loads(
+                    gzip.decompress(decrypt((output / part['file']).read_bytes()))
+                )
+                recovered.update(i['id'] for i in payload['items'])
+            self.assertEqual(len(recovered), 111)
+            # 旧 delta 保留一代防 CDN 滞后拼版。
+            self.assertTrue((output / old_delta_file).is_file())
+            self.assertEqual(
+                [r['file'] for r in entry.get('retained') or []], [old_delta_file]
             )
 
 
